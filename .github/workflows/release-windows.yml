@@ -14,8 +14,11 @@ on:
 jobs:
   build:
     runs-on: ${{ matrix.runner }}
+    # Allow ample time for manual approval of the SignPath signing request.
+    timeout-minutes: 360
     permissions:
       contents: write
+      actions: read
       packages: read
 
     strategy:
@@ -25,14 +28,17 @@ jobs:
         include:
           - arch: x64
             runner: ubuntu-latest
-            image: ghcr.io/swi-prolog/swipl-mingw-build:latest
+            # Pinned to an immutable digest for provenance of the toolchain.
+            # Tag: ghcr.io/swi-prolog/swipl-mingw-build:latest
+            image: ghcr.io/swi-prolog/swipl-mingw-build@sha256:42bded461583716a6c759542d449c639b9760ae693c09fdbbaba72bd1db988fb
             mode: --win64-from-git
             builddir: build.win64
           - arch: arm64
             # ARM64 host tools run under Wine and need a native aarch64
             # kernel with 4K pages; GitHub's hosted arm runners provide this.
             runner: ubuntu-24.04-arm
-            image: ghcr.io/swi-prolog/swipl-mingw-build-arm64:latest
+            # Tag: ghcr.io/swi-prolog/swipl-mingw-build-arm64:latest
+            image: ghcr.io/swi-prolog/swipl-mingw-build-arm64@sha256:198f53d80901ac2d6a24cee1a4425aa137d0aaa7c644bb197c5c43b924e66339
             mode: --winarm64-from-git
             builddir: build.winarm64
 
@@ -99,13 +105,49 @@ jobs:
           echo "name=$(basename "$installer")" >> "$GITHUB_OUTPUT"
           sha256sum "$installer" | tee "$installer.sha256"
 
-      - name: Upload as workflow artifact
+      - name: Upload unsigned installer for signing
+        id: upload-unsigned
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.extract.outputs.name }}
+          name: unsigned-installer-${{ matrix.arch }}
+          path: ${{ steps.extract.outputs.path }}
+
+      - name: Submit signing request to SignPath
+        uses: signpath/github-action-submit-signing-request@v2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: '850aee92-c331-4e54-a97d-64cf5f08080a'
+          project-slug: 'swipl-devel'
+          signing-policy-slug: 'test-signing'
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          # Production signing requires manual approval in the SignPath
+          # UI; wait up to 5 hours before failing the job.
+          wait-for-completion-timeout-in-seconds: 18000
+          service-unavailable-timeout-in-seconds: 600
+          download-signed-artifact-timeout-in-seconds: 300
+          output-artifact-directory: signed/
+
+      - name: Recompute checksum on signed installer
+        id: signed
+        run: |
+          installer=$(ls signed/swipl-*.${{ matrix.arch }}.exe 2>/dev/null | head -n1)
+          if [ -z "$installer" ]; then
+            echo "No signed installer produced" >&2
+            ls -la signed/ >&2
+            exit 1
+          fi
+          sha256sum "$installer" | tee "$installer.sha256"
+          echo "path=$installer" >> "$GITHUB_OUTPUT"
+          echo "name=$(basename "$installer")" >> "$GITHUB_OUTPUT"
+
+      - name: Upload signed installer as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.signed.outputs.name }}
           path: |
-            ${{ steps.extract.outputs.path }}
-            ${{ steps.extract.outputs.path }}.sha256
+            ${{ steps.signed.outputs.path }}
+            ${{ steps.signed.outputs.path }}.sha256
 
       - name: Publish to GitHub Release
         if: startsWith(github.ref, 'refs/tags/V')
@@ -115,5 +157,5 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
-            ${{ steps.extract.outputs.path }}
-            ${{ steps.extract.outputs.path }}.sha256
+            ${{ steps.signed.outputs.path }}
+            ${{ steps.signed.outputs.path }}.sha256
