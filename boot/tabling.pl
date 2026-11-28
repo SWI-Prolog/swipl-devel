@@ -475,12 +475,12 @@ start_subsumptive_tabling(Closure, Wrapper, Worker) :-
         mon_consumer(Wrapper, Trie, Skeleton,
                      start_tabling_2(Closure, Wrapper, Worker,
                                      Trie, Status, Skeleton))
-    ;   more_general_table(Wrapper, ATrie),
+    ;   subsuming_table(Wrapper, ATrie),
         '$tbl_table_status'(ATrie, complete, Wrapper, Skeleton)
     ->  '$idg_add_edge'(ATrie),
         mon_consumer(Wrapper, ATrie, Skeleton,
                      '$tbl_answer_update_dl'(ATrie, Skeleton)) % see (*)
-    ;   more_general_table(Wrapper, ATrie),
+    ;   subsuming_table(Wrapper, ATrie),
         '$tbl_consumer_status'(ATrie, Status, GenWrapper, GenSkeleton) % see (**)
     ->  (   Status == invalid
         ->  forall(reeval(ATrie, GenWrapper, GenSkeleton), true),
@@ -492,8 +492,62 @@ start_subsumptive_tabling(Closure, Wrapper, Worker) :-
                            unify_subsumptive(Skeleton, GenSkeleton)
                          ))
         )
-    ;   start_tabling(Closure, Wrapper, Worker)
+    ;   record_pattern(Wrapper),
+        start_tabling(Closure, Wrapper, Worker)
     ).
+
+%!  subsuming_table(+Wrapper, -ATrie) is nondet.
+%!  record_pattern(+Wrapper) is det.
+%
+%   A table of a subsumptive predicate general enough to answer Wrapper.
+%   For a flat call, only the patterns of bound arguments the predicate
+%   has had tables for are tried (record_pattern/1, as a table is made),
+%   the most specific first: a few variant lookups.  A pattern whose
+%   tables are gone costs a failed lookup; one not recorded, a new table
+%   where one could have been shared.  Neither changes an answer.
+
+:- dynamic subsumptive_pattern/4.	% Module, Name, Arity, BoundMask
+:- volatile subsumptive_pattern/4.
+
+subsuming_table(Wrapper, ATrie) :-
+    term_attvars(Wrapper, []),
+    flat_call(Wrapper, M, Name, Args, _),
+    !,
+    length(Args, Arity),
+    bound_mask(Args, 0, 0, Mask),
+    findall(P, ( subsumptive_pattern(M, Name, Arity, P), P /\ \Mask =:= 0 ), Ps0),
+    sort(0, @>=, Ps0, Ps),
+    '$tbl_variant_table'(VariantTrie),
+    member(P, Ps),
+    pattern_args(Args, 0, P, GenArgs),
+    compound_name_arguments(Gen, Name, GenArgs),
+    trie_lookup(VariantTrie, M:Gen, ATrie).
+subsuming_table(Wrapper, ATrie) :-
+    more_general_table(Wrapper, ATrie).
+
+record_pattern(Wrapper) :-
+    term_attvars(Wrapper, []),
+    flat_call(Wrapper, M, Name, Args, _),
+    !,
+    length(Args, Arity),
+    bound_mask(Args, 0, 0, Mask),
+    (   subsumptive_pattern(M, Name, Arity, Mask)
+    ->  true
+    ;   assertz(subsumptive_pattern(M, Name, Arity, Mask))
+    ).
+record_pattern(_).
+
+bound_mask([], _, M, M).
+bound_mask([A|As], I, M0, M) :-
+    (   var(A) -> M1 = M0 ; M1 is M0 \/ (1<<I) ),
+    I1 is I+1,
+    bound_mask(As, I1, M1, M).
+
+pattern_args([], _, _, []).
+pattern_args([A|As], I, P, [G|Gs]) :-
+    (   P /\ (1<<I) =\= 0 -> G = A ; var(A) -> G = A ; true ),
+    I1 is I+1,
+    pattern_args(As, I1, P, Gs).
 
 %!  wrapper_skeleton(+GenWrapper, +GenSkeleton, +Wrapper, -Skeleton)
 %
@@ -2339,12 +2393,59 @@ eval_dl_in_residual('$tbl_dl'(SGF, Return)) :-
 more_general_table(G, Trie) :-
     term_attvars(G, []),
     !,
-    term_variables(G, Vars),
     '$tbl_variant_table'(VariantTrie),
-    trie_gen(VariantTrie, G, Trie),
-    is_most_general_term(Vars).
+    (   flat_call(G, M, Name, Args, K)
+    ->  between(0, K, N),
+        generalized(Args, N, GenArgs),
+        compound_name_arguments(Gen, Name, GenArgs),
+        trie_lookup(VariantTrie, M:Gen, Trie)
+    ;   term_variables(G, Vars),
+        trie_gen(VariantTrie, G, Trie),
+        is_most_general_term(Vars)
+    ).
 more_general_table(G, _Trie) :-
     '$type_error'(free_of_attvar, G).
+
+%!  flat_call(+Goal, -Module, -Name, -Args, -Bound) is semidet.
+%
+%   True for a call whose arguments are atomic or variables, with no
+%   more than six of them bound.  A table general enough to answer such
+%   a call is a variant of the call with some of its Bound arguments
+%   made variables (generalized/3): one variant lookup each, the fewest
+%   first, where walking the variant trie with the call meets every
+%   table holding a constant where the call has a variable, only to
+%   reject it.  A call repeating a variable is not answered from a table
+%   that does not repeat it: it gets a table of its own.
+
+flat_call(M:G, M, Name, Args, K) :-
+    compound(G),
+    compound_name_arguments(G, Name, Args),
+    flat_args(Args, 0, K),
+    K =< 6.
+
+flat_args([], K, K).
+flat_args([A|As], K0, K) :-
+    (   var(A)
+    ->  flat_args(As, K0, K)
+    ;   atomic(A)
+    ->  K1 is K0+1,
+        flat_args(As, K1, K)
+    ).
+
+%   generalized(+Args, +N, -GenArgs): N of the bound arguments made
+%   variables, each choice once.
+
+generalized([], 0, []).
+generalized([A|As], N, [G|Gs]) :-
+    (   var(A)
+    ->  G = A,
+        generalized(As, N, Gs)
+    ;   N > 0,
+        N1 is N - 1,
+        generalized(As, N1, Gs)		% G is left a fresh variable
+    ;   G = A,
+        generalized(As, N, Gs)
+    ).
 
 :- table eval_subgoal_in_residual/2.
 
