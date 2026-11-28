@@ -1,0 +1,135 @@
+/*  Part of SWI-Prolog
+
+    Author:        Jan Wielemaker
+    E-mail:        jan@swi-prolog.org
+    WWW:           http://www.swi-prolog.org
+    Copyright (c)  2026, SWI-Prolog Solutions b.v.
+    All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions
+    are met:
+
+    1. Redistributions of source code must retain the above copyright
+       notice, this list of conditions and the following disclaimer.
+
+    2. Redistributions in binary form must reproduce the above copyright
+       notice, this list of conditions and the following disclaimer in
+       the documentation and/or other materials provided with the
+       distribution.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+    "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+    LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+    FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+    COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+    INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+    BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+    LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+    CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+    LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
+    ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+    POSSIBILITY OF SUCH DAMAGE.
+*/
+
+
+:- module(test_subsumptive_lookup,
+          [ test_subsumptive_lookup/0
+          ]).
+:- use_module(library(plunit)).
+:- use_module(library(lists)).
+:- use_module(library(apply)).
+:- use_module(library(aggregate)).
+
+/** <module> Test finding a more general table for subsumptive tabling
+
+Flat calls find a more general table by variant lookups of the patterns
+of bound arguments the predicate has tables for.  Other calls, and
+predicates with a table that repeats a variable, walk the variant trie.
+*/
+
+test_subsumptive_lookup :-
+    run_tests([ subsumptive_lookup
+              ]).
+
+:- table p/3 as subsumptive.
+:- dynamic f/3.
+
+p(X,Y,Z) :- f(X,Y,Z).
+p(X,Y,Z) :- f(X,Y,W), W \== Z, f(W,Y,Z).
+
+ref(X,Y,Z) :- f(X,Y,Z).
+ref(X,Y,Z) :- f(X,Y,W), W \== Z, f(W,Y,Z).
+
+facts([ f(a,b,c), f(c,b,a), f(a,a,c), f(b,b,b), f(c,a,b), f(b,a,a) ]).
+
+setup :-
+    abolish_all_tables,
+    retractall(f(_,_,_)),
+    facts(Facts),
+    maplist(assertz, Facts).
+
+cleanup :-
+    abolish_all_tables,
+    retractall(f(_,_,_)).
+
+%!  tables(+Calls, -Count)
+%
+%   Run Calls and count the tables of p/3.
+
+tables(Calls, Count) :-
+    abolish_all_tables,
+    forall(member(G, Calls), forall(G, true)),
+    aggregate_all(count, current_table(_:p(_,_,_), _), Count).
+
+%!  all_calls(-Calls)
+%
+%   All calls to p/3 whose arguments are a, b, or one of two variables.
+
+all_calls(Calls) :-
+    findall(p(A,B,C),
+            ( member(A, [a,b,X,Y]),
+              member(B, [a,b,X,Y]),
+              member(C, [a,b,X,Y])
+            ),
+            Calls).
+
+wrong_answers(Calls, Wrong) :-
+    abolish_all_tables,
+    findall(G-S1-S2,
+            ( member(G, Calls),
+              G =.. [p|Args],
+              R =.. [ref|Args],
+              findall(G, G, L1), sort(L1, S1),
+              findall(G, R, L2), sort(L2, S2),
+              S1 \=@= S2
+            ),
+            Wrong).
+
+:- begin_tests(subsumptive_lookup,
+               [ setup(setup),
+                 cleanup(cleanup)
+               ]).
+
+test(specialize_first, N == 1) :-
+    tables([p(a,_,_), p(a,b,_), p(a,b,c)], N).
+test(specialize_middle, N == 1) :-
+    tables([p(_,b,_), p(a,b,_), p(a,b,c)], N).
+test(not_more_general, N == 2) :-
+    tables([p(_,_,c), p(a,b,_), p(a,_,c)], N).
+test(repeated_variable_table, N == 1) :-
+    tables([p(X,X,_), p(a,a,_)], N).
+test(repeated_variable_call, N == 1) :-
+    tables([p(_,_,_), p(Y,Y,_)], N).
+test(abolished, N == 1) :-
+    tables([p(a,_,_)], _),
+    tables([p(a,b,_)], N).
+test(answers, Wrong == []) :-
+    all_calls(Calls),
+    wrong_answers(Calls, Wrong).
+test(answers_reversed, Wrong == []) :-
+    all_calls(Calls0),
+    reverse(Calls0, Calls),
+    wrong_answers(Calls, Wrong).
+
+:- end_tests(subsumptive_lookup).

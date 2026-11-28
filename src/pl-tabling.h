@@ -1,9 +1,9 @@
 /*  Part of SWI-Prolog
 
     Author:        Jan Wielemaker
-    E-mail:        J.Wielemaker@vu.nl
-    WWW:           http://www.swi-prolog.org
-    Copyright (c)  2016-2022, VU University Amsterdam
+    E-mail:        jan@swi-prolog.org
+    WWW:           https://www.swi-prolog.org
+    Copyright (c)  2016-2026, VU University Amsterdam
 			      CWI, Amsterdam
 			      SWI-Prolog Solutions b.v.
     All rights reserved.
@@ -341,7 +341,12 @@ typedef struct table_props
   size_t	max_answers;		/* Answer count limit */
   Buffer	lazy_queue;		/* Queued clauses for monotonic tabling */
   unsigned int	start_id;		/* Index in the start node arrays */
+					/* Subsumptive tabling: */
+  bool		sub_unknown;		/* Tables sub_patterns misses */
+  uint64_t	sub_patterns[4];	/* Bound-argument masks of flat tables */
 } table_props;
+
+#define SUB_PATTERN_MAX_ARITY 8		/* 2^8 masks fit sub_patterns */
 
 
 		 /*******************************

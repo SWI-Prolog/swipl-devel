@@ -3,7 +3,7 @@
     Author:        Benoit Desouter <Benoit.Desouter@UGent.be>
                    Jan Wielemaker (SWI-Prolog port)
                    Fabrizio Riguzzi (mode directed tabling)
-    Copyright (c) 2016-2025, Benoit Desouter,
+    Copyright (c) 2016-2026, Benoit Desouter,
                              Jan Wielemaker,
                              Fabrizio Riguzzi
                              SWI-Prolog Solutions b.v.
@@ -475,12 +475,17 @@ start_subsumptive_tabling(Closure, Wrapper, Worker) :-
         mon_consumer(Wrapper, Trie, Skeleton,
                      start_tabling_2(Closure, Wrapper, Worker,
                                      Trie, Status, Skeleton))
-    ;   more_general_table(Wrapper, ATrie),
+    ;   more_general_tables(Wrapper, ATries),
+        start_subsumed_tabling(ATries, Closure, Wrapper, Worker)
+    ).
+
+start_subsumed_tabling(ATries, Closure, Wrapper, Worker) :-
+    (   '$member'(ATrie, ATries),
         '$tbl_table_status'(ATrie, complete, Wrapper, Skeleton)
     ->  '$idg_add_edge'(ATrie),
         mon_consumer(Wrapper, ATrie, Skeleton,
                      '$tbl_answer_update_dl'(ATrie, Skeleton)) % see (*)
-    ;   more_general_table(Wrapper, ATrie),
+    ;   '$member'(ATrie, ATries),
         '$tbl_consumer_status'(ATrie, Status, GenWrapper, GenSkeleton) % see (**)
     ->  (   Status == invalid
         ->  forall(reeval(ATrie, GenWrapper, GenSkeleton), true),
@@ -2336,14 +2341,35 @@ eval_dl_in_residual('$tbl_dl'(SGF, Return)) :-
     tdebug(ac, ' ? ~p', [G]),
     eval_subgoal_in_residual(SGF, Return).
 
+%!  more_general_table(+Goal, -Trie) is nondet.
+%!  more_general_tables(+Goal, -Tries) is det.
+%
+%   Trie is a table that is more general than Goal.  For a flat Goal,
+%   whose arguments are atomic or distinct variables, these are found
+%   by variant lookups of Goal with some of its bound arguments made
+%   variables ('$tbl_more_general_tables'/2).  Otherwise we walk the
+%   variant trie with Goal and keep the tables that do not bind a
+%   variable of Goal.
+
 more_general_table(G, Trie) :-
+    more_general_tables(G, Tries),
+    '$member'(Trie, Tries).
+
+more_general_tables(G, Tries) :-
+    '$tbl_more_general_tables'(G, Tries0),
+    !,
+    Tries = Tries0.
+more_general_tables(G, Tries) :-
+    findall(Trie, more_general_table_walk(G, Trie), Tries).
+
+more_general_table_walk(G, Trie) :-
     term_attvars(G, []),
     !,
     term_variables(G, Vars),
     '$tbl_variant_table'(VariantTrie),
     trie_gen(VariantTrie, G, Trie),
     is_most_general_term(Vars).
-more_general_table(G, _Trie) :-
+more_general_table_walk(G, _Trie) :-
     '$type_error'(free_of_attvar, G).
 
 :- table eval_subgoal_in_residual/2.
