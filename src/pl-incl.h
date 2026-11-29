@@ -1249,6 +1249,7 @@ Macros for environment frames (local stack frames)
 #define FR_DET			(0x0800) /* Declared det */
 #define FR_DETGUARD		(0x1000) /* Frame is guarded for determinism */
 #define FR_DETGUARD_SET		(0x2000) /* Flag was set on this frame */
+#define FR_TBL_RESUMED		(0x4000) /* Resumed by tabling: no cut */
 #define FR_WATCHED (FR_CLEANUP|FR_NOTIFY)
 
 #define FR_MAGIC_MASK		(0xffff0000)
@@ -1327,7 +1328,7 @@ typedef uint64_t lgen_t;
 #endif
 
 #define FR_LCO_CLEAR	(FR_SKIPPED|FR_WATCHED|FR_CAUGHT|\
-			 FR_HIDE_CHILDS|FR_CLEANUP|FR_SSU_DET)
+			 FR_HIDE_CHILDS|FR_CLEANUP|FR_SSU_DET|FR_TBL_RESUMED)
 #define FR_CLEAR_NEXT	(FR_LCO_CLEAR|FR_DET|FR_DETGUARD)
 #define FR_CLEAR_ALWAYS (FR_CONTEXT|FR_DETGUARD_SET)
 #define FR_CLEAR_FLAGS	(FR_CLEAR_NEXT|FR_CLEAR_ALWAYS)

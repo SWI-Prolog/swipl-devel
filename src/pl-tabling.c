@@ -5223,6 +5223,31 @@ frame_worklist(DECL_LD LocalFrame fr)
   return NULL;
 }
 
+/* tbl_illegal_cut() raises an error for a cut in the frame `fr` that
+ * prunes a call to an incomplete table.  This is the case for a cut in
+ * a frame that was resumed by tabling (FR_TBL_RESUMED) and for a cut to
+ * a choice point slot that was active when tabling suspended the frame
+ * (see put_environment() in pl-cont.c).  Always returns false.
+ */
+
+bool
+tbl_illegal_cut(DECL_LD LocalFrame fr)
+{ Definition def = fr->predicate;
+  fid_t fid;
+
+  if ( (fid=PL_open_foreign_frame()) )
+  { term_t pi = PL_new_term_ref();
+
+    if ( pi &&
+	 unify_definition(MODULE_user, pi, def, 0,
+			  GP_NAMEARITY|GP_HIDESYSTEM) )
+      PL_permission_error("cut", "incomplete_table", pi);
+    PL_close_foreign_frame(fid);
+  }
+
+  return false;
+}
+
 bool
 tbl_reset_add_answer(DECL_LD LocalFrame fr)
 { worklist *wl;

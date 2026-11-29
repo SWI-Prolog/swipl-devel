@@ -328,6 +328,27 @@ p(X) :-
 Ground goals, i.e., goals without variables, are subject to early
 completion. This implies they are considered completed after the first
 solution.
+
+    \item [Cuts over incomplete tables raise an error]
+A cut that prunes a call to an incomplete table, i.e., a call to a
+tabled goal that is part of the same scheduling component, raises a
+permission error.  This applies to a cut in the clause as well as to
+the cut of \predref{->}{2} and \predref{\+}{1}.  The call to the
+incomplete table is suspended and the remainder of the clause is
+executed for each new answer.  The cut can thus not prune the
+alternatives of the call and its result is undefined.  As XSB, the
+error is raised when the cut is executed.  A cut after a call to a
+complete table is allowed.  For example, calling \term{p}{X} below
+raises the error \term{permission_error}{cut, incomplete_table, p/1}.
+
+\begin{code}
+:- table p/1, q/1.
+
+p(X) :- q(X), !.
+
+q(1).
+q(X) :- p(Y), X is Y+1, X < 5.
+\end{code}
 \end{itemlist}
 
 
