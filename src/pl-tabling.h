@@ -360,6 +360,7 @@ typedef struct table_props
 #define		tbl_leader_finished(old, catcher, scc, wrapper) \
 		LDFUNC(tbl_leader_finished, old, catcher, scc, wrapper)
 #define		tbl_reset_add_answer(fr)		LDFUNC(tbl_reset_add_answer, fr)
+#define		tbl_illegal_cut(fr)			LDFUNC(tbl_illegal_cut, fr)
 #endif /*USE_LD_MACROS*/
 
 #define LDFUNC_DECLARATIONS
@@ -395,6 +396,7 @@ void	tbl_release_node(trie *trie, trie_node *n);
 bool	tbl_leader_finished(term_t old, term_t catcher,
 			    term_t scc, term_t wrapper);
 bool	tbl_reset_add_answer(LocalFrame fr);
+bool	tbl_illegal_cut(LocalFrame fr);
 bool	put_supervisor_goal(term_t t, Definition def, bool abstract);
 
 #undef LDFUNC_DECLARATIONS

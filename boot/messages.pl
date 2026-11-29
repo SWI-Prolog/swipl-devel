@@ -377,6 +377,9 @@ permission_error(open, source_sink, alias(Alias)) -->
 permission_error(tnot, non_tabled_procedure, Pred) -->
     [ 'The argument of ' ], predicate_reference(tnot/1),
     [ ' is not tabled: ' ], predicate_reference(Pred).
+permission_error(cut, incomplete_table, Pred) -->
+    [ 'Illegal cut in ' ], predicate_reference(Pred),
+    [ ': it prunes a call to an incomplete table' ].
 permission_error(assert, procedure, Pred) -->
     { predicate_head(Pred, Head),
       predicate_property(Head, ssu)

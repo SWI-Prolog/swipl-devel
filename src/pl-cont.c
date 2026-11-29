@@ -119,7 +119,11 @@ choice points for if-then-else and related control structures. These are
 stored as offsets  to  the  local  stack   base.  We  put  them  in  the
 environment as integers. This works if   the continuation is immediately
 called. I the continuation is saved   (assert/1,  etc.) as, for example,
-for tabling, this does not work.
+for tabling, this does not work.  In that case (`for_copy`) we store
+the atom `!` for an active choice point.  If tabling resumes the
+continuation, push_continuation() restores such a slot as 0, which
+makes a cut to it raise an error: the goal whose choice point it was is
+a suspended call to an incomplete table (see tbl_illegal_cut()).
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #define FAST_FUNCTORS 256
@@ -216,7 +220,7 @@ put_environment(DECL_LD term_t env, LocalFrame fr, Code pc, bool for_copy)
 	    PL_backtrace(10,1);
 	  };
 
-	  *p++ = 0;
+	  *p++ = ATOM_cut;
 	} else
 	{ *p++ = consInt(argFrame(fr, i));
 	}
@@ -455,7 +459,8 @@ effective after the next GC call and GC won't run concurrently with AGC.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 Code
-push_continuation(DECL_LD term_t continuation, LocalFrame pfr, Code pcret)
+push_continuation(DECL_LD term_t continuation, LocalFrame pfr, Code pcret,
+		  bool tabling)
 { LocalFrame top, fr;
   Word cont;
 
@@ -528,6 +533,8 @@ retry:
 	} else
 	{ *ap = consTermRef(LD->choicepoints);
 	}
+      } else if ( tabling && *ep == ATOM_cut )
+      { *ap = 0;			/* see put_environment() */
       } else
       { *ap = consTermRef(LD->choicepoints);
       }
@@ -573,7 +580,12 @@ list as produced by shift/1 at once, the last (outermost) first, such
 that each environment returns into the next.  This does the same as
 call_continuation/1, but without executing that predicate.
 
-This is only used by tabling.  In general, reinstalling the whole
+This is only used by tabling.  The pushed environments of predicates
+that are not system predicates are marked FR_TBL_RESUMED: they are
+resumed after a call to an incomplete table, such that a cut in them
+would prune this call (see tbl_illegal_cut()).
+
+In general, reinstalling the whole
 continuation can make a program quadratic (Schrijvers et al., ICLP 2013,
 section 4.2): if a resumed continuation shifts again, the next capture
 must scan all reinstalled environments, whereas call_continuation/1
@@ -622,10 +634,13 @@ push_continuation_list(DECL_LD term_t list, LocalFrame pfr, Code pcret)
   for(n = entriesBuffer(&b, size_t); n-- > 0; )
   { term_t cont = pushWordAsTermRef(gBase+baseBuffer(&b, size_t)[n]);
 
-    pcret = push_continuation(cont, (LocalFrame)valTermRef(pref), pcret);
+    pcret = push_continuation(cont, (LocalFrame)valTermRef(pref), pcret,
+			      true);
     popTermRef();
     if ( !pcret )
       break;
+    if ( isoff(environment_frame->predicate, P_LOCKED) )
+      set(environment_frame, FR_TBL_RESUMED);
     pref = consTermRef(environment_frame);
   }
   discardBuffer(&b);

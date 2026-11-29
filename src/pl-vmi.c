@@ -2694,6 +2694,9 @@ provide proper debugger output.
 VMI(I_CUT, VIF_BREAK, 0, ())
 { clearLocal(FR, FR_SSU_DET);
 
+  if ( unlikely(ison(FR, FR_TBL_RESUMED)) )
+    VMH_GOTO(tbl_illegal_cut);
+
   if ( (LocalFrame)BFR <= FR )
     NEXT_INSTRUCTION;
 
@@ -2804,8 +2807,12 @@ VMI(C_DET, 0, 2, (CA1_CHP,CA1_JUMP))
 END_VMI
 
 VMI(C_DETTRUE, 0, 1, (CA1_CHP))
-{ Choice och = (Choice) valTermRef(varFrame(FR, *PC));
+{ Choice och;
   Choice ch = BFR;
+
+  if ( unlikely(varFrame(FR, *PC) == 0) )
+    VMH_GOTO(tbl_illegal_cut);
+  och = (Choice) valTermRef(varFrame(FR, *PC));
 
   if ( ch->parent == och )
   { DEBUG(0, assert(ch->type == CHP_JUMP));
@@ -2944,6 +2951,9 @@ VMI(C_LSCUT, 0, 1, (CA1_CHP))
 { word chref = varFrame(FR, *PC++);
   Choice ch;
 
+  if ( unlikely(chref == 0) )
+    VMH_GOTO(tbl_illegal_cut);
+
   if ( (intptr_t)chref < 0 )
     chref = (word)-(intptr_t)chref;
 
@@ -2953,7 +2963,9 @@ VMI(C_LSCUT, 0, 1, (CA1_CHP))
 END_VMI
 
 VMI(C_LCUT, 0, 1, (CA1_CHP))
-{ VMH_GOTO(c_lcut_cont, (Choice) valTermRef(varFrame(FR, *PC++)));
+{ if ( unlikely(varFrame(FR, *PC) == 0) )
+    VMH_GOTO(tbl_illegal_cut);
+  VMH_GOTO(c_lcut_cont, (Choice) valTermRef(varFrame(FR, *PC++)));
 }
 END_VMI
 
@@ -3034,11 +3046,30 @@ TBD: Merge with dbgDiscardChoicesAfter()
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 VMI(C_CUT, 0, 1, (CA1_CHP))
-{ Choice och = (Choice) valTermRef(varFrame(FR, *PC));
+{ Choice och;
+
+  if ( unlikely(varFrame(FR, *PC) == 0) )
+    VMH_GOTO(tbl_illegal_cut);
+  och = (Choice) valTermRef(varFrame(FR, *PC));
   PC++;					/* cannot be in macro! */
   VMH_GOTO(c_cut, och);
 }
 END_VMI
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+tbl_illegal_cut raises an error for a cut that prunes a call to an
+incomplete table: a cut in a frame resumed by tabling (FR_TBL_RESUMED)
+or a cut to a choice point slot that holds 0 (see put_environment() in
+pl-cont.c).
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+VMH(tbl_illegal_cut, 0, (), ())
+{ SAVE_REGISTERS(QID);
+  tbl_illegal_cut(FR);
+  LOAD_REGISTERS(QID);
+  THROW_EXCEPTION;
+}
+END_VMH
 
 VMH(c_cut, 1, (Choice), (och))
 { Choice ch;
@@ -6077,7 +6108,7 @@ VMI(I_CALLCONT, 0, 1, (CA1_VAR))
     Code pc;
 
     SAVE_REGISTERS(QID);
-    pc = push_continuation(cont, FR, PC);
+    pc = push_continuation(cont, FR, PC, false);
     LOAD_REGISTERS(QID);
     popTermRef();
 
