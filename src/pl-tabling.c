@@ -2091,7 +2091,11 @@ not (yet) false: it may be derived  again by  a  clause that has not yet
 been evaluated.  In that case `agenda->defer_false` is set and we do not
 propagate, but  add the answer to `pos_undefined`, so simplify_component()
 propagates  it at completion: false if the  node still has no value and
-true if it was derived again unconditionally.
+true if it was derived again unconditionally.  A component is simplified
+at completion only if it has negation or  counted a simplification, so
+we mark it as having delayed negation, as worklist_negative() does: else
+a component without negation of  its own  completes  with the deferred
+answer never propagated, and answers delaying on it stay undefined.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 static bool
@@ -2114,8 +2118,11 @@ remove_conditional_answer(spf_agenda *agenda, trie_node *answer)
 
     if ( !isEmptyBuffer(&wl->delays) )
     { if ( agenda->defer_false && wl->component )
-	add_to_wl_pos_undefined(wl, answer);
-      else
+      { add_to_wl_pos_undefined(wl, answer);
+	if ( wl->component->neg_status == SCC_NEG_NONE ||
+	     wl->component->neg_status == SCC_NEG_SIMPLIFY )
+	  wl->component->neg_status = SCC_NEG_DELAY;
+      } else
 	push_propagate(agenda, wl, answer, false);
     }
   }

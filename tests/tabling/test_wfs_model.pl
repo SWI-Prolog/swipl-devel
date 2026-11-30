@@ -124,6 +124,10 @@ test(removed_answer_premature_false,
 
 % #1604: answer completion read the condition r(n1) on an answer of the
 % more general table r(_) as true if r(_) has any answer.
+test(removed_answer_no_negation_in_component,
+     Ws == [n2-t, n4-t, n6-u]) :-
+    edges([n4-n6, n7-n4, n10-n2, n2-n7, n4-n2, n4-n5, n6-n6]),
+    truth(w(X), X, Ws).
 test(residual_instance,
      Ds == [(n1-n3)-t, (n1-n6)-u, (n4-n6)-u, (n6-n8)-u, (n7-n4)-u,
             (n8-n9)-u, (n9-n7)-u]) :-
