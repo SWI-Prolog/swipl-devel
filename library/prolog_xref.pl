@@ -338,7 +338,8 @@ do_xref(Src, Options) :-
         xref_setup(Src, In, Options, State),
         collect(Src, Src, In, Options),
         ( xref_cleanup(State),
-          retractall(deferred_meta_call(_, _, Src, _))
+          retractall(deferred_meta_call(_, _, Src, _)),
+          retractall(qp_foreign_head(_, Src, _))
         )).
 
 last_modified(Source, Modified) :-
@@ -761,7 +762,8 @@ xref_defined_class(Source, Class, file(File)) :-
     current_cond/1,
     source_line/1,
     current_test_unit/2,
-    deferred_meta_call/4.           % Goal, Origin, Src, Line
+    deferred_meta_call/4,           % Goal, Origin, Src, Line
+    qp_foreign_head/3.              % Head, Src, Line
 
 current_source_line(Line) :-
     source_line(Var),
@@ -975,7 +977,37 @@ process(M:(Head :- Body), Src) :-
     !,
     process((M:Head :- M:Body), Src).
 process(Head, Src) :-
-    assert_defined(Src, Head).
+    assert_defined(Src, Head),
+    qp_foreign_declaration(Head, Src).
+
+%!  qp_foreign_declaration(+Head, +Src) is det.
+%
+%   Record the predicate declared by a clause foreign/2,3 for
+%   library(qpforeign).  It becomes a foreign predicate of Src if Src
+%   calls load_foreign_resource/1,2 (see process_qp_foreign/1).
+
+qp_foreign_declaration(foreign(_Function, PredSpec), Src) :-
+    !,
+    qp_foreign_head(PredSpec, Src).
+qp_foreign_declaration(foreign(_Function, _Lang, PredSpec), Src) :-
+    !,
+    qp_foreign_head(PredSpec, Src).
+qp_foreign_declaration(_, _).
+
+qp_foreign_head(PredSpec, Src) :-
+    callable(PredSpec),
+    !,
+    generalise(PredSpec, Head),
+    current_source_line(Line),
+    assertz(qp_foreign_head(Head, Src, Line)).
+qp_foreign_head(_, _).
+
+process_qp_foreign(Src) :-
+    forall(retract(qp_foreign_head(Head, Src, Line)),
+           (   foreign(Head, Src, _)
+           ->  true
+           ;   assert(foreign(Head, Src, Line))
+           )).
 
 
                  /*******************************
@@ -1692,6 +1724,10 @@ process_goal(use_foreign_library(File), _Origin, Src, _) :-
     process_foreign(File, Src).
 process_goal(use_foreign_library(File, _Init), _Origin, Src, _) :-
     process_foreign(File, Src).
+process_goal(load_foreign_resource(_Resource), _Origin, Src, _) :-
+    process_qp_foreign(Src).
+process_goal(load_foreign_resource(_Resource, _Dir), _Origin, Src, _) :-
+    process_qp_foreign(Src).
 process_goal(Goal, Origin, Src, P) :-
     xref_meta_src(Goal, Metas, Src),
     !,
