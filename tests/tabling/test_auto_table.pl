@@ -131,14 +131,26 @@ test(goal_filter, PIs == []) :-
     auto_table_analysis(goal(auto_table_analysis_data:left(1, _)), A,
                         [module(auto_table_modes_data)]),
     pairs_keys(A.selected, PIs).
-test(swi_modes, [PIs, Term] ==
-     [ [cnt/2, len2/2, mlen2/2, nodoc/2],
-       [both/2, len/2, mlen/2, sum/2]
-     ]) :-
+% PlDoc mode declarations need library(pldoc), which is not part of WASM
+test(swi_modes, [ condition(exists_source(library(pldoc))),
+                  [PIs, Term] ==
+                  [ [cnt/2, len2/2, mlen2/2, nodoc/2],
+                    [both/2, len/2, mlen/2, sum/2]
+                  ]
+                ]) :-
     auto_table_analysis(module(auto_table_modes_data), A, []),
     findall(PI, member((_:PI)-_, A.selected), PIs0),
     sort(PIs0, PIs),
     findall(T, (member(SCC, A.sccs), member(_:T, SCC.terminating)), Term0),
+    sort(Term0, Term).
+test(mode_decls, [PIs, Term] == [[mlen2/2], [both/2, mlen/2]]) :-
+    auto_table_analysis(module(auto_table_modes_data), A, []),
+    Decl = [both/2, mlen/2, mlen2/2],
+    findall(PI, (member((_:PI)-_, A.selected), memberchk(PI, Decl)), PIs0),
+    sort(PIs0, PIs),
+    findall(T, ( member(SCC, A.sccs), member(_:T, SCC.terminating),
+                 memberchk(T, Decl)
+               ), Term0),
     sort(Term0, Term).
 test(cuts, [Left, All] == [[p/1-q/1], [p/1-q/1, r/1-r/1]]) :-
     cuts([cycles(left)], Left),
