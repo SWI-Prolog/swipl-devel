@@ -47,7 +47,8 @@ dependency, so incremental tables depending on them were not updated.
 */
 
 test_incr_subsumptive :-
-    run_tests([ incr_subsumptive
+    run_tests([ incr_subsumptive,
+                incr_subsumptive_incomplete
               ]).
 
 :- begin_tests(incr_subsumptive).
@@ -98,3 +99,41 @@ test(dependent_variant, [L1-L2 == [a,b,z]-[b,z]]) :-
     msort(L20, L2).
 
 :- end_tests(incr_subsumptive).
+
+% #1606: a call answered from an  incomplete more general table did not
+% merge its component with the table's (it completed first and later got
+% an answer for its destroyed worklist) and did not add the IDG edge, so
+% it kept stale answers after a change.  Found by Forest Gregg.
+
+:- begin_tests(incr_subsumptive_incomplete,
+               [ cleanup(cleanup_stances)
+               ]).
+
+% A stance says Q is V unless withdrawn, and unless a premise of it does
+% not stand.
+:- dynamic([stance/3, premise/3, withdrawn/1], [incremental(true)]).
+:- table (whole/2, says/2, stands/2, lacks/1) as (subsumptive, incremental).
+
+whole(Q, V) :- says(Q, V).
+says(Q, V) :- stance(S, Q, V), \+ withdrawn(S), tnot(lacks(S)).
+stands(Q, V) :- says(Q, V).
+lacks(S) :- premise(S, Q, V), tnot(stands(Q, V)).
+
+cleanup_stances :-
+    abolish_all_tables,
+    retractall(stance(_,_,_)),
+    retractall(premise(_,_,_)),
+    retractall(withdrawn(_)).
+
+test(consumer_merge, Before-After == [ends-jan, holds-true]-[]) :-
+    cleanup_stances,
+    assertz(stance(s1, holds, true)),
+    assertz(stance(s2, ends, jan)),
+    assertz(premise(s2, holds, true)),
+    findall(Q-V, whole(Q, V), B0),
+    msort(B0, Before),
+    assertz(withdrawn(s1)),
+    findall(Q-V, whole(Q, V), A0),
+    msort(A0, After).
+
+:- end_tests(incr_subsumptive_incomplete).

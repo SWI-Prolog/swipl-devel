@@ -460,6 +460,11 @@ restart_abstract_tabling(Closure, Wrapper, Worker) :-
 %   enumerate  all  answers  while  '$tbl_answer_update_dl'/2  uses  the
 %   available trie indexing to only fetch the relevant answer(s).
 %
+%   (**) A call answered from an  incomplete  more general table depends
+%   on it as a variant call does:  '$tbl_consumer_status'/4 merges our
+%   component with the table's  and we add the IDG edge, so changes to
+%   the table re-evaluate the caller.
+%
 %   @tbd  In  the  end  '$tbl_answer_update_dl'/2  is  problematic  with
 %   incremental and shared tabling  as  we   do  not  get the consistent
 %   update view from the compiled result.
@@ -476,11 +481,12 @@ start_subsumptive_tabling(Closure, Wrapper, Worker) :-
         mon_consumer(Wrapper, ATrie, Skeleton,
                      '$tbl_answer_update_dl'(ATrie, Skeleton)) % see (*)
     ;   more_general_table(Wrapper, ATrie),
-        '$tbl_table_status'(ATrie, Status, GenWrapper, GenSkeleton)
+        '$tbl_consumer_status'(ATrie, Status, GenWrapper, GenSkeleton) % see (**)
     ->  (   Status == invalid
         ->  forall(reeval(ATrie, GenWrapper, GenSkeleton), true),
             start_subsumptive_tabling(Closure, Wrapper, Worker)
-        ;   wrapper_skeleton(GenWrapper, GenSkeleton, Wrapper, Skeleton),
+        ;   '$idg_add_edge'(ATrie),
+            wrapper_skeleton(GenWrapper, GenSkeleton, Wrapper, Skeleton),
             mon_consumer(Wrapper, ATrie, Skeleton,
                          ( shift_for_copy(call_info(GenSkeleton, Skeleton, Status)),
                            unify_subsumptive(Skeleton, GenSkeleton)
