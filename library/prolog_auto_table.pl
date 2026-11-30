@@ -40,7 +40,10 @@
             auto_table_learn/3          % :Goals, -Result, +Options
           ]).
 :- use_module(library(prolog_wrap), [wrap_predicate/4]).
+
+:- if(exists_source(library(time))).
 :- use_module(library(time), [call_with_time_limit/2]).
+:- endif.
 :- use_module(library(prolog_call_cycles),
               [call_graph/2, call_graph_sccs/3, left_recursion/3]).
 :- use_module(library(apply), [maplist/2, maplist/3, foldl/4, include/3,
@@ -700,7 +703,11 @@ bfs_next(Path, W, Q0-V0, Q-V) :-
 %     - predicates(+PIs)
 %       Observe the given predicates.
 %     - time_limit(+Seconds)
-%       Time limit for each run of a goal.  Default 60.
+%       Time limit for each run of a goal.  Default 60.  This option
+%       is ignored if library(time) is not available, which is the
+%       case in single threaded versions and WASM.
+%     - inference_limit(+Count)
+%       Inference limit for each run of a goal.  Default `infinite`.
 %     - max_depth(+Depth)
 %       Treat recursion deeper than Depth as a loop.  Default 10,000.
 %     - ancestor_depth(+Depth)
@@ -755,7 +762,8 @@ bfs_next(Path, W, Q0-V0, Q-V) :-
 %       of loop detections).
 %     - goals
 %       List of `Goal-Status`, where `Status` is the result of running
-%       the goal: `true`, `false`, `time_limit_exceeded` or an error.
+%       the goal: `true`, `false`, `time_limit_exceeded`,
+%       `inference_limit_exceeded` or an error.
 %     - hot
 %       Statistics for the predicates with the most call variants.
 %     - config
@@ -847,7 +855,7 @@ internal_predicate('$table_update'/4).
 %   Run Goals with all Candidates wrapped to observe the recursion.
 
 discover(Goals, Candidates, Discovery, Options) :-
-    option(time_limit(TimeLimit), Options, 60),
+    limits(Options, Limits),
     option(max_depth(MaxDepth), Options, 10 000),
     option(ancestor_depth(AncDepth), Options, 1 000),
     length(Candidates, Count),
@@ -859,7 +867,7 @@ discover(Goals, Candidates, Discovery, Options) :-
         ( nb_setval(auto_table_learn, ctx(State, Loops, MaxDepth, AncDepth)),
           wrap_candidates(Candidates, 1)
         ),
-        ( maplist(run_goal(TimeLimit), Goals, Statuses),
+        ( maplist(run_goal(Limits), Goals, Statuses),
           nb_getval(auto_table_learn, ctx(FinalState, _, _, _))
         ),
         ( unwrap_candidates(Candidates),
@@ -1024,18 +1032,86 @@ canonical_cycle([First|Rest], Cycle) :-
     !,
     append([Min|After], Before, Cycle).
 
-%!  run_goal(+TimeLimit, :Goal, -Status) is det.
+%!  run_goal(+Limits, :Goal, -Status) is det.
 
-run_goal(TimeLimit, Goal, Status) :-
+run_goal(Limits, Goal, Status) :-
     abolish_all_tables,
     b_setval(auto_table_stack, []),
-    catch(call_with_time_limit(TimeLimit,
-                               (   forall(Goal, true)
-                               ->  Status = true
-                               ;   Status = false
-                               )),
+    catch(call_with_limits(Limits,
+                           (   forall(Goal, true)
+                           ->  Status = true
+                           ;   Status = false
+                           )),
           E, Status = E),
     nb_delete(auto_table_stack).
+
+%!  limits(+Options, -Limits) is det.
+%
+%   Limits is a term limits(Time, Inferences) holding the limits for a
+%   single run of a goal.  Each is a number or `infinite`.
+
+limits(Options, limits(Time, Inferences)) :-
+    option(inference_limit(Inferences), Options, infinite),
+    (   Inferences == infinite
+    ->  true
+    ;   must_be(positive_integer, Inferences)
+    ),
+    (   has_time_limit
+    ->  option(time_limit(Time), Options, 60),
+        must_be(number, Time)
+    ;   Time = infinite
+    ).
+
+%!  call_with_limits(+Limits, :Goal)
+%
+%   Run Goal as once/1 subject to Limits (see limits/2).  Raises the
+%   exception `time_limit_exceeded` or `inference_limit_exceeded` if
+%   a limit is exceeded.
+
+call_with_limits(limits(Time, Inferences), Goal) :-
+    call_with_time_limit_opt(Time, inference_limited(Inferences, Goal)).
+
+inference_limited(infinite, Goal) :-
+    !,
+    once(Goal).
+inference_limited(Inferences, Goal) :-
+    call_with_inference_limit(Goal, Inferences, Result),
+    (   Result == inference_limit_exceeded
+    ->  throw(inference_limit_exceeded)
+    ;   true
+    ).
+
+:- if(current_predicate(call_with_time_limit/2)).
+has_time_limit.
+
+call_with_time_limit_opt(infinite, Goal) :-
+    !,
+    call(Goal).
+call_with_time_limit_opt(Time, Goal) :-
+    call_with_time_limit(Time, Goal).
+:- else.
+has_time_limit :-
+    fail.
+
+call_with_time_limit_opt(infinite, Goal) :-
+    call(Goal).
+:- endif.
+
+%!  scale_limits(+Limits0, +Run, -Limits) is det.
+%
+%   Limit a run of a new configuration to three times the time and
+%   inferences used by Run, the best configuration so far.
+
+scale_limits(limits(Time0, Inf0), Run, limits(Time, Inf)) :-
+    (   Time0 == infinite
+    ->  Time = infinite
+    ;   Time is min(Time0, max(1, 3*Run.time))
+    ),
+    MaxInf is max(1 000 000, 3*Run.inferences),
+    (   Inf0 == infinite
+    ->  Inf = MaxInf
+    ;   Inf is min(Inf0, MaxInf)
+    ).
 
 %!  loop_predicates(+Loops, +Candidates, +State, -Preds) is det.
 
@@ -1212,11 +1288,11 @@ restore_tabling(Original, State) :-
 
 run_search(Goals, Initial, Result0, Fixed, State, Search) :-
     arg(3, State, Options),
-    option(time_limit(TimeLimit), Options, 60),
+    limits(Options, Limits),
     option(max_runs(MaxRuns), Options, 50),
     option(objective(Objective), Options, balanced),
     must_be(oneof([time,memory,balanced]), Objective),
-    evaluate(Goals, Initial, initial, TimeLimit, [], State, Run0),
+    evaluate(Goals, Initial, initial, Limits, [], State, Run0),
     (   Run0.status == ok
     ->  Ref = Run0.answers,
         Ctx = ctx(Goals, Ref, Run0, Objective, Fixed, Result0, State),
@@ -1250,9 +1326,9 @@ climb([Move|Moves], Config, Run, Ctx, Budget, Runs0, Best, Runs) :-
     ->  climb(Moves, Config, Run, Ctx, Budget, Runs0, Best, Runs)
     ;   Ctx = ctx(Goals, Ref, Run0, Objective, _Fixed, _Result0, State),
         arg(3, State, Options),
-        option(time_limit(TimeLimit0), Options, 60),
-        TimeLimit is min(TimeLimit0, max(1, 3*Run.time)),
-        evaluate(Goals, Config1, Move, TimeLimit, Ref, State, Run1),
+        limits(Options, Limits0),
+        scale_limits(Limits0, Run, Limits),
+        evaluate(Goals, Config1, Move, Limits, Ref, State, Run1),
         Budget1 is Budget-1,
         Runs1 = [Run1|Runs0],
         (   Run1.status == ok,
@@ -1417,7 +1493,7 @@ apply_move(table(PI, Mode), Config0, Config) :-
 pi_in(PIs, PI-_) :-
     memberchk(PI, PIs).
 
-%!  evaluate(+Goals, +Config, +Move, +TimeLimit, +RefAnswers, +State,
+%!  evaluate(+Goals, +Config, +Move, +Limits, +RefAnswers, +State,
 %!           -Run) is det.
 %
 %   Apply Config and run Goals.  Run is a dict with the keys `move`,
@@ -1425,14 +1501,14 @@ pi_in(PIs, PI-_) :-
 %   `time` (CPU seconds), `inferences`, `space` (memory used by the
 %   tables in bytes), `tables` and `answers`.
 
-evaluate(Goals, Config, Move, TimeLimit, Ref, State, Run) :-
+evaluate(Goals, Config, Move, Limits, Ref, State, Run) :-
     catch(apply_config(Config, State), E, true),
     (   var(E)
     ->  abolish_all_tables,
         garbage_collect,
         statistics(cputime, T0),
         statistics(inferences, I0),
-        maplist(goal_answers(TimeLimit), Goals, Answers),
+        maplist(goal_answers(Limits), Goals, Answers),
         statistics(cputime, T1),
         statistics(inferences, I1),
         table_space(Tables, Space),
@@ -1473,9 +1549,9 @@ trie_space(Trie, Size) :-
     (   trie_property(Trie, compiled_size(Size1)) -> true ; Size1 = 0 ),
     Size is Size0+Size1.
 
-goal_answers(TimeLimit, Goal, Answers) :-
-    catch(call_with_time_limit(
-              TimeLimit,
+goal_answers(Limits, Goal, Answers) :-
+    catch(call_with_limits(
+              Limits,
               findall(Goal-Delays, call_delays(Goal, Delays), List)),
           E, true),
     (   var(E)
