@@ -684,30 +684,18 @@ run_leader(Skeleton, Worker, SCC, Worklist, Status, Clause) :-
 %        '$tbl_wkl_add_answer'/4 joins the two.  For a dependency we
 %        join the two explicitly.
 
-%   Without debugging, '$tbl_reset'/6 adds the answers.  It fails after
-%   adding an answer, after pruning the choice points of Worker if the
-%   answer completes the table.  It only exits if Worker suspends.  All
-%   callers of delim/4 fail after it succeeds.
+%   '$tbl_reset'/6 adds the answers.  It fails after adding an answer,
+%   after pruning the choice points of Worker if the answer completes
+%   the table.  It only exits if Worker suspends.  All callers of
+%   delim/4 fail after it succeeds.  The debug build uses it as well, so
+%   it runs the same code; prolog_debug('MSG_TABLING_WORK') traces the
+%   answers that are added.  Using reset/3 and call_continuation/1 would
+%   not raise the error for a cut over an incomplete table (see
+%   tbl_illegal_cut()).
 
-:- if(current_prolog_flag(prolog_debug, true)).
-delim(Skeleton, Worker, WorkList, Delays) :-
-    reset(Worker, SourceCall, Continuation),
-    tdebug(wl_goal(WorkList, Goal, _)),
-    (   Continuation == 0
-    ->  tdebug('$tbl_add_global_delays'(Delays, AllDelays)),
-        tdebug(delay_goals(AllDelays, Cond)),
-        tdebug(answer, 'New answer ~p for ~p (delays = ~p)',
-               [Skeleton, Goal, Cond]),
-        '$tbl_wkl_add_answer'(WorkList, Skeleton, Delays, Complete),
-        Complete == !,
-        !
-    ;   delim_suspended(SourceCall, Continuation, Skeleton, WorkList, Delays)
-    ).
-:- else.
 delim(Skeleton, Worker, WorkList, Delays) :-
     '$tbl_reset'(Worker, SourceCall, Continuation, WorkList, Skeleton, Delays),
     delim_suspended(SourceCall, Continuation, Skeleton, WorkList, Delays).
-:- endif.
 
 delim_suspended(SourceCall, Continuation, Skeleton, WorkList, Delays) :-
     (   SourceCall = call_info(SrcSkeleton, SourceWL)
@@ -935,7 +923,9 @@ completion_step(SourceWL) :-
     tdebug(delay_goals(AllDelays, Cond)),
     tdebug(schedule, 'Resuming ~p, calling ~p with ~p (delays = ~p)',
            [TargetGoal, SourceGoal, Answer, Cond]),
-    delim(TargetSkeleton, Continuation, TargetWL, Delays),
+    '$tbl_reset'(Continuation, SourceCall, Cont,
+                 TargetWL, TargetSkeleton, Delays),
+    delim_suspended(SourceCall, Cont, TargetSkeleton, TargetWL, Delays),
     fail.
 :- else.
 completion_step(SourceWL) :-                    % inlines delim/4
