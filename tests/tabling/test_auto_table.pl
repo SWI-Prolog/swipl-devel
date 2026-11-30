@@ -156,6 +156,10 @@ test(learn_mi, [Loops, Selected, Status] ==
     Loops = R.loops,
     Selected = R.selected,
     R.goals = [_-Status].
+test(learn_inference_limit, Status == inference_limit_exceeded) :-
+    auto_table_learn(learn_mi:solve(path(1,_)), R,
+                     [modules([learn_mi]), inference_limit(10), search(false)]),
+    R.goals = [_-Status].
 test(learn_tabled, [Selected, Status] == [[], true]) :-
     auto_table_learn(learn_mi:tsolve(path(1,_)), R,
                      [modules([learn_mi]), time_limit(10)]),
