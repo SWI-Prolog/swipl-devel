@@ -122,7 +122,9 @@ _between_ predicates in scope become edges of the graph:
     predicates to those defined in the given files or modules.
     Predicates in modules of class `system` are never included.
   - files(+FileOrFiles)
-    Analyse the predicates that have clauses in the given file(s).
+    Analyse the predicates that have clauses in the given file(s), the
+    dynamic predicates declared there and the foreign predicates of the
+    modules they define.
   - module(+ModuleOrModules)
     Analyse the predicates defined in Module.  A list of modules is
     allowed.
@@ -272,7 +274,9 @@ scope(Options, _, Vertices, Clauses) :-
             ), Pairs0),
     findall(PI-(-),
             ( member(File, AbsFiles),
-              source_file_dynamic(File, PI)
+              (   source_file_dynamic(File, PI)
+              ;   source_file_foreign(File, PI)
+              )
             ), DynPairs),
     append(Pairs0, DynPairs, Pairs),
     scope_from_pairs(Pairs, Vertices, Clauses).
@@ -461,6 +465,22 @@ source_file_dynamic(File, M:Name/Arity) :-
     \+ predicate_property(M:Head, imported_from(_)),
     predicate_property(M:Head, dynamic),
     functor(Head, Name, Arity).
+
+%   source_file_foreign(+File, -PI) is nondet.
+%
+%   PI is a foreign predicate of the module defined in File, e.g.,
+%   loaded by use_foreign_library/1 or load_foreign_resource/1 of
+%   library(qpforeign).  Foreign predicates have no source file, but
+%   the code of File calls them as local predicates.
+
+source_file_foreign(File, M:Name/Arity) :-
+    current_module(M),
+    module_property(M, file(File)),
+    M \== system,
+    current_predicate(M:Name/Arity),
+    functor(Head, Name, Arity),
+    predicate_property(M:Head, foreign),
+    \+ predicate_property(M:Head, imported_from(_)).
 
 pi_clause(PI, Ref) :-
     PI = M:Name/Arity,
