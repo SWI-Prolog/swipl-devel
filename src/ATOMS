@@ -205,8 +205,10 @@ A db_reference		"db_reference"
 A dc_call_prolog	"$c_call_prolog"
 A dcall			"<meta-call>"
 A dcall_cleanup		"$call_cleanup"
+A dtbl_dl		"$tbl_dl"
 A dtbl_leader		"$tbl_leader"
 A dtbl_reset		"$tbl_reset"
+A dtbl_tnot		"$tbl_tnot"
 A dcall_continuation	"$call_continuation"
 A dcatch		"$catch"
 A dcont			"$cont$"
@@ -1163,6 +1165,8 @@ F dcall			1
 F dcall_continuation	1
 F dcont			3
 F dcut			1
+F dtbl_dl		2
+F dtbl_tnot		1
 F dde_error		2
 F debug			1
 F debug_mode		1

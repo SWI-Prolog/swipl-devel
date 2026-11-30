@@ -64,6 +64,12 @@ r(X) :- d(X, _).
 
 w(X) :- e(X,Y), tnot(w(Y)).
 
+% sd/2 and sr/1 are d/2 and r/1 using subsumptive tabling
+:- table (sd/2, sr/1) as (subsumptive, incremental).
+
+sd(X, [Y]) :- e(X,Y), tnot(sr(Y)).
+sr(X) :- sd(X, _).
+
 %!  truth(:Goal, +Template, -Answers) is det.
 %
 %   Answers is the sorted list of Template-T  for each answer of Goal,
@@ -83,6 +89,13 @@ edges(Edges) :-
     abolish_all_tables,
     retractall(e(_,_)),
     forall(member(X-Y, Edges), assertz(e(X,Y))).
+
+change(Del, Add) :-
+    forall(member(X-Y, Del), retract(e(X,Y))),
+    forall(member(X-Y, Add), assertz(e(X,Y))).
+
+eval(Goal) :-
+    forall(call_delays(Goal, _), true).
 
 :- begin_tests(wfs_model, [cleanup((abolish_all_tables, retractall(e(_,_))))]).
 
@@ -108,5 +121,42 @@ test(removed_answer_premature_false,
     edges([n8-n2, n4-n8, n8-n5, n0-n1, n6-n0, n5-n6, n1-n4, n2-n2, n8-n7,
            n4-n5]),
     truth(w(X), X, Ws).
+
+% #1604: answer completion read the condition r(n1) on an answer of the
+% more general table r(_) as true if r(_) has any answer.
+test(residual_instance,
+     Ds == [(n1-n3)-t, (n1-n6)-u, (n4-n6)-u, (n6-n8)-u, (n7-n4)-u,
+            (n8-n9)-u, (n9-n7)-u]) :-
+    edges([n1-n8, n8-n1]),
+    eval(r(_)),
+    change([n1-n8, n8-n1],
+           [n1-n3, n1-n6, n4-n6, n6-n8, n7-n4, n8-n9, n9-n1, n9-n7]),
+    truth(d(X, [Y]), X-Y, Ds).
+% #1605: answer completion asked the table of the bound call d(n5,[_])
+% for a condition on an answer of d(_,[_]).
+test(residual_table,
+     Ds == [(n1-n9)-u, (n4-n5)-u, (n4-n6)-t, (n5-n1)-u, (n7-n8)-t,
+            (n9-n5)-u]) :-
+    edges([n5-n1, n4-n6, n4-n7, n8-n4, n9-n5, n7-n8, n4-n5, n1-n9, n1-n4]),
+    eval(d(n5, [_])),
+    truth(d(X, [Y]), X-Y, Ds).
+test(residual_table_subsumptive,
+     Ds == [(n1-n9)-u, (n4-n5)-u, (n4-n6)-t, (n5-n1)-u, (n7-n8)-t,
+            (n9-n5)-u]) :-
+    edges([n5-n1, n4-n6, n4-n7, n8-n4, n9-n5, n7-n8, n4-n5, n1-n9, n1-n4]),
+    eval(sd(n5, [_])),
+    truth(sd(X, [Y]), X-Y, Ds).
+% #1605: answer completion asked the table d(n1,[_]) that a change made
+% invalid, still holding the answer d(n1,[n2]) it had before the change.
+test(stale_table,
+     Ds == [(n0-n1)-u, (n1-n3)-u, (n1-n4)-u, (n2-n0)-u, (n2-n6)-t,
+            (n3-n3)-u, (n4-n4)-u]) :-
+    edges([n6-n6]),
+    eval(d(_, [_])),
+    change([n6-n6], [n1-n2, n1-n3, n2-n2]),
+    eval(d(n1, [_])),
+    change([n1-n2, n2-n2],
+           [n0-n1, n1-n4, n2-n0, n2-n6, n3-n3, n4-n2, n4-n4]),
+    truth(d(X, [Y]), X-Y, Ds).
 
 :- end_tests(wfs_model).
