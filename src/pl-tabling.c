@@ -4631,6 +4631,30 @@ unify_complete_or_invalid(DECL_LD term_t t, trie *atrie,
  * friends.
  */
 
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+We are about to consume from the incomplete worklist wl.  If it belongs to
+another component than the current one, the current component depends on
+it and must be merged into it.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+#define merge_consumer_component(wl) LDFUNC(merge_consumer_component, wl)
+static bool
+merge_consumer_component(DECL_LD worklist *wl)
+{ if ( wl->component != LD->tabling.component )
+  { DEBUG(MSG_TABLING_WORK,
+	  Sdprintf("Merging into %p (current = %p)\n",
+		   wl->component, LD->tabling.component));
+    size_t size0 = wls_size(wl->component->created_worklists);
+
+    merge_component(wl->component);
+    LD->tabling.component = wl->component;
+    if ( !tripwire_scc_subgoals(wl, size0) )
+      return false;
+  }
+
+  return true;
+}
+
 #define unify_table_status(t, trie, def, create) LDFUNC(unify_table_status, t, trie, def, create)
 static int
 unify_table_status(DECL_LD term_t t, trie *trie, Definition def, int create)
@@ -4640,17 +4664,8 @@ unify_table_status(DECL_LD term_t t, trie *trie, Definition def, int create)
   { worklist *wl = trie->data.worklist;
 
     if ( WL_IS_WORKLIST(wl) )
-    { if ( create && wl->component != LD->tabling.component )
-      { DEBUG(MSG_TABLING_WORK,
-	      Sdprintf("Merging into %p (current = %p)\n",
-		       wl->component, LD->tabling.component));
-	size_t size0 = wls_size(wl->component->created_worklists);
-
-	merge_component(wl->component);
-	LD->tabling.component = wl->component;
-	if ( !tripwire_scc_subgoals(wl, size0) )
-	  return false;
-      }
+    { if ( create && !merge_consumer_component(wl) )
+	return false;
 
       if ( wl->owner != LD )		/* another thread completes it */
 	return PL_unify_atom(t, ATOM_incomplete);
@@ -6513,6 +6528,36 @@ PRED_IMPL("$tbl_table_status", 4, tbl_table_status, 0)
 	   unify_skeleton(trie, wv, A4) &&
 	   PL_unify(A3, wv)
 	 );
+}
+
+
+/** '$tbl_consumer_status'(+Trie, -Status, -Wrapper, -Skeleton)
+ *
+ * As '$tbl_table_status'/4, for a call that will consume the answers of
+ * Trie, a more general table  (call subsumption).  If Trie is incomplete
+ * and belongs to another component, that component is merged with the
+ * current one as for a variant call.
+ */
+
+static
+PRED_IMPL("$tbl_consumer_status", 4, tbl_consumer_status, 0)
+{ PRED_LD
+  trie *trie;
+  term_t wv = PL_new_term_ref();
+
+  if ( get_trie(A1, &trie) )
+  { worklist *wl = trie->data.worklist;
+
+    if ( isoff(trie, TRIE_COMPLETE) && WL_IS_WORKLIST(wl) &&
+	 wl->owner == LD && !merge_consumer_component(wl) )
+      return false;
+
+    return ( unify_table_status(A2, trie, NULL, false) &&
+	     unify_skeleton(trie, wv, A4) &&
+	     PL_unify(A3, wv) );
+  }
+
+  return false;
 }
 
 
@@ -13193,6 +13238,7 @@ BeginPredDefs(tabling)
   PRED_DEF("$tbl_wkl_table",            2, tbl_wkl_table,	     0)
   PRED_DEF("$tbl_answer",               3, tbl_answer,            NDET)
   PRED_DEF("$tbl_answer_ac",            3, tbl_answer_ac,         NDET)
+  PRED_DEF("$tbl_consumer_status",      4, tbl_consumer_status,   0)
   PRED_DEF("$tbl_answer_c",             4, tbl_answer_c,          NDET)
   PRED_DEF("$tbl_answer_dl",		3, tbl_answer_dl,         NDET)
   PRED_DEF("$tbl_answer_dl",            4, tbl_answer_dl,	  NDET)
