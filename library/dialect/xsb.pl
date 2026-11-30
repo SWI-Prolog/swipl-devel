@@ -74,7 +74,7 @@
             op(1040, xfx, from),
             op(1100,  fy, index),               % ignored
             op(1100,  fy, ti),                  % transformational indexing?
-            op(1100,  fx, mode),                % ignored
+            op(1100,  fx, mode),
             op(1045, xfx, as),
             op(900,   fy, tnot),
             op(900,   fy, not),                 % defined as op in XSB
@@ -88,6 +88,7 @@
 :- use_module(library(aggregate)).
 :- use_module(library(option)).
 :- use_module(library(apply)).
+:- use_module(library(prolog_code), [comma_list/2]).
 :- if(exists_source(library(dialect/xsb/timed_call))).
 :- use_module(library(dialect/xsb/timed_call)).
 :- export(timed_call/2).
@@ -172,7 +173,40 @@ xsb_term_expansion((:- index(_PI, _, _)), []).  % what is tbis?
 xsb_term_expansion((:- index(_PI, _How)), []).
 xsb_term_expansion((:- index(_PI)), []).
 xsb_term_expansion((:- ti(_PI)), []).
-xsb_term_expansion((:- mode(_Modes)), []).
+xsb_term_expansion((:- mode(Modes)), Clauses) :-
+    phrase(mode_specs(Modes), Specs),
+    (   Specs == []
+    ->  Clauses = []
+    ;   comma_list(Spec, Specs),
+        Clauses = [(:- mode(Spec))]
+    ).
+
+%!  mode_specs(+Modes)// is det.
+%
+%   Translate an XSB mode declaration into specifications for mode/1.
+%   Specifications that use indicators other than `+`, `-` and `?` are
+%   dropped.
+
+mode_specs(Var) -->
+    { var(Var) },
+    !.
+mode_specs((A,B)) -->
+    !,
+    mode_specs(A),
+    mode_specs(B).
+mode_specs(Spec) -->
+    { compound(Spec),
+      compound_name_arguments(Spec, _, Args),
+      maplist(swi_mode, Args)
+    },
+    !,
+    [Spec].
+mode_specs(_) -->
+    [].
+
+swi_mode(Arg) :-
+    atom(Arg),
+    memberchk(Arg, [+,-,?]).
 
 user:goal_expansion(In, Out) :-
     prolog_load_context(dialect, xsb),

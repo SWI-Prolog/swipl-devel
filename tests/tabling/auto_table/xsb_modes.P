@@ -1,0 +1,17 @@
+:- export xsb_conn/2.
+
+:- auto_table.
+
+:- mode xsb_ap(+,+,-).
+xsb_ap([],F,F).
+xsb_ap([H|T],L,[H|L1]) :- xsb_ap(T,L,L1).
+
+xsb_mem(H,[H|_]).
+xsb_mem(H,[_|T]) :- xsb_mem(H,T).
+
+xsb_conn(X,Y) :- xsb_conn(X,Z), xsb_e(Z,Y).
+xsb_conn(X,Y) :- xsb_e(X,Y).
+
+xsb_e(1,2).
+xsb_e(2,3).
+xsb_e(3,1).

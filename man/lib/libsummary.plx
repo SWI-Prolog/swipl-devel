@@ -157,6 +157,12 @@
 \libsummary{prologdebug}
 \input{summaries.d/prologdebug.tex}
 
+\libsummary{prologautotable}
+\input{summaries.d/prologautotable.tex}
+
+\libsummary{prologcallcycles}
+\input{summaries.d/prologcallcycles.tex}
+
 \libsummary{prologjiti}
 \input{summaries.d/prologjiti.tex}
 
