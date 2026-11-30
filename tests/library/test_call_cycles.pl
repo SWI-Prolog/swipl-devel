@@ -39,6 +39,7 @@
 :- use_module(library(prolog_call_cycles)).
 :- use_module(library(apply)).
 :- use_module(library(lists)).
+:- use_module(library(readutil), []).     % for test(foreign)
 
 /** <module> Test library(prolog_call_cycles)
 */
@@ -158,6 +159,12 @@ test(dynamic, Calls == [count/1-counter/1]) :-
                    strip_pi(E.from, F),
                    strip_pi(E.to, T)
                  ), Calls).
+test(foreign, [ condition(predicate_property(read_util:read_line_to_codes(_,_),
+                                              foreign)),
+                true(memberchk(read_util:read_line_to_codes/2, Vertices))
+              ]) :-
+    call_graph(G, [files(library(readutil))]),
+    Vertices = G.vertices.
 test(listen, Calls == [listen/0-on_exit/0, listen/0-on_exit/1]) :-
     data_file(File),
     call_graph(G, [files(File)]),
