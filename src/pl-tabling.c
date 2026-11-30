@@ -7286,6 +7286,7 @@ PRED_IMPL("$tbl_wkl_table", 2, tbl_wkl_table, 0)
 
 typedef struct
 { term_t skel;
+  bool   tries;		/* Literals refer to the answer tables */
 } answer_ctx;
 
 /** '$tbl_answer'(+Trie, -Answer, -Condition) is nondet.
@@ -7361,7 +7362,8 @@ put_delay_set(DECL_LD term_t cond, delay_info *di, delay_set *set,
 	     !PL_get_arg(1, ans, tmp) ||
 	     !PL_unify(tmp, ret) ||
 	     !PL_get_arg(2, ans, tmp) ||
-	     !PL_cons_functor(c1, FUNCTOR_divide2, c1, tmp) )
+	     !( ctx->tries ||
+		PL_cons_functor(c1, FUNCTOR_divide2, c1, tmp) ) )
 	  return false;
 	uans = ans;
       } else
@@ -7382,7 +7384,16 @@ put_delay_set(DECL_LD term_t cond, delay_info *di, delay_set *set,
 	}
 	arity--;
       }
-    } else					/* negative delay */
+
+      if ( ctx->tries &&
+	   !( PL_put_atom(tmp, trie_symbol(top->variant)) &&
+	      PL_cons_functor(c1, FUNCTOR_dtbl_dl2, tmp, ret) ) )
+	return false;
+    } else if ( ctx->tries )			/* negative delay */
+    { if ( !PL_put_atom(c1, trie_symbol(top->variant)) ||
+	   !PL_cons_functor(c1, FUNCTOR_dtbl_tnot1, c1) )
+	return false;
+    } else
     { PL_put_variable(c1);
       if ( !unify_trie_term(top->variant->data.variant, NULL, c1) ||
 	   !PL_cons_functor(c1, FUNCTOR_tnot1, c1) )
@@ -7446,6 +7457,7 @@ put_delay_info(term_t t, trie_node *answer)
 { GET_LD
   answer_ctx ctx;
 
+  ctx.tries = false;
   return ( (ctx.skel = PL_new_term_ref()) &&
 	   PL_put_variable(t) &&
 	   unify_delay_info(t, answer, &ctx) );
@@ -7459,7 +7471,26 @@ static
 PRED_IMPL("$tbl_answer", 3, tbl_answer, PL_FA_NONDETERMINISTIC)
 { answer_ctx ctx;
 
-  ctx.skel = A2;
+  ctx.skel  = A2;
+  ctx.tries = false;
+  return trie_gen(A1, 0, A2, 0, A3, unify_delay_info, &ctx, PL__ctx);
+}
+
+/** '$tbl_answer_ac'(+Trie, ?Skeleton, -Condition) is nondet.
+ *
+ * As '$tbl_answer'/3, but a positive literal of  Condition is written as
+ * '$tbl_dl'(AnswerTrie, Return) and a negative one as '$tbl_tnot'(AnswerTrie),
+ * where AnswerTrie is the table of the  delay.  Used by answer completion,
+ * which must evaluate the  literal  in this table and  not in another one
+ * that unifies with the goal.
+ */
+
+static
+PRED_IMPL("$tbl_answer_ac", 3, tbl_answer_ac, PL_FA_NONDETERMINISTIC)
+{ answer_ctx ctx;
+
+  ctx.skel  = A2;
+  ctx.tries = true;
   return trie_gen(A1, 0, A2, 0, A3, unify_delay_info, &ctx, PL__ctx);
 }
 
@@ -7484,7 +7515,8 @@ PRED_IMPL("$tbl_answer_c", 4, tbl_answer_c, PL_FA_NONDETERMINISTIC)
     if ( rc == true )
     { answer_ctx ctx;
 
-      ctx.skel = A2;
+      ctx.skel  = A2;
+      ctx.tries = false;
       return trie_gen_raw(trie, root, A3, 0, A4, unify_delay_info, &ctx, PL__ctx);
     } else
     { rc = trie_error(rc, A1);
@@ -13160,6 +13192,7 @@ BeginPredDefs(tabling)
   PRED_DEF("$tbl_incomplete",           3, tbl_incomplete,           0)
   PRED_DEF("$tbl_wkl_table",            2, tbl_wkl_table,	     0)
   PRED_DEF("$tbl_answer",               3, tbl_answer,            NDET)
+  PRED_DEF("$tbl_answer_ac",            3, tbl_answer_ac,         NDET)
   PRED_DEF("$tbl_answer_c",             4, tbl_answer_c,          NDET)
   PRED_DEF("$tbl_answer_dl",		3, tbl_answer_dl,         NDET)
   PRED_DEF("$tbl_answer_dl",            4, tbl_answer_dl,	  NDET)

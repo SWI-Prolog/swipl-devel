@@ -2312,7 +2312,11 @@ subgoal_residual_trie(ASGF, ESGF) :-
 %!  eval_dl_in_residual(+Condition)
 %
 %   Evaluate a condition by only looking at   the  residual goals of the
-%   involved calls.
+%   involved calls.  Condition is produced by '$tbl_answer_ac'/3, which
+%   writes a positive literal as '$tbl_dl'(AnswerTrie, Return) and a
+%   negative one as '$tbl_tnot'(AnswerTrie).  The literal must be
+%   evaluated in the table of the delay: another table that unifies with
+%   the goal need not hold the answer or may be invalid.
 
 eval_dl_in_residual(true) :-
     !.
@@ -2325,22 +2329,15 @@ eval_dl_in_residual((A,B)) :-
     !,
     eval_dl_in_residual(A),
     eval_dl_in_residual(B).
-eval_dl_in_residual(tnot(G)) :-
+eval_dl_in_residual('$tbl_tnot'(SGF)) :-
     !,
+    tdebug(trie_goal(SGF, G, _)),
     tdebug(ac, ' ? tnot(~p)', [G]),
-    current_table(G, SGF),
     '$tbl_table_status'(SGF, _Status, _Wrapper, Return),
     tnot(eval_subgoal_in_residual(SGF, Return)).
-eval_dl_in_residual(G) :-
+eval_dl_in_residual('$tbl_dl'(SGF, Return)) :-
+    tdebug(trie_goal(SGF, G, Return)),
     tdebug(ac, ' ? ~p', [G]),
-    (   current_table(G, SGF)
-    ->	true
-    ;   more_general_table(G, SGF)
-    ->	true
-    ;	writeln(user_error, 'MISSING CALL? '(G)),
-        fail
-    ),
-    '$tbl_table_status'(SGF, _Status, _Wrapper, Return),
     eval_subgoal_in_residual(SGF, Return).
 
 more_general_table(G, Trie) :-
@@ -2365,7 +2362,7 @@ eval_subgoal_in_residual(AnswerTrie, _Return) :-
     !,
     undefined.
 eval_subgoal_in_residual(AnswerTrie, Return) :-
-    '$tbl_answer'(AnswerTrie, Return, Condition),
+    '$tbl_answer_ac'(AnswerTrie, Return, Condition),
     tdebug(trie_goal(AnswerTrie, Goal, Return)),
     tdebug(ac, 'Condition for ~p is ~p', [Goal, Condition]),
     eval_dl_in_residual(Condition).
