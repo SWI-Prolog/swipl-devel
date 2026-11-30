@@ -65,6 +65,8 @@ documented at all.
 \input{pio}
 \input{portraytext}
 \input{predicateoptions}
+\input{prologautotable}
+\input{prologcallcycles}
 \input{prologcoverage}
 \input{prologdebug}
 \input{prologjiti}

@@ -167,7 +167,7 @@ set(SWIPL_DATA_library explain.pl sort.pl prolog_config.pl
     optparse.pl arithmetic.pl writef.pl predicate_options.pl
     random.pl random_terms.pl prolog_breakpoints.pl prolog_autoload.pl
     prolog_colour.pl varnumbers.pl codesio.pl prolog_codewalk.pl
-    prolog_call_cycles.pl
+    prolog_call_cycles.pl prolog_auto_table.pl
     prolog_metainference.pl quasi_quotations.pl
     sandbox.pl prolog_format.pl check_installation.pl
     solution_sequences.pl iostream.pl dicts.pl yall.pl tabling.pl
