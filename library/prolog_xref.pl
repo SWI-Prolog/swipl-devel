@@ -337,7 +337,9 @@ do_xref(Src, Options) :-
     setup_call_cleanup(
         xref_setup(Src, In, Options, State),
         collect(Src, Src, In, Options),
-        xref_cleanup(State)).
+        ( xref_cleanup(State),
+          retractall(deferred_meta_call(_, _, Src, _))
+        )).
 
 last_modified(Source, Modified) :-
     prolog:xref_source_time(Source, Modified),
@@ -758,7 +760,8 @@ xref_defined_class(Source, Class, file(File)) :-
 :- thread_local
     current_cond/1,
     source_line/1,
-    current_test_unit/2.
+    current_test_unit/2,
+    deferred_meta_call/4.           % Goal, Origin, Src, Line
 
 current_source_line(Line) :-
     source_line(Var),
@@ -1247,8 +1250,42 @@ process_meta_head(Src, Decl) :-         % swapped arguments for maplist
     ->  true
     ;   warn_late_meta_predicate(Decl, Src),
         retractall(meta_goal(Head, _, Src)),
-        assert(meta_goal(Head, Meta, Src))
+        assert(meta_goal(Head, Meta, Src)),
+        process_deferred_meta_calls(Head, Src)
     ).
+
+%!  defer_meta_call(+Goal, +Origin, +Src, +Line) is det.
+%!  process_deferred_meta_calls(+Head, +Src) is det.
+%
+%   A goal that is not known to be a  meta-predicate may become one by a
+%   later meta_predicate/1 declaration.  If such a goal has an argument
+%   that may be a goal or closure, we remember it.  If a later
+%   declaration makes it a meta-predicate, we process its meta-arguments
+%   as if the declaration preceded the goal.
+
+defer_meta_call(Goal, Origin, Src, Line) :-
+    compound(Goal),
+    Goal \= _:_,
+    arg(_, Goal, A),
+    nonvar(A),
+    callable(A),
+    !,
+    assertz(deferred_meta_call(Goal, Origin, Src, Line)).
+defer_meta_call(_, _, _, _).
+
+process_deferred_meta_calls(Head, Src) :-
+    compound_name_arity(Head, Name, Arity),
+    compound_name_arity(Goal, Name, Arity),
+    forall(retract(deferred_meta_call(Goal, Origin, Src, Line)),
+           setup_call_cleanup(
+               asserta(source_line(Line), Ref),
+               ignore(process_deferred_meta_call(Goal, Origin, Src)),
+               erase(Ref))).
+
+process_deferred_meta_call(Goal, Origin, Src) :-
+    xref_meta_src(Goal, Metas, Src),
+    forall(limit(100, process_called_list(Metas, Origin, Src, _)),
+           true).
 
 meta_args(I, Arity, _, _, []) :-
     I > Arity,
@@ -1670,7 +1707,8 @@ process_goal(Goal, Origin, Src, _) :-
 process_goal(Goal, Origin, Src, P) :-
     partial_evaluate(Goal, P),
     current_source_line(Here),
-    assert_called(Src, Origin, Goal, Here).
+    assert_called(Src, Origin, Goal, Here),
+    defer_meta_call(Goal, Origin, Src, Here).
 
 disjunction(Var)   --> {var(Var), !}, [Var].
 disjunction((A;B)) --> !, disjunction(A), disjunction(B).

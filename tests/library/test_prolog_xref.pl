@@ -44,7 +44,8 @@
 test_prolog_xref :-
     run_tests([ prolog_canonical_source,
                 xref_defined_class,
-                xref_conditions
+                xref_conditions,
+                xref_late_meta
               ]).
 
 :- dynamic data_dir/1, missing_file/1.
@@ -146,3 +147,17 @@ test(guarded_missing_file,
     xref_missing_files(File, Missing).
 
 :- end_tests(xref_conditions).
+
+:- begin_tests(xref_late_meta).
+
+%   A meta_predicate/1 declaration that follows a call still makes the
+%   meta-arguments of the call called.
+
+test(late_meta, By =@= top(_,_)) :-
+    data_file('xref_late_meta.pl', File),
+    setup_call_cleanup(
+        xref_source(File, [silent(true)]),
+        xref_called(File, absent(_,_), By),
+        xref_clean(File)).
+
+:- end_tests(xref_late_meta).
