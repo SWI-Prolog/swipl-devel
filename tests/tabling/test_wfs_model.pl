@@ -59,6 +59,11 @@ test_wfs_model :-
 d(X, [Y]) :- e(X,Y), tnot(r(Y)).
 r(X) :- d(X, _).
 
+% w(X): X has a move to a position that loses.
+:- table w/1 as incremental.
+
+w(X) :- e(X,Y), tnot(w(Y)).
+
 %!  truth(:Goal, +Template, -Answers) is det.
 %
 %   Answers is the sorted list of Template-T  for each answer of Goal,
@@ -87,5 +92,21 @@ test(negation_of_true,
      Ds == [(n3-n4)-u, (n3-n6)-t, (n3-n8)-t, (n4-n4)-u]) :-
     edges([n3-n8, n8-n3, n3-n6, n3-n4, n4-n4]),
     truth(d(X, [Y]), X-Y, Ds).
+
+% #1602: an answer removed by simplification was pruned from the trie
+% while delay sets of other answers still pointed at it.
+test(removed_answer_pruned,
+     Ws == [n0-t, n2-t, n5-u, n7-u, n8-u, n9-u]) :-
+    edges([n5-n8, n7-n9, n4-n2, n9-n5, n2-n7, n2-n0, n2-n3, n8-n9, n0-n6,
+           n6-n2]),
+    truth(w(X), X, Ws).
+% #1602: w(n4) loses its first derivation when w(n8) becomes true.  It
+% was propagated as false, making w(n1) true, though w(n4) is derived
+% again through tnot(w(n5)).
+test(removed_answer_premature_false,
+     Ws == [n0-u, n1-u, n2-u, n4-u, n5-u, n6-u, n8-t]) :-
+    edges([n8-n2, n4-n8, n8-n5, n0-n1, n6-n0, n5-n6, n1-n4, n2-n2, n8-n7,
+           n4-n5]),
+    truth(w(X), X, Ws).
 
 :- end_tests(wfs_model).

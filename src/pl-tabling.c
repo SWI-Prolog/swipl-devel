@@ -234,7 +234,8 @@ static bool	idg_init_variant(trie *atrie, Definition def, term_t variant);
 static void	reeval_complete(trie *atrie);
 static void	reset_reevaluation(trie *atrie);
 static bool	unify_component_status(term_t t, tbl_component *scc);
-static bool	simplify_answer(worklist *wl, trie_node *answer, int truth);
+static bool	simplify_answer(worklist *wl, trie_node *answer, int truth,
+				bool evaluating);
 static bool	table_is_incomplete(trie *trie);
 static void	free_node_array(node_array *a);
 static int	idg_add_edge(trie *atrie, trie *ctrie);
@@ -1592,12 +1593,12 @@ retry:
       wl->has_answers = true;
       DEBUG(MSG_TABLING_SIMPLIFY,
 	    Sdprintf("Unconditional answer after conditional\n"));
-      simplify_answer(wl, answer, true);
+      simplify_answer(wl, answer, true, true);
     }
 					/* Incremental tabling */
     if ( wl->table->data.IDG && wl->table->data.IDG->reevaluating )
     { if ( isoff(answer, TN_IDG_UNCONDITIONAL) )
-	simplify_answer(wl, answer, true);
+	simplify_answer(wl, answer, true, true);
     }
 
     DEBUG(TABLING_NO_EARLY_COMPLETION,
@@ -2010,12 +2011,14 @@ typedef struct propagate
 
 typedef struct agenda
 { size_t	done;
+  bool		defer_false;		/* see remove_conditional_answer() */
   tmp_buffer	buffer;
 } spf_agenda;
 
 static void
 init_spf_agenda(spf_agenda *a)
 { a->done = 0;
+  a->defer_false = false;
   initBuffer(&a->buffer);
 }
 
@@ -2077,6 +2080,20 @@ make_answer_unconditional(spf_agenda *agenda, trie_node *answer)
 }
 
 
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Remove a conditional answer whose last delay set was removed.
+
+The node is not pruned: the delay sets of  other answers and the delays
+buffer of our worklist may still point at it.
+
+If the answer is removed  while its component is  being evaluated, it is
+not (yet) false: it may be derived  again by  a  clause that has not yet
+been evaluated.  In that case `agenda->defer_false` is set and we do not
+propagate, but  add the answer to `pos_undefined`, so simplify_component()
+propagates  it at completion: false if the  node still has no value and
+true if it was derived again unconditionally.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
 static bool
 remove_conditional_answer(spf_agenda *agenda, trie_node *answer)
 { delay_info *di = node_delayinfo(answer);
@@ -2091,12 +2108,16 @@ remove_conditional_answer(spf_agenda *agenda, trie_node *answer)
 	  print_delay("    Removing conditional answer", di->variant, answer));
 
     destroy_delay_info(at, answer, true);
-    trie_delete(at, answer, true);		/* cannot prune as may be */
-    agenda->done++;				/* in worklist delay lists */
+    trie_delete(at, answer, false);
+    agenda->done++;
     wl->undefined--;
 
     if ( !isEmptyBuffer(&wl->delays) )
-      push_propagate(agenda, wl, answer, false);
+    { if ( agenda->defer_false && wl->component )
+	add_to_wl_pos_undefined(wl, answer);
+      else
+	push_propagate(agenda, wl, answer, false);
+    }
   }
 
   return true;
@@ -2285,11 +2306,12 @@ propagate_result(spf_agenda *agenda,
 
 
 static bool
-simplify_answer(worklist *wl, trie_node *answer, int truth)
+simplify_answer(worklist *wl, trie_node *answer, int truth, bool evaluating)
 { spf_agenda agenda;
   propagate *p;
 
   init_spf_agenda(&agenda);
+  agenda.defer_false = evaluating;
   push_propagate(&agenda, wl, answer, truth);
   while( (p=pop_propagate(&agenda)) )
     propagate_result(&agenda, p->worklist, p->answer, p->result);
@@ -11634,7 +11656,7 @@ reeval_complete_node(trie_node *n, void *ctx)
   { clear(n, TN_IDG_DELETED);		/* not used by trie admin */
     trie_delete(atrie, n, false);	/* pruned by reeval_complete() */
     if ( isoff(n, TN_IDG_UNCONDITIONAL) )
-      simplify_answer(atrie->data.worklist, n, false);
+      simplify_answer(atrie->data.worklist, n, false, false);
     DEBUG(MSG_TABLING_IDG_REEVAL_NODE, action = "Not reappeared");
   } else if ( ison(n, TN_IDG_UNCONDITIONAL) &&
 	      answer_is_conditional(n) )
