@@ -575,6 +575,7 @@ walk_called(Goal, M, TermPos, OTerm) :-
         ),
         prolog:called_by(Goal, IM, M, Called)
     ;   prolog:called_by(Goal, Called)
+    ;   called_by(Goal, Called)
     ),
     Called \== [],
     !,
@@ -871,6 +872,35 @@ remove_quantifier(M1:Goal0, Goal,
     remove_quantifier(Goal0, Goal, GPos, TermPos, M1, M, OTerm).
 remove_quantifier(Goal, Goal, TermPos, TermPos, M, M, _).
 
+
+%!  called_by(+Goal, -Called:list) is semidet.
+%
+%   Goals that call an argument that is   not  declared as such by their
+%   meta_predicate/1 declaration.  This  is   the  case  for  the event
+%   hooks of prolog_listen/2,3, whose  closure   is  called with a
+%   number of extra arguments that depends on the event.
+
+called_by(prolog_listen(Event, Closure), [Closure+N]) :-
+    event_xargs(Event, N).
+called_by(prolog_listen(Event, Closure, _), [Closure+N]) :-
+    event_xargs(Event, N).
+
+event_xargs(Event, _) :-
+    var(Event),
+    !,
+    fail.
+event_xargs(abort,            0).
+event_xargs(erase,            1).
+event_xargs(break,            3).
+event_xargs(frame_finished,   1).
+event_xargs(thread_exit,      1).
+event_xargs(this_thread_exit, 0).
+event_xargs(PI,               2) :-
+    event_pi(PI).
+
+event_pi(_:PI) :- !, event_pi(PI).
+event_pi(_/_).
+event_pi(_//_).
 
 %!  walk_called_by(+Called:list, +Module, +Goal, +TermPos, +OTerm)
 %

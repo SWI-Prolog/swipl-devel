@@ -33,3 +33,7 @@ d(X) :- debug(foo, 'x', []), d(X).
 :- dynamic counter/1.
 bump :- retract(counter(N)), N1 is N+1, assertz(counter(N1)).
 count(N) :- counter(N).
+
+listen :- prolog_listen(this_thread_exit, on_exit), prolog_listen(thread_exit, on_exit).
+on_exit.
+on_exit(_).

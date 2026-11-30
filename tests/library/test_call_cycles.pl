@@ -145,7 +145,8 @@ test(cycle, Cycle == [a/1-b/1, b/1-a/1]) :-
     !,
     maplist(edge_pair, L.cycle, Cycle).
 test(graph, Vs == [a/1,b/1,bump/0,count/1,counter/1,d/1,e/1,edge/2,f1/1,
-                   f2/2,g1/1,g2/1,g3/1,h/1,mem/2,p/1,path/3,q/2,r/1,s/1]) :-
+                   f2/2,g1/1,g2/1,g3/1,h/1,listen/0,mem/2,on_exit/0,on_exit/1,
+                   p/1,path/3,q/2,r/1,s/1]) :-
     data_file(File),
     call_graph(G, [files(File)]),
     maplist(strip_pi, G.vertices, Vs).
@@ -157,6 +158,15 @@ test(dynamic, Calls == [count/1-counter/1]) :-
                    strip_pi(E.from, F),
                    strip_pi(E.to, T)
                  ), Calls).
+test(listen, Calls == [listen/0-on_exit/0, listen/0-on_exit/1]) :-
+    data_file(File),
+    call_graph(G, [files(File)]),
+    findall(F-T, ( member(E, G.edges),
+                   strip_pi(E.from, F),
+                   F == listen/0,
+                   strip_pi(E.to, T)
+                 ), Calls0),
+    sort(Calls0, Calls).
 test(external, true) :-
     data_file(File),
     call_graph(G, [files(File), external(true)]),
