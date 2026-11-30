@@ -47,7 +47,9 @@ the file name or that the shell expands are refused.
 */
 
 test_edit :-
-    run_tests([ edit_command ]).
+    run_tests([ edit_command,
+                edit_qpforeign
+              ]).
 
 :- begin_tests(edit_command,
                [ condition(current_prolog_flag(unix, true)),
@@ -65,6 +67,31 @@ test(backquote, error(domain_error(shell_safe_file_name, _))) :-
     command('/tmp/`id`.pl', _).
 
 :- end_tests(edit_command).
+
+:- begin_tests(edit_qpforeign,
+               [ setup(load_qpforeign_data)
+               ]).
+
+%   The C source of a predicate declared for library(qpforeign) is
+%   unknown if it has no debug information or is not loaded.  Then
+%   edit/1 shows the foreign/3 declaration.
+
+test(declaration, Locations == [6-(edit_qpforeign:double_it/2)]) :-
+    prolog_edit:locations(double_it/2, Pairs),
+    findall(Line-Spec,
+            ( member(Location-Spec, Pairs),
+              #{line:Line} :< Location
+            ),
+            Locations).
+
+:- end_tests(edit_qpforeign).
+
+load_qpforeign_data :-
+    use_module(library(qpforeign)),
+    module_property(test_edit, file(Me)),
+    file_directory_name(Me, Dir),
+    directory_file_path(Dir, 'data/edit_qpforeign.pl', File),
+    use_module(File, []).
 
 set_editor(Old) :-
     current_prolog_flag(editor, Old),

@@ -693,3 +693,34 @@ warning(Fmt, Args) :-
 
 prolog:hook(foreign(_,_,_)).
 prolog:hook(foreign_resource(_,_)).
+
+
+                 /*******************************
+                 *             EDIT             *
+                 *******************************/
+
+:- multifile
+    prolog_edit:locate/2.
+
+%   If the C function of a predicate declared  with foreign/3 has no
+%   known source location, e.g., because  it   was  compiled  without
+%   debug information, edit/1 shows its foreign/3 declaration.
+
+prolog_edit:locate(M:Name/Arity, #{file:File, line:Line}) :-
+    atom(Name),
+    foreign_declaration(M, Name, Arity, File, Line).
+
+foreign_declaration(M, Name, Arity, File, Line) :-
+    (   atom(M)
+    ->  true
+    ;   current_module(M)
+    ),
+    current_predicate(M:foreign/3),
+    \+ predicate_property(M:foreign(_,_,_), imported_from(_)),
+    clause(M:foreign(_, c, Spec), true, Ref),
+    callable(Spec),
+    functor(Spec, Name, Arity),
+    functor(Head, Name, Arity),
+    \+ '$predicate_source_location'(M:Head, _),
+    clause_property(Ref, file(File)),
+    clause_property(Ref, line_count(Line)).
