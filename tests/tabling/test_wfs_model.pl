@@ -1,0 +1,91 @@
+/*  Part of SWI-Prolog
+
+    Author:        Jan Wielemaker
+    E-mail:        jan@swi-prolog.org
+    WWW:           http://www.swi-prolog.org
+    Copyright (c)  2026, SWI-Prolog Solutions b.v.
+    All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions
+    are met:
+
+    1. Redistributions of source code must retain the above copyright
+       notice, this list of conditions and the following disclaimer.
+
+    2. Redistributions in binary form must reproduce the above copyright
+       notice, this list of conditions and the following disclaimer in
+       the documentation and/or other materials provided with the
+       distribution.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+    "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+    LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+    FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+    COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+    INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+    BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+    LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+    CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+    LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
+    ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+    POSSIBILITY OF SUCH DAMAGE.
+*/
+
+:- module(test_wfs_model,
+          [ test_wfs_model/0
+          ]).
+:- use_module(library(plunit)).
+:- use_module(library(wfs)).
+:- use_module(library(lists)).
+:- use_module(library(apply)).
+
+/** <module> Compare tabled WFS against the well-founded model
+
+The programs below were found  by Forest Gregg, comparing random small
+programs against the well-founded model computed by  the alternating
+fixpoint, and reduced.  Each expected  answer  list is  that model's,
+each answer with  its truth:  `t`  for  true  and  `u` for undefined.
+*/
+
+test_wfs_model :-
+    run_tests([ wfs_model
+              ]).
+
+% d(X,[Y]): X has a move to Y, and Y is not r; r(X): X has some d.
+:- dynamic e/2 as incremental.
+:- table (r/1, d/2) as incremental.
+
+d(X, [Y]) :- e(X,Y), tnot(r(Y)).
+r(X) :- d(X, _).
+
+%!  truth(:Goal, +Template, -Answers) is det.
+%
+%   Answers is the sorted list of Template-T  for each answer of Goal,
+%   where T is `t` if the answer is true and `u` if it is undefined.
+
+truth(Goal, Template, Answers) :-
+    findall(Template-T,
+            ( call_delays(Goal, D),
+              (   D == true
+              ->  T = t
+              ;   T = u
+              )
+            ), A0),
+    msort(A0, Answers).
+
+edges(Edges) :-
+    abolish_all_tables,
+    retractall(e(_,_)),
+    forall(member(X-Y, Edges), assertz(e(X,Y))).
+
+:- begin_tests(wfs_model, [cleanup((abolish_all_tables, retractall(e(_,_))))]).
+
+% #1603: d(n8,[n3]) delays on tnot(r(n3)).  That delay used to be added
+% after the answer r(n3) became unconditional and was never simplified.
+test(negation_of_true,
+     Ds == [(n3-n4)-u, (n3-n6)-t, (n3-n8)-t, (n4-n4)-u]) :-
+    edges([n3-n8, n8-n3, n3-n6, n3-n4, n4-n4]),
+    truth(d(X, [Y]), X-Y, Ds).
+
+:- end_tests(wfs_model).

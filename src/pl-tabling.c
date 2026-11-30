@@ -1589,6 +1589,7 @@ retry:
     { destroy_delay_info(wl->table, answer, true);
       set_node_delayinfo(answer, NULL);
       wl->undefined--;
+      wl->has_answers = true;
       DEBUG(MSG_TABLING_SIMPLIFY,
 	    Sdprintf("Unconditional answer after conditional\n"));
       simplify_answer(wl, answer, true);
@@ -2064,6 +2065,7 @@ make_answer_unconditional(spf_agenda *agenda, trie_node *answer)
     destroy_delay_info(at, answer, true);
     agenda->done++;
     wl->undefined--;
+    wl->has_answers = true;
 
     if ( !isEmptyBuffer(&wl->delays) )
       push_propagate(agenda, wl, answer, true);
