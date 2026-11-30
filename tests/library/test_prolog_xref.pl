@@ -45,7 +45,8 @@ test_prolog_xref :-
     run_tests([ prolog_canonical_source,
                 xref_defined_class,
                 xref_conditions,
-                xref_late_meta
+                xref_late_meta,
+                xref_qpforeign
               ]).
 
 :- dynamic data_dir/1, missing_file/1.
@@ -161,3 +162,19 @@ test(late_meta, By =@= top(_,_)) :-
         xref_clean(File)).
 
 :- end_tests(xref_late_meta).
+
+:- begin_tests(xref_qpforeign).
+
+%   The predicates declared by foreign/2,3 for library(qpforeign) are
+%   foreign after load_foreign_resource/1.
+
+test(qpforeign, Hows =@= [twice(_,_)-foreign(6), half(_,_)-foreign(7)]) :-
+    data_file('xref_qpforeign.pl', File),
+    setup_call_cleanup(
+        xref_source(File, [silent(true)]),
+        findall(H-How, ( member(H, [twice(_,_), half(_,_)]),
+                         xref_defined(File, H, How)
+                       ), Hows),
+        xref_clean(File)).
+
+:- end_tests(xref_qpforeign).
