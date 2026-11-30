@@ -121,6 +121,12 @@ test(removed_answer_premature_false,
     edges([n8-n2, n4-n8, n8-n5, n0-n1, n6-n0, n5-n6, n1-n4, n2-n2, n8-n7,
            n4-n5]),
     truth(w(X), X, Ws).
+% #1607: an answer removed before completion in a component without
+% negation was never propagated, leaving w(n10) undefined.
+test(removed_answer_no_negation_in_component,
+     Ws == [n2-t, n4-t, n6-u]) :-
+    edges([n4-n6, n7-n4, n10-n2, n2-n7, n4-n2, n4-n5, n6-n6]),
+    truth(w(X), X, Ws).
 
 % #1604: answer completion read the condition r(n1) on an answer of the
 % more general table r(_) as true if r(_) has any answer.
