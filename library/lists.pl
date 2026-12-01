@@ -108,22 +108,52 @@ their specification by Quintus and SICStus.
 %!  member(?Elem, ?List)
 %
 %   True if Elem is a  member   of  List.  The SWI-Prolog definition
-%   differs from the classical one.  Our definition avoids unpacking
-%   each list element twice and  provides   determinism  on the last
-%   element.  E.g. this is deterministic:
+%   differs from the classical one.  Elements   that  do not unify with
+%   Elem are skipped in C, without   creating a choicepoint for them. The
+%   definition provides determinism on the last  element. E.g. this is
+%   deterministic:
 %
 %       ```
 %           member(X, [One]).
 %       ```
 %
-%   @author Gertjan van Noord
+%   @error type_error(list, Tail) if List  does   not  end in `[]` or a
+%   variable.
+%   @error type_error(list, List) if List is   cyclic and no element
+%   unifies with Elem.  See the Prolog flag `ill_typed` to make member/2
+%   fail silently in these cases.
 
-member(El, [H|T]) :-
-    member_(T, El, H).
+member(El, List) :-
+    (   var(El)
+    ->  member_var(List, El)
+    ;   '$member'(El, List, H, T),
+        member_(T, El, H)
+    ).
 
 member_(_, El, El).
-member_([H|T], El, _) :-
-    member_(T, El, H).
+member_(T, El, _) :-
+    T = [_|_],
+    member(El, T).
+
+% If El is unbound, all elements  are  candidates   and  there  is no
+% point skipping in C.  Use a  plain   Prolog  loop.  The SSU rules keep
+% member/2 deterministic on the last  element.   A  non-list  tail is
+% handled by '$member'/4, raising or failing depending on the flag
+% `ill_typed`.
+
+member_var(L, El), L = [H|T] => member_var_(T, El, H).
+member_var([], _) => fail.
+member_var(L, El), var(L) => L = [H|T], member_var_(T, El, H).
+member_var(L, El) => '$member'(El, L, _, _).
+
+member_var_(L, El, H), L = [H1|T] => ( El = H ; member_var_(T, El, H1) ).
+member_var_([], El, H) => El = H.
+member_var_(L, El, H), var(L) =>
+    (   El = H
+    ;   L = [H1|T],
+        member_var_(T, El, H1)
+    ).
+member_var_(L, El, H) => ( El = H ; '$member'(El, L, _, _) ).
 
 %!  append(?List1, ?List2, ?List1AndList2)
 %

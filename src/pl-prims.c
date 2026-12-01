@@ -793,6 +793,210 @@ PRED_IMPL("unify_with_occurs_check", 2, unify_with_occurs_check, 0)
 }
 
 
+		 /*******************************
+		 *	       MEMBER		*
+		 *******************************/
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+'$member'(?Elem, ?List, -Head, -Tail) is semidet.
+
+Find the first cell [Head|Tail] of List  where Head unifies with Elem. The
+unification is done and undone: Elem  is   not  bound and no constraints
+are woken. The caller unifies Elem   with  Head in Prolog, so constraints
+are handled by the normal VM wakeup.   This  is the basis for member/2
+and memberchk/2.
+
+  - If List is partial, the open tail is bound to a new cell [Head|Tail].
+  - Fails if the list ends in [].
+  - Raises type_error(list, Tail) if the list ends in some other term.
+  - Raises type_error(list, List) for a cyclic list where no element
+    unifies.
+  - If the Prolog flag `ill_typed` is `fail`, the latter two cases
+    fail silently.
+
+The loop uses raw unification that  does   not  allow for GC or shifts.
+On a stack overflow we save the cursor  in term references, grow the
+stacks and continue.
+
+We test using plain unification, ignoring  the occurs_check flag. That
+is safe because the final  unification  Elem   =  Head  in  Prolog does
+respect the flag: if  it  fails  the   caller  continues  with Tail, if
+occurs_check is `error` it raises the  error.   This  also  keeps the
+occurs check out of the loop.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+#define MEMBER_SIGNAL_STEPS 10000
+#ifndef setHandle
+#define setHandle(h, w)		(*valTermRef(h) = (w))
+#endif
+
+/* member_mismatch() is true if the dereferenced words `w1` and `w2`
+ * cannot unify.  It only decides on atomic values and the functor of
+ * compounds.  If it returns false, the terms may or may not unify.
+ */
+
+static inline bool
+member_mismatch(word w1, word w2)
+{ if ( canBind(w1) || canBind(w2) || w1 == w2 )
+    return false;
+  if ( tag(w1) != tag(w2) )
+    return true;
+
+  switch(tag(w1))
+  { case TAG_ATOM:
+      return true;
+    case TAG_INTEGER:
+      if ( isInlineInt(w1) || isInlineInt(w2) )
+	return true;
+      /*FALLTHROUGH*/
+    case TAG_STRING:
+    case TAG_FLOAT:
+      return !equalIndirect(w1, w2);
+    case TAG_COMPOUND:
+      return valueTerm(w1)->definition != valueTerm(w2)->definition;
+    default:
+      return false;
+  }
+}
+
+/* member_skip() is true if `h` cannot unify with `ew`, which is a
+ * dereferenced non-variable.  This is a quick check that does not
+ * need trailing.  For compounds with the same functor it compares the
+ * arguments one level deep.
+ */
+
+static inline bool
+member_skip(word ew, Word h)
+{ deRef(h);
+  word hw = *h;
+
+  if ( member_mismatch(ew, hw) )
+    return true;
+
+  if ( isTerm(ew) && isTerm(hw) && ew != hw )
+  { Functor fe = valueTerm(ew);
+    Functor fh = valueTerm(hw);
+    size_t arity = arityFunctor(fe->definition);
+
+    for(size_t i=0; i<arity; i++)
+    { Word a = &fe->arguments[i];
+      Word b = &fh->arguments[i];
+
+      deRef(a);
+      deRef(b);
+      if ( member_mismatch(*a, *b) )
+	return true;
+    }
+  }
+
+  return false;
+}
+
+static
+PRED_IMPL("$member", 4, member, 0)
+{ PRED_LD
+  term_t cursor = PL_new_term_refs(2);	/* current cell, Brent check cell */
+  term_t check  = cursor+1;
+  size_t steps = 0;
+  size_t power = 1, lam = 0;
+  Word e, l, c;
+
+  if ( !cursor )
+    return false;
+  PL_put_term(cursor, A2);
+
+reload:
+  e = valTermRef(A1);
+  deRef(e);
+  l = valTermRef(cursor);
+  deRef(l);
+  c = valTermRef(check);
+  deRef(c);
+  if ( !isList(*c) )
+    c = NULL;
+
+  for(;;)
+  { if ( isList(*l) )
+    { Word h = argTermP(*l, 0);
+
+      if ( canBind(*e) || !member_skip(*e, h) )
+      { mark m;
+	boolex_t rc;
+
+	Mark(m);
+	rc = do_unify(e, h);
+	Undo(m);
+	DiscardMark(m);
+
+	if ( rc == true )
+	{ Word p;
+
+	  setHandle(cursor, *l);
+	  p = valTermRef(cursor);
+	  deRef(p);
+	  if ( !unify_ptrs(valTermRef(A3), argTermP(*p, 0),
+			   ALLOW_GC|ALLOW_SHIFT) )
+	    return false;
+	  p = valTermRef(cursor);
+	  deRef(p);
+	  return unify_ptrs(valTermRef(A4), argTermP(*p, 1),
+			    ALLOW_GC|ALLOW_SHIFT);
+	}
+	if ( rc < 0 )			/* stack overflow */
+	{ setHandle(cursor, *l);
+	  if ( c )
+	    setHandle(check, *c);
+	  if ( !makeMoreStackSpace(rc, ALLOW_GC|ALLOW_SHIFT) )
+	    return false;
+	  goto reload;
+	}
+      }
+
+      if ( !c )
+	c = l;
+      l = argTermP(*l, 1);
+      deRef(l);
+
+      if ( isList(*l) )
+      { if ( *c == *l )			/* Brent's cycle detection */
+	  return ill_typed(ATOM_list, A2);
+	if ( ++lam == power )
+	{ c = l;
+	  power *= 2;
+	  lam = 0;
+	}
+	if ( ++steps % MEMBER_SIGNAL_STEPS == 0 )
+	{ setHandle(cursor, *l);
+	  setHandle(check, *c);
+	  if ( PL_handle_signals() < 0 )
+	    return false;
+	  goto reload;
+	}
+      }
+    } else if ( isNil(*l) )
+    { return false;
+    } else if ( canBind(*l) )		/* partial list */
+    { term_t h = PL_new_term_refs(2);
+      term_t t = h+1;
+
+      if ( !h )
+	return false;
+      if ( onGlobalArea(l) )
+	setHandle(cursor, makeRefG(l));
+      else
+	cursor = A2;			/* the list itself is a local var */
+
+      return ( PL_unify_list(cursor, h, t) &&
+	       PL_unify(A3, h) &&
+	       PL_unify(A4, t) );
+    } else
+    { setHandle(cursor, *l);
+      return ill_typed(ATOM_list, cursor);
+    }
+  }
+}
+
+
 		/********************************
 		*         TYPE CHECKING         *
 		*********************************/
@@ -6706,6 +6910,7 @@ BeginPredDefs(prims)
   PRED_DEF("=", 2, unify, PL_FA_ISO)
   PRED_DEF("\\=", 2, not_unify, PL_FA_ISO)
   PRED_DEF("unify_with_occurs_check", 2, unify_with_occurs_check, PL_FA_ISO)
+  PRED_DEF("$member", 4, member, 0)
   PRED_DEF("subsumes_term", 2, subsumes_term, PL_FA_ISO)
   PRED_DEF("nonvar", 1, nonvar, PL_FA_ISO)
   PRED_DEF("var", 1, var, PL_FA_ISO)

@@ -128,6 +128,7 @@ typedef enum
 #define PL_get_arg_ex(n, t, a)		LDFUNC(PL_get_arg_ex, n, t, a)
 #define PL_uninstantiation_error(t)	LDFUNC(PL_uninstantiation_error, t)
 #define PL_type_error(e, t)		LDFUNC(PL_type_error, e, t)
+#define ill_typed(e, t)			LDFUNC(ill_typed, e, t)
 #define PL_domain_error(e, t)		LDFUNC(PL_domain_error, e, t)
 #define PL_existence_error(e, t)	LDFUNC(PL_existence_error, e, t)
 #define PL_permission_error(o, e, t)	LDFUNC(PL_permission_error, o, e, t)
@@ -153,6 +154,7 @@ bool		PL_get_module_ex(term_t name, module_t *m) WUNUSED;
 bool		PL_get_arg_ex(size_t n, term_t term, term_t arg) WUNUSED;
 bool		PL_uninstantiation_error(term_t actual);
 bool		PL_type_error(const char *expected, term_t actual);
+bool		ill_typed(atom_t expected, term_t actual);
 bool		PL_domain_error(const char *expected, term_t actual);
 bool		PL_existence_error(const char *type, term_t actual);
 bool		PL_permission_error(const char *op, const char *type, term_t obj);

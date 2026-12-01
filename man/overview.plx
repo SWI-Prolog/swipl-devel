@@ -1985,6 +1985,17 @@ personal initialization file (see \secref{initfile}) to override the
 default.  Like \prologflag{color_term}, this flag is not saved in a
 saved state (see qsave_program/2).
 
+    \prologflagitem{ill_typed}{atom}{rw}
+Determines what happens if a predicate that classically fails on an
+argument of the wrong type finds such an argument.  Using \const{error}
+(default), it raises a \const{type_error}.  Using \const{fail}, it fails
+silently.  This currently affects member/2 and memberchk/2, which raise
+\term{type_error}{list, Tail} if the list ends in a term \arg{Tail} that
+is neither \const{[]} nor a variable, and \term{type_error}{list, List}
+if \arg{List} is cyclic and no element unifies with the element we
+search for.  This flag is thread-specific; new threads inherit the value
+of the creating thread.
+
     \prologflagitem{incomparable}{atom}{rw}
 Determines what happens if the standard order of terms is used to
 compare two cyclic terms that have no order (see

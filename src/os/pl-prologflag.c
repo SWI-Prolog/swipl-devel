@@ -790,6 +790,22 @@ setIncomparable(atom_t a)
 
 
 static bool
+setIllTyped(atom_t a)
+{ GET_LD
+
+  if ( a == ATOM_error || a == ATOM_fail )
+  { LD->prolog_flag.ill_typed_fail = (a == ATOM_fail);
+    return true;
+  } else
+  { term_t value = PL_new_term_ref();
+
+    PL_put_atom(value, a);
+    return PL_error(NULL, 0, NULL, ERR_DOMAIN, ATOM_ill_typed, value);
+  }
+}
+
+
+static bool
 setEncoding(atom_t a)
 { GET_LD
   IOENC enc = PL_atom_to_encoding(a);
@@ -1421,6 +1437,8 @@ set_flag_value(DECL_LD prolog_flag *f, Module m, atom_t k, term_t value)
       { rval = setOccursCheck(a);
       } else if ( k == ATOM_incomparable )
       { rval = setIncomparable(a);
+      } else if ( k == ATOM_ill_typed )
+      { rval = setIllTyped(a);
       } else if ( k == ATOM_gc_code )
       { rval = setGCCode(a);
       } else if ( k == ATOM_access_level )
@@ -2720,6 +2738,7 @@ initPrologFlags(void)
   setPrologFlag("stream_type_check", FT_ATOM, "loose");
   setPrologFlag("occurs_check", FT_ATOM, "false");
   setPrologFlag("incomparable", FT_ATOM, "arbitrary");
+  setPrologFlag("ill_typed", FT_ATOM, "error");
   setPrologFlag("shift_check", FT_BOOL, false,  PLFLAG_SHIFT_CHECK);
 #if O_VALIDATE_API
   setPrologFlag("validate_api", FT_BOOL, !GD->cmdline.optimise,

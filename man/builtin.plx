@@ -10151,10 +10151,15 @@ a list. Raises a \const{type} error if scanning \arg{List} encounters a
 non-list. Note that memberchk/2 does \emph{not} perform a full list
 typecheck. For example, \exam{memberchk(a, [a|b])} succeeds without
 error. If \arg{List} is cyclic and \arg{Elem} is not a member of
-\arg{List}, memberchk/2 eventually raises a \const{type}
-error.\footnote{\textit{Eventually} here means it will scan as many
-elements as the longest list that may exist given the current stack
-usage before raising the exception.}
+\arg{List}, memberchk/2 raises a \const{type} error. The Prolog flag
+\prologflag{ill_typed} can be used to make memberchk/2 fail silently in
+these cases.
+
+Elements that do not unify with \arg{Elem} are skipped quickly. The
+final unification of \arg{Elem} with the matching element is performed
+in Prolog, which implies that constraints (see \secref{attvar}) are
+handled normally: if waking the constraints fails, memberchk/2
+continues with the remainder of \arg{List}.
 
     \predicate[ISO]{length}{2}{?List, ?Length}
 True if \arg{Length} represents the number of elements in \arg{List}.

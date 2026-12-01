@@ -68,17 +68,16 @@ attempt to call the Prolog defined trace interceptor.
 
 %!  memberchk(?E, ?List) is semidet.
 %
-%   Semantically equivalent to once(member(E,List)).   Implemented in C.
-%   If List is partial though we need to   do  the work in Prolog to get
-%   the proper constraint behavior. Needs  to   be  defined early as the
-%   boot code uses it.
+%   Semantically equivalent to once(member(E,List)).  '$member'/4 finds
+%   the first element that unifies with E   without binding E. We do the
+%   final unification in Prolog,  such  that   constraints  are  woken
+%   normally. Needs to be defined early as the boot code uses it.
 
 memberchk(E, List) :-
-    '$memberchk'(E, List, Tail),
-    (   nonvar(Tail)
+    '$member'(E, List, H, T),
+    (   E = H
     ->  true
-    ;   Tail = [_|_],
-	memberchk(E, Tail)
+    ;   memberchk(E, T)
     ).
 
 		/********************************

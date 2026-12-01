@@ -916,6 +916,18 @@ PL_type_error(DECL_LD const char *expected, term_t actual)
 { return PL_error(NULL, 0, NULL, ERR_CHARS_TYPE, expected, actual);
 }
 
+/* ill_typed() handles an argument of the wrong type for predicates that
+ * classically fail on such input, such as member/2.  Depending on the
+ * Prolog flag `ill_typed`, raise a type error or fail.
+ */
+
+bool
+ill_typed(DECL_LD atom_t expected, term_t actual)
+{ if ( LD->prolog_flag.ill_typed_fail )
+    return false;
+  return PL_error(NULL, 0, NULL, ERR_TYPE, expected, actual);
+}
+
 API_STUB(bool)
 (PL_type_error)(const char *expected, term_t actual)
 ( valid_term_t(actual);
