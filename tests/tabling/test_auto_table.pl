@@ -39,6 +39,9 @@
 :- use_module(library(prolog_auto_table)).
 :- use_module(library(apply)).
 :- use_module(library(lists)).
+:- if(exists_source(library(pldoc))).
+:- use_module(library(pldoc), []).	% process the PlDoc modes of modes.pl
+:- endif.
 
 /** <module> Test library(prolog_auto_table)
 */
