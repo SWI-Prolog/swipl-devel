@@ -331,6 +331,24 @@ test(neg, C = '\235\') :-               % test signed char handling
     sub_atom('Azi\235\', _, 1, 0, C).
 test(nondet, X == 3) :-                 % det when matching at last position
     sub_atom('cadabra', X, 4, _, 'abra').
+test(icasechk, S == 4) :-
+    sub_atom_icasechk('Jan Wielemaker', S, wiel).
+test(icasechk_nonletter, fail) :-       % toLower(' ') is '@'
+    sub_atom_icasechk('Jan Wielemaker', _, 'jan@').
+test(icasechk_upper_needle, fail) :-    % uppercase only matches itself
+    sub_atom_icasechk('Jan Wielemaker', _, 'WIEL').
+test(icasechk_latin1, S == 2) :-
+    sub_atom_icasechk('L\'ÉCOLE', S, 'école').
+test(icasechk_wide, S == 2) :-
+    sub_atom_icasechk('ΣΟΦΙΑ', S, 'φια').
+test(icasechk_mixed, S == 2) :-         % wide haystack, 8-bit needle
+    sub_atom_icasechk('L\'ÉCOLE €', S, 'école').
+test(icasechk_non_bmp, S == 1) :-       % Deseret, UTF-16 on Windows
+    sub_atom_icasechk('x\x10400\\x10401\', S, '\x10428\\x10429\').
+test(icasechk_start_non_bmp) :-         % Start counts code points
+    sub_atom_icasechk('\x10400\\x10401\X', 2, x).
+test(icasechk_start_fail, fail) :-
+    sub_atom_icasechk('ΣΟΦΙΑ', 1, 'φια').
 
 :- end_tests(sub_atom).
 
