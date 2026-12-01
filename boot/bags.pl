@@ -77,6 +77,20 @@ SICStus algorithm to guarantee that variables will have the same names".
            bagof/3,
            setof/3)).
 
+%   A suspended goal inside findall/3 looks as if it failed: a tabled
+%   goal waiting for an incomplete table cannot capture its continuation
+%   through them (see shift/1).  The engine stops at the frames of the
+%   loops.  The public predicates are marked for predicate_property/2.
+
+:- '$set_predicate_attribute'(findall_loop(_,_,_,_), shift_barrier, true).
+:- '$set_predicate_attribute'(findnsols_loop(_,_,_,_,_), shift_barrier, true).
+:- '$set_predicate_attribute'(findall(_,_,_), shift_barrier, true).
+:- '$set_predicate_attribute'(findall(_,_,_,_), shift_barrier, true).
+:- '$set_predicate_attribute'(findnsols(_,_,_,_), shift_barrier, true).
+:- '$set_predicate_attribute'(findnsols(_,_,_,_,_), shift_barrier, true).
+:- '$set_predicate_attribute'(bagof(_,_,_), shift_barrier, true).
+:- '$set_predicate_attribute'(setof(_,_,_), shift_barrier, true).
+
 %!  findall(-Var, +Goal, -Bag) is det.
 %!  findall(-Var, +Goal, -Bag, +Tail) is det.
 %

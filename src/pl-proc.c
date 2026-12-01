@@ -5299,6 +5299,7 @@ static const patt_mask patt_masks[] =
   { ATOM_ssu,		   P_SSU_DET },
   { ATOM_det,		   P_DET },
   { ATOM_sig_atomic,	   P_SIG_ATOMIC },
+  { ATOM_shift_barrier,	   P_SHIFT_BARRIER },
   { (atom_t)0,		   0 }
 };
 
