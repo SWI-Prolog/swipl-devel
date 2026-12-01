@@ -333,6 +333,18 @@ typedef struct tbl_trail_answer
 #define TP_INCREMENTAL	(0x0020)	/* Incremental tabling */
 #define TP_VARIANT	(0x0040)	/* Plain variant tabling (S_TABLED) */
 
+typedef enum
+{ SUB_PATTERNS_NONE = 0,		/* No flat table recorded */
+  SUB_PATTERNS_WORD,			/* sub_patterns.bits */
+  SUB_PATTERNS_LIST			/* sub_patterns.list */
+} sub_pattern_type;
+
+typedef struct sub_pattern_node
+{ struct sub_pattern_node *next;	/* Next (older) pattern */
+  unsigned int	bound;			/* # bound arguments */
+  uint64_t	mask[];			/* (arity+63)/64 words */
+} sub_pattern_node;
+
 typedef struct table_props
 { unsigned int	flags;			/* TP_* flags */
   size_t	abstract;		/* IDG abstraction */
@@ -343,10 +355,14 @@ typedef struct table_props
   unsigned int	start_id;		/* Index in the start node arrays */
 					/* Subsumptive tabling: */
   bool		sub_unknown;		/* Tables sub_patterns misses */
-  uint64_t	sub_patterns[4];	/* Bound-argument masks of flat tables */
+  sub_pattern_type sub_type;		/* Representation of sub_patterns */
+  union
+  { uint64_t	bits;			/* Masks of arity <= 6 */
+    sub_pattern_node *list;		/* Masks of a wider predicate */
+  } sub_patterns;			/* Bound-argument masks of flat tables */
 } table_props;
 
-#define SUB_PATTERN_MAX_ARITY 8		/* 2^8 masks fit sub_patterns */
+#define SUB_PATTERN_WORD_ARITY 6	/* 2^6 masks fit sub_patterns.bits */
 
 
 		 /*******************************
@@ -386,6 +402,7 @@ int	idg_add_dyncall(Definition def, trie *ctrie,
 			term_t variant);
 int	tbl_is_predicate_attribute(atom_t key);
 void	tbl_reset_tabling_attributes(Definition def);
+void	tbl_free_table_props(Definition def);
 int	tbl_get_predicate_attribute(Definition def,
 				    atom_t att, term_t value);
 int	tbl_set_predicate_attribute(Definition def,

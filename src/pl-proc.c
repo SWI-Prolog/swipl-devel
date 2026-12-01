@@ -1016,7 +1016,7 @@ unallocDefinition(Definition def)
 { Module m = ison(def, P_LOCALISED) ? NULL : def->module; /* see newDefinition() */
 
   if ( def->tabling )
-    freeHeap(def->tabling, sizeof(*def->tabling));
+    tbl_free_table_props(def);
   if ( def->impl.any.args )
     freeHeap(def->impl.any.args, sizeof(arg_info)*def->functor->arity);
   if ( def->erased_args )

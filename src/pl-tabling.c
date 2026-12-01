@@ -3374,16 +3374,26 @@ variable or is the call with some of its bound arguments made variables.
 We find the latter by variant lookups, trying only the patterns of bound
 arguments (masks) the predicate has had tables for.
 
-`sub_patterns` of the predicate's table_props is a bitmap with bit
-`mask` set if a flat table with this mask was created.  `sub_unknown` is
-set if a table was created that sub_patterns cannot describe and that
+A mask has a bit for each bound argument.  `sub_patterns` of the
+predicate's table_props holds the masks of the flat tables created, as
+described by `sub_type`.  Up to arity SUB_PATTERN_WORD_ARITY,
+`sub_patterns.bits` is a bitmap of the 2^arity possible masks.  Wider
+predicates use `sub_patterns.list`, a list of the masks, which is no
+longer than the number of tables the predicate has had.  `sub_unknown`
+is set if a table was created that sub_patterns cannot describe and that
 may answer a flat call: one repeating a variable or one created by
 subgoal abstraction.  Then '$tbl_more_general_tables'/2 fails and the
 caller walks the variant trie.
 
-A pattern whose tables have been abolished costs a failed lookup.
-sub_patterns is cleared with the other tabling properties of the
-predicate, i.e., when it is reloaded.
+Threads that share tables record patterns without a lock.  The list only
+grows, by adding a node at its head using compare-and-swap, so a lookup
+can walk it at any time.  A thread that loses the race checks the nodes
+added meanwhile, so a mask is never added twice.
+
+A pattern whose tables have been abolished costs a failed lookup.  The
+bitmap is cleared with the other tabling properties of the predicate,
+i.e., when it is reloaded.  The list is kept until the predicate is
+destroyed, so a concurrent lookup never reads freed memory.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 typedef enum
@@ -3392,36 +3402,109 @@ typedef enum
   SUB_NOT_FLAT				/* compound or attributed variable */
 } sub_shape;
 
+#define SUB_MASK_WORDS(arity) ((arity) > 64 ? ((arity)+63)/64 : 1)
+#define SUB_MASK_BIT(mask, i) ((mask)[(i)/64] & ((uint64_t)1<<((i)%64)))
+
+static int
+cmp_word_ptrs(const void *p1, const void *p2)
+{ Word w1 = *(const Word*)p1;
+  Word w2 = *(const Word*)p2;
+
+  return w1 < w2 ? -1 : w1 > w2 ? 1 : 0;
+}
+
+/* Classify the arguments argv of a call or table and fill `mask`, which
+   has SUB_MASK_WORDS(arity) words, with its bound arguments */
+
 static sub_shape
-sub_pattern(Word argv, size_t arity, unsigned int *maskp)
-{ Word vars[SUB_PATTERN_MAX_ARITY];
-  size_t nvars = 0;
-  unsigned int mask = 0;
+sub_pattern(Word argv, size_t arity, uint64_t *mask)
+{ tmp_buffer vars;
+  size_t nvars;
   bool repeated = false;
 
-  assert(arity <= SUB_PATTERN_MAX_ARITY);
+  memset(mask, 0, SUB_MASK_WORDS(arity)*sizeof(*mask));
+  initBuffer(&vars);
   for(size_t i=0; i<arity; i++)
   { Word p = &argv[i];
 
     deRef(p);
     switch(tag(*p))
     { case TAG_VAR:
-	for(size_t n=0; n<nvars; n++)
-	{ if ( vars[n] == p )
-	    repeated = true;
-	}
-	vars[nvars++] = p;
+	addBuffer(&vars, p, Word);
 	break;
       case TAG_ATTVAR:
       case TAG_COMPOUND:
+	discardBuffer(&vars);
 	return SUB_NOT_FLAT;
       default:
-	mask |= 1u<<i;
+	mask[i/64] |= (uint64_t)1<<(i%64);
     }
   }
 
-  *maskp = mask;
+  if ( (nvars=entriesBuffer(&vars, Word)) > 1 )
+  { Word *vp = baseBuffer(&vars, Word);
+
+    if ( nvars <= 8 )
+    { for(size_t i=1; !repeated && i<nvars; i++)
+      { for(size_t j=0; j<i; j++)
+	{ if ( vp[i] == vp[j] )
+	  { repeated = true;
+	    break;
+	  }
+	}
+      }
+    } else
+    { qsort(vp, nvars, sizeof(*vp), cmp_word_ptrs);
+      for(size_t i=1; i<nvars; i++)
+      { if ( vp[i] == vp[i-1] )
+	{ repeated = true;
+	  break;
+	}
+      }
+    }
+  }
+  discardBuffer(&vars);
+
   return repeated ? SUB_REPEATED : SUB_FLAT;
+}
+
+static size_t
+sizeof_sub_pattern_node(size_t arity)
+{ return offsetof(sub_pattern_node, mask[SUB_MASK_WORDS(arity)]);
+}
+
+/* Add `mask` to the list of masks of `tp` unless it is there */
+
+static void
+add_sub_pattern_list(table_props *tp, size_t arity, const uint64_t *mask)
+{ size_t nwords = SUB_MASK_WORDS(arity);
+  size_t bytes = nwords*sizeof(*mask);
+  sub_pattern_node *head = tp->sub_patterns.list;
+  sub_pattern_node *seen = NULL;	/* nodes from here are checked */
+  sub_pattern_node *new = NULL;
+
+  for(;;)
+  { for(sub_pattern_node *n = head; n != seen; n = n->next)
+    { if ( memcmp(n->mask, mask, bytes) == 0 )
+      { if ( new )
+	  freeHeap(new, sizeof_sub_pattern_node(arity));
+	return;
+      }
+    }
+
+    if ( !new )
+    { new = allocHeapOrHalt(sizeof_sub_pattern_node(arity));
+      memcpy(new->mask, mask, bytes);
+      new->bound = 0;
+      for(size_t i=0; i<nwords; i++)
+	new->bound += POPCOUNT64(mask[i]);
+    }
+    new->next = head;
+    if ( COMPARE_AND_SWAP_PTR(&tp->sub_patterns.list, head, new) )
+      return;
+    seen = head;
+    head = tp->sub_patterns.list;
+  }
 }
 
 /* Record the pattern of the new table for `variant` (M:Head) */
@@ -3434,9 +3517,10 @@ record_sub_pattern(DECL_LD Definition def, term_t variant, bool abstracted)
   size_t arity = def->functor->arity;
   Module m = NULL;
   Word p;
-  unsigned int mask;
+  tmp_buffer mb;
+  uint64_t *mask;
 
-  if ( !tp || ison(tp, TP_VARIANT) || arity > SUB_PATTERN_MAX_ARITY )
+  if ( !tp || ison(tp, TP_VARIANT) )
     return;
   if ( abstracted )
   { tp->sub_unknown = true;
@@ -3448,13 +3532,23 @@ record_sub_pattern(DECL_LD Definition def, term_t variant, bool abstracted)
   if ( arity > 0 ? !hasFunctor(*p, def->functor->functor)
 		 : *p != def->functor->name )
     return;				/* e.g., moded tabling */
-  switch(sub_pattern(arity > 0 ? argTermP(*p, 0) : NULL, arity, &mask))
+  initBuffer(&mb);
+  mask = allocFromBuffer(&mb, SUB_MASK_WORDS(arity)*sizeof(uint64_t));
+  switch(sub_pattern(arity > 0 ? argTermP(*p, 0) : NULL, arity, mask))
   { case SUB_FLAT:
-    { uint64_t *wp = &tp->sub_patterns[mask/64];
-      uint64_t bit = (uint64_t)1<<(mask%64);
+    { if ( arity <= SUB_PATTERN_WORD_ARITY )
+      { uint64_t *wp = &tp->sub_patterns.bits;
+	uint64_t bit = (uint64_t)1<<mask[0];
 
-      if ( !(*wp & bit) )
-	ATOMIC_OR(wp, bit);
+	if ( !(*wp & bit) )
+	  ATOMIC_OR(wp, bit);
+	if ( tp->sub_type != SUB_PATTERNS_WORD )
+	  tp->sub_type = SUB_PATTERNS_WORD;
+      } else
+      { add_sub_pattern_list(tp, arity, mask);
+	if ( tp->sub_type != SUB_PATTERNS_LIST )
+	  tp->sub_type = SUB_PATTERNS_LIST;
+      }
       break;
     }
     case SUB_REPEATED:
@@ -3463,6 +3557,7 @@ record_sub_pattern(DECL_LD Definition def, term_t variant, bool abstracted)
     case SUB_NOT_FLAT:			/* cannot answer a flat call */
       break;
   }
+  discardBuffer(&mb);
 }
 
 
@@ -6586,12 +6681,34 @@ PRED_IMPL("$tbl_global_variant_table", 1, tbl_global_variant_table, 0)
  * Tries is a list of the  tables of Wrapper's predicate that are more
  * general than Wrapper, the most specific first.  Fails if this cannot
  * be decided by variant lookups (see sub_pattern()): Wrapper is not
- * flat, its predicate has more than SUB_PATTERN_MAX_ARITY arguments or
- * has a table sub_patterns does not describe.  The caller must then
- * walk the variant trie.
+ * flat or its predicate has a table sub_patterns does not describe.
+ * The caller must then walk the variant trie.
  */
 
-#define SUB_MAX_PATTERNS (1<<SUB_PATTERN_MAX_ARITY)
+typedef struct sub_candidate
+{ unsigned int	bound;			/* # bound arguments */
+  const uint64_t *mask;			/* mask of the candidate table */
+} sub_candidate;
+
+/* True if all bits of mask are in callmask */
+
+static inline bool
+sub_mask_subsumes(const uint64_t *mask, const uint64_t *callmask,
+		  size_t nwords)
+{ for(size_t i=0; i<nwords; i++)
+  { if ( mask[i] & ~callmask[i] )
+      return false;
+  }
+  return true;
+}
+
+static int
+cmp_sub_candidates(const void *p1, const void *p2)
+{ const sub_candidate *c1 = p1;
+  const sub_candidate *c2 = p2;
+
+  return c1->bound < c2->bound ? 1 : c1->bound > c2->bound ? -1 : 0;
+}
 
 static
 PRED_IMPL("$tbl_more_general_tables", 2, tbl_more_general_tables, 0)
@@ -6599,28 +6716,35 @@ PRED_IMPL("$tbl_more_general_tables", 2, tbl_more_general_tables, 0)
   Procedure proc;
   Definition def;
   table_props *tp;
-  size_t arity;
+  size_t arity, nwords;
   Module m = NULL;
   Word p, argv;
-  unsigned int callmask;
+  uint64_t *callmask;
   trie *variants;
-  trie *found[SUB_MAX_PATTERNS];
-  size_t nfound = 0;
+  tmp_buffer mb, cands, found;
+  uint64_t wmasks[64];			/* masks from sub_patterns.bits */
+  bool rc = false;
 
   if ( !get_procedure(A1, &proc, 0, GP_RESOLVE) )
     return false;
   def = proc->definition;
-  if ( !(tp=def->tabling) || tp->sub_unknown ||
-       (arity=def->functor->arity) > SUB_PATTERN_MAX_ARITY )
+  if ( !(tp=def->tabling) || tp->sub_unknown )
     return false;
+  arity = def->functor->arity;
+  nwords = SUB_MASK_WORDS(arity);
   p = stripModule(valTermRef(A1), &m, SM_NOCREATE);
   deRef(p);
   if ( arity > 0 ? !hasFunctor(*p, def->functor->functor)
 		 : *p != def->functor->name )
     return false;
   argv = arity > 0 ? argTermP(*p, 0) : NULL;
-  if ( sub_pattern(argv, arity, &callmask) != SUB_FLAT )
-    return false;
+
+  initBuffer(&mb);
+  initBuffer(&cands);
+  initBuffer(&found);
+  callmask = allocFromBuffer(&mb, nwords*sizeof(uint64_t));
+  if ( sub_pattern(argv, arity, callmask) != SUB_FLAT )
+    goto out;
 
 #ifdef O_PLMT
   variants = ison(tp, TP_SHARED) ? GD->tabling.variant_table
@@ -6630,54 +6754,89 @@ PRED_IMPL("$tbl_more_general_tables", 2, tbl_more_general_tables, 0)
 #endif
 
   if ( variants )
-  { unsigned int masks[SUB_MAX_PATTERNS];
-    size_t nmasks = 0;
-    word gargv[SUB_PATTERN_MAX_ARITY];
-    trie_node *start = NULL;
-    tmp_buffer vars;
-
-    for(unsigned int s = callmask;; s = (s-1)&callmask)
-    { if ( tp->sub_patterns[s/64] & ((uint64_t)1<<(s%64)) )
-      { size_t i = nmasks++;		/* insert, most bound first */
-	unsigned int bits = POPCOUNT64(s);
-
-	for(; i > 0 && POPCOUNT64(masks[i-1]) < bits; i--)
-	  masks[i] = masks[i-1];
-	masks[i] = s;
-      }
-      if ( s == 0 )
+  { switch(tp->sub_type)
+    { case SUB_PATTERNS_NONE:
 	break;
+      case SUB_PATTERNS_WORD:
+      { uint64_t bits = tp->sub_patterns.bits;
+	size_t nw = 0;
+
+	while ( bits )
+	{ uint64_t s = LSB64(bits);
+	  bits &= bits-1;
+
+	  if ( !(s & ~callmask[0]) )
+	  { sub_candidate c = { POPCOUNT64(s), &wmasks[nw] };
+
+	    wmasks[nw++] = s;
+	    addBuffer(&cands, c, sub_candidate);
+	  }
+	}
+	break;
+      }
+      case SUB_PATTERNS_LIST:
+      { for(sub_pattern_node *n = tp->sub_patterns.list; n; n = n->next)
+	{ if ( sub_mask_subsumes(n->mask, callmask, nwords) )
+	  { sub_candidate c = { n->bound, n->mask };
+
+	    addBuffer(&cands, c, sub_candidate);
+	  }
+	}
+	break;
+      }
     }
+  }
+
+  size_t ncands = entriesBuffer(&cands, sub_candidate);
+
+  if ( ncands > 0 )
+  { sub_candidate *cv = baseBuffer(&cands, sub_candidate);
+    trie_node *start = NULL;
+    tmp_buffer vars, gargs;
+    Word gargv;
+
+    if ( ncands > 1 )
+      qsort(cv, ncands, sizeof(*cv), cmp_sub_candidates);
 
     initBuffer(&vars);
-    for(size_t i=0; i<nmasks; i++)
+    initBuffer(&gargs);
+    gargv = allocFromBuffer(&gargs, arity*sizeof(word));
+    for(size_t i=0; i<ncands; i++)
     { trie_node *node;
 
       for(size_t a=0; a<arity; a++)	/* other args are fresh variables */
       { Word ap = &argv[a];
 
 	deRef(ap);
-	gargv[a] = (masks[i] & (1u<<a)) ? *ap : 0;
+	gargv[a] = SUB_MASK_BIT(cv[i].mask, a) ? *ap : 0;
       }
       emptyBuffer(&vars, (size_t)-1);
       if ( trie_lookup_flat(variants, &start, &node, def, gargv,
 			    &vars) == true &&
 	   node->value )
-	found[nfound++] = value_trie(node->value);
+	addBuffer(&found, value_trie(node->value), trie*);
     }
+    discardBuffer(&gargs);
     discardBuffer(&vars);
   }
 
   term_t tail = PL_copy_term_ref(A2);
   term_t head = PL_new_term_ref();
+  size_t nfound = entriesBuffer(&found, trie*);
+  trie **fv = baseBuffer(&found, trie*);
 
-  for(size_t i=0; i<nfound; i++)
-  { if ( !PL_unify_list(tail, head, tail) ||
-	 !PL_unify_atomic(head, trie_symbol(found[i])) )
-      return false;
+  rc = true;
+  for(size_t i=0; rc && i<nfound; i++)
+  { rc = ( PL_unify_list(tail, head, tail) &&
+	   PL_unify_atomic(head, trie_symbol(fv[i])) );
   }
+  rc = rc && PL_unify_nil(tail);
 
-  return PL_unify_nil(tail);
+out:
+  discardBuffer(&found);
+  discardBuffer(&cands);
+  discardBuffer(&mb);
+  return rc;
 }
 
 
@@ -12173,8 +12332,8 @@ clear_table_props(table_props *p)
   p->max_answers      = (size_t)-1;
   p->lazy_queue	      = NULL;
   p->start_id	      = 0;
-  memset(p->sub_patterns, 0, sizeof(p->sub_patterns));
   p->sub_unknown      = false;
+  p->sub_type	      = SUB_PATTERNS_NONE;
 }
 
 
@@ -12183,7 +12342,31 @@ tbl_reset_tabling_attributes(Definition def)
 { table_props *p;
 
   if ( (p=def->tabling) )
+  { sub_pattern_type type = p->sub_type;
+
     clear_table_props(p);
+    if ( def->functor->arity <= SUB_PATTERN_WORD_ARITY )
+      p->sub_patterns.bits = 0;
+    else if ( type == SUB_PATTERNS_LIST ) /* keep for concurrent lookups */
+      p->sub_type = SUB_PATTERNS_LIST;
+  }
+}
+
+
+void
+tbl_free_table_props(Definition def)
+{ table_props *p = def->tabling;
+
+  if ( def->functor->arity > SUB_PATTERN_WORD_ARITY )
+  { size_t bytes = sizeof_sub_pattern_node(def->functor->arity);
+    sub_pattern_node *n, *next;
+
+    for(n = p->sub_patterns.list; n; n = next)
+    { next = n->next;
+      freeHeap(n, bytes);
+    }
+  }
+  freeHeap(p, sizeof(*p));
 }
 
 
@@ -12296,6 +12479,7 @@ get_predicate_table_props(Definition def)
   { p = allocHeapOrHalt(sizeof(*p));
 
     clear_table_props(p);
+    p->sub_patterns.bits = 0;		/* also list = NULL */
     if ( !COMPARE_AND_SWAP_PTR(&def->tabling, NULL, p) )
     { freeHeap(p, sizeof(*p));
       p = def->tabling;
