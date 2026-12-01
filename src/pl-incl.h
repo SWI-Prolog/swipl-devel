@@ -1157,6 +1157,7 @@ with one operation, it turns out to be faster as well.
 #define P_NEW			FLAG64(37) /* New predicate */
 #define P_NO_CLAUSES		FLAG64(38) /* Foreign or thread local */
 #define P_CHECK_SSU		FLAG64(39) /* Check mixed => and :- */
+#define P_SHIFT_BARRIER		FLAG64(40) /* shift/1 cannot capture through */
 
 /* Flags on clauses (unsigned int) */
 

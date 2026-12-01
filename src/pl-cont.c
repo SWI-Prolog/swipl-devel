@@ -72,22 +72,40 @@ Where the compiler translates '$reset' into
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #define FRESET_NO_FRAME -1
-#define FRESET_FINDALL  -2
+#define FRESET_BARRIER  -2
 
-#define findReset(fr, ball, rframe) LDFUNC(findReset, fr, ball, rframe)
+/* findReset() walks the frames to the matching reset/3.  The walk stops
+   at a frame of a predicate with P_SHIFT_BARRIER, such as findall/3 or
+   aggregate_all/3:  their  meaning  depends  on  failure  of  the goal
+   inside them, which a suspended goal fakes.  It also stops at a C
+   predicate that calls Prolog: its C stack frames cannot be captured.
+   Then *barrier is that predicate.
+*/
+
+#define findReset(fr, ball, rframe, barrier) \
+	LDFUNC(findReset, fr, ball, rframe, barrier)
 static int /* true, FRESET_* */
-findReset(DECL_LD LocalFrame fr, term_t ball, term_t *rframe)
+findReset(DECL_LD LocalFrame fr, term_t ball, term_t *rframe,
+	  Definition *barrier)
 { Definition reset3  = PROCEDURE_reset3->definition;
   Definition reset6  = PROCEDURE_dtbl_reset6->definition;
 
   for(; fr; fr = fr->parent)
   { int rc;
     term_t tref;
-    Procedure proc_fl = _PL_predicate("findall_loop", 4, "$bags",
-				      &GD->procedures.findall_loop4);
 
-    if ( fr->predicate == proc_fl->definition )
-      return FRESET_FINDALL;
+    if ( ison(fr->predicate, P_SHIFT_BARRIER) )
+    { *barrier = fr->predicate;
+      return FRESET_BARRIER;
+    }
+    if ( !fr->parent )
+    { LocalFrame caller = parentFrame(fr);
+
+      if ( caller && ison(caller->predicate, P_FOREIGN) )
+      { *barrier = caller->predicate;
+	return FRESET_BARRIER;
+      }
+    }
 
     if ( fr->predicate != reset3 && fr->predicate != reset6 )
       continue;
@@ -349,6 +367,22 @@ put_continuation(term_t cont, LocalFrame resetfr, LocalFrame fr, Code pc,
 }
 
 
+/* barrier_name() is the name of a barrier for the user.  The goal of
+   findall/3, findall/4, bagof/3 and setof/3 runs in '$bags':findall_loop/4.
+*/
+
+static const char *
+barrier_name(Definition def)
+{ Procedure proc_fl = _PL_predicate("findall_loop", 4, "$bags",
+				    &GD->procedures.findall_loop4);
+
+  if ( def == proc_fl->definition )
+    return "findall/3";
+
+  return predicateName(def);
+}
+
+
 /** shift(+Ball)
 
 Performs the following steps:
@@ -378,7 +412,9 @@ shift(DECL_LD term_t ball, bool for_copy)
 { term_t reset;
   int rc;
 
-  if ( (rc=findReset(environment_frame, ball, &reset)) == true )
+  Definition barrier = NULL;
+
+  if ( (rc=findReset(environment_frame, ball, &reset, &barrier)) == true )
   { term_t cont = PL_new_term_ref();
     LocalFrame resetfr;
     LocalFrame fr;
@@ -423,14 +459,19 @@ shift(DECL_LD term_t ball, bool for_copy)
     return resetfr->programPointer;
   }
 
-  { static const char *msg[] =
-    { "No matching reset/3 call",
-      "Cannot catch continuation through findall/3"
-    };
+  if ( rc == FRESET_BARRIER )
+  { char msg[300];
 
-    return PL_error("shift", 1, msg[-1-rc],
+    Ssnprintf(msg, sizeof(msg),
+	      "Cannot capture continuation through %s%s",
+	      ison(barrier, P_FOREIGN) ? "foreign predicate " : "",
+	      barrier_name(barrier));
+    return PL_error("shift", 1, msg,
 		    ERR_EXISTENCE, ATOM_reset, ball),NULL;
   }
+
+  return PL_error("shift", 1, "No matching reset/3 call",
+		  ERR_EXISTENCE, ATOM_reset, ball),NULL;
 }
 
 

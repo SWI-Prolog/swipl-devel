@@ -170,6 +170,17 @@ aggregate(Template, Discriminator, Goal0, Result) :-
     pairs_values(Pairs, List),
     aggregate_list(Aggregate, List, Result).
 
+%   The failure driven loops of aggregate_all/3 and foldall/4 take a
+%   suspended Goal for a failed one.  A tabled goal waiting for an
+%   incomplete table cannot capture its continuation through them (see
+%   shift/1).
+
+:- '$set_predicate_attribute'(aggregate_all(_,_,_), shift_barrier, true).
+:- '$set_predicate_attribute'(aggregate_all(_,_,_,_), shift_barrier, true).
+:- '$set_predicate_attribute'(aggregate(_,_,_), shift_barrier, true).
+:- '$set_predicate_attribute'(aggregate(_,_,_,_), shift_barrier, true).
+:- '$set_predicate_attribute'(foldall(_,_,_,_), shift_barrier, true).
+
 %!  aggregate_all(+Template, :Goal, -Result) is semidet.
 %
 %   Aggregate   bindings   in   Goal   according    to   Template.   The

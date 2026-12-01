@@ -313,10 +313,15 @@ Minimal SCCs imply that goals are completed as early as possible. This
 implies that tabled goals may be embedded in e.g., findall/3 or be used
 as a condition as long as there is no dependency (\jargon{loop}) with
 goals outside the findall/3 or condition. For example, the code below
-misbehaves when called as \term{p}{X} because the argument of findall/3
-calls a \jargon{variant} of the goal that initiated the findall goal. A
-call \term{p}{1} however is ok as \term{p}{1} is not a variant of
-\term{p}{X}.
+raises an \const{existence_error} for reset/3 when called as
+\term{p}{X} because the argument of findall/3 calls a \jargon{variant}
+of the goal that initiated the findall goal.  This goal must wait for
+the incomplete table of \term{p}{X}, which is not possible inside
+findall/3 (see shift/1).  A call \term{p}{1} however is ok as
+\term{p}{1} is not a variant of \term{p}{X}.  The same applies to the
+other predicates that collect all solutions, aggregate_all/3, foldall/4
+and predicates defined in C that call Prolog, such as
+with_output_to/2.
 
 \begin{code}
 p(X) :-

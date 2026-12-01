@@ -797,6 +797,16 @@ goal_name_arity(Head, Name, Arity) :-
 goal_name_arity(Head, Head, 0).
 
 
+%!  calling_meta_spec(+Spec) is semidet.
+%
+%   True if a meta argument with Spec is called as a goal.
+
+calling_meta_spec(Spec) :-
+    integer(Spec),
+    !.
+calling_meta_spec(^).
+calling_meta_spec(//).
+
 %!  define_or_generate(+Head) is semidet.
 %!  define_or_generate(-Head) is nondet.
 %
@@ -882,6 +892,15 @@ define_or_generate(Pred) :-
     '$get_predicate_attribute'(Pred, det, 1).
 '$predicate_property'(sig_atomic, Pred) :-
     '$get_predicate_attribute'(Pred, sig_atomic, 1).
+'$predicate_property'(shift_barrier, Pred) :-
+    (   '$get_predicate_attribute'(Pred, shift_barrier, 1)
+    ->  true
+    ;   '$get_predicate_attribute'(Pred, foreign, 1),
+        '$get_predicate_attribute'(Pred, meta_predicate, Head),
+        once(( arg(_, Head, Spec),
+               calling_meta_spec(Spec)
+             ))
+    ).
 '$predicate_property'(quasi_quotation_syntax, Pred) :-
     '$get_predicate_attribute'(Pred, quasi_quotation_syntax, 1).
 '$predicate_property'(defined, Pred) :-

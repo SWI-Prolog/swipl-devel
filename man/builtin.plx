@@ -2999,6 +2999,15 @@ except that (1) nothing is `undone' and (2) the 3th argument of
 reset/3 is unified with the \jargon{continuation}, which allows the
 code calling reset/3 to \jargon{resume} the current goal.
 
+The continuation cannot be captured through a predicate that calls
+Prolog from C, nor through findall/3 and related predicates, foldall/4
+and aggregate_all/3.  These depend on failure of the goal they call,
+while a goal that is abandoned by shift/1 also looks as if it failed.
+In both cases shift/1 raises an \const{existence_error} for reset/3.
+Tabling uses shift/1 to suspend a goal that waits for an incomplete
+table, so a tabled predicate may not call itself recursively through
+these predicates.
+
     \predicate[experimental]{shift_for_copy}{1}{+Ball}
 Similar to shift/1.  This version is intended for situations where
 it is assumed the continuation is copied and saved to be executed
@@ -5372,6 +5381,17 @@ is \emph{not} reported.
     \termitem{quasi_quotation_syntax}{}
 The predicate (with arity~4) is declared to provide quasi quotation
 syntax with quasi_quotation_syntax/1.
+
+    \termitem{shift_barrier}{}
+The continuation of a goal called by this predicate cannot be captured
+using shift/1, so a tabled goal called from it cannot wait for an
+incomplete table that was created outside it.  This property is true
+for findall/3 and the other predicates that collect all solutions,
+aggregate_all/3, foldall/4 and for predicates defined in C that are
+declared as meta-predicate with an argument that is called
+(\chr{0}..\chr{9}, \chr{^} or \chr{//}), such as with_output_to/2.
+Note that any predicate defined in C acts as a barrier if it calls
+Prolog.  See shift/1.
 
     \termitem{size}{Bytes}
 Memory used for this predicate. This includes the memory of the
