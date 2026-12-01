@@ -463,7 +463,8 @@ restart_abstract_tabling(Closure, Wrapper, Worker) :-
 %   (**) A call answered from an  incomplete  more general table depends
 %   on it as a variant call does:  '$tbl_consumer_status'/4 merges our
 %   component with the table's  and we add the IDG edge, so changes to
-%   the table re-evaluate the caller.
+%   the table re-evaluate the caller.  If another thread completes the
+%   shared table, '$tbl_consumer_status'/4 waits for it.
 %
 %   @tbd  In  the  end  '$tbl_answer_update_dl'/2  is  problematic  with
 %   incremental and shared tabling  as  we   do  not  get the consistent
@@ -490,6 +491,10 @@ start_subsumed_tabling(ATries, Closure, Wrapper, Worker) :-
     ->  (   Status == invalid
         ->  forall(reeval(ATrie, GenWrapper, GenSkeleton), true),
             start_subsumptive_tabling(Closure, Wrapper, Worker)
+        ;   Status == complete                  % completed by another thread
+        ->  start_subsumptive_tabling(Closure, Wrapper, Worker)
+        ;   Status == fresh                     % abandoned by another thread
+        ->  start_tabling(Closure, Wrapper, Worker)
         ;   '$idg_add_edge'(ATrie),
             wrapper_skeleton(GenWrapper, GenSkeleton, Wrapper, Skeleton),
             mon_consumer(Wrapper, ATrie, Skeleton,

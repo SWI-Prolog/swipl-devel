@@ -49,7 +49,8 @@
 test_shared_units :-
     run_tests([ shared_reeval,
                 shared_moded,
-                shared_space
+                shared_space,
+                shared_subsumptive
               ]).
 
 :- begin_tests(shared_reeval,
@@ -124,6 +125,75 @@ test(shared_space_used, [true(Shared > 1000), true(Private == 0)]) :-
     Private is P1-P0.
 
 :- end_tests(shared_space).
+
+:- begin_tests(shared_subsumptive,
+               [ condition(current_prolog_flag(threads, true)),
+                 cleanup(abolish_all_tables)
+               ]).
+
+%   A call subsumed by a shared table that another thread is completing
+%   waits for that thread, as a variant call does.  The general call
+%   blocks inside its table until the subsumed call has had time to
+%   reach the table.
+
+:- table gen/2 as (subsumptive, shared).
+:- dynamic gen_queue/2.
+
+gen(X, Y) :-
+    gen_queue(ToMain, Q),
+    thread_send_message(ToMain, started),
+    thread_get_message(Q, go, [timeout(10)]),
+    member(X-Y, [a-1, a-2, b-3]).
+
+test(wait_owner, [Specific, General] == [true, true]) :-
+    abolish_all_tables,
+    message_queue_create(ToMain),
+    message_queue_create(Q),
+    asserta(gen_queue(ToMain, Q), Ref),
+    thread_create(findall(X-Y, gen(X, Y), _), A, []),
+    thread_get_message(ToMain, started, [timeout(10)]),
+    thread_create(( findall(Y, gen(a, Y), Ys), Ys == [1,2] ), B, []),
+    sleep(0.1),                         % let B wait for gen(_,_)
+    thread_send_message(Q, go),
+    thread_join(A, General),
+    thread_join(B, Specific),
+    erase(Ref),
+    message_queue_destroy(ToMain),
+    message_queue_destroy(Q).
+
+%   If the other thread abandons the table, the subsumed call evaluates
+%   itself.
+
+:- table gen_die/2 as (subsumptive, shared).
+
+gen_die(X, Y) :-
+    gen_queue(ToMain, Q),
+    thread_send_message(ToMain, started),
+    thread_get_message(Q, Msg, [timeout(10)]),
+    (   Msg == die
+    ->  throw(died)
+    ;   member(X-Y, [a-1, a-2, b-3])
+    ).
+
+test(abandoned, [Specific, General] == [true, exception(died)]) :-
+    abolish_all_tables,
+    message_queue_create(ToMain),
+    message_queue_create(Q),
+    asserta(gen_queue(ToMain, Q), Ref),
+    thread_create(findall(X-Y, gen_die(X, Y), _), A, []),
+    thread_get_message(ToMain, started, [timeout(10)]),
+    thread_create(( findall(Y, gen_die(a, Y), Ys), Ys == [1,2] ), B, []),
+    sleep(0.1),                         % let B wait for gen_die(_,_)
+    thread_send_message(Q, die),
+    thread_get_message(ToMain, started, [timeout(10)]),
+    thread_send_message(Q, go),
+    thread_join(A, General),
+    thread_join(B, Specific),
+    erase(Ref),
+    message_queue_destroy(ToMain),
+    message_queue_destroy(Q).
+
+:- end_tests(shared_subsumptive).
 
 :- else.                                % no library(time) or no threads.
 
