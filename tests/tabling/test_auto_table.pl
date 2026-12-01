@@ -65,10 +65,14 @@ load_data :-
     use_module(Modes, []),
     data_file('cuts.pl', Cuts),
     use_module(Cuts, []),
+    data_file('barrier.pl', Barrier),
+    use_module(Barrier, []),
     data_file('learn_mi.pl', LearnMI),
     use_module(LearnMI, []),
     data_file('learn_tc.pl', LearnTC),
     use_module(LearnTC, []),
+    data_file('learn_barrier.pl', LearnBarrier),
+    use_module(LearnBarrier, []),
     use_module(library(dialect/xsb), []),
     data_file('xsb_modes.P', XSBModes),
     current_prolog_flag(verbose, Verbose),
@@ -155,6 +159,24 @@ test(mode_decls, [PIs, Term] == [[mlen2/2], [both/2, mlen/2]]) :-
 test(cuts, [Left, All] == [[p/1-q/1], [p/1-q/1, r/1-r/1]]) :-
     cuts([cycles(left)], Left),
     cuts([], All).
+test(barrier, [Selected, Barriers, Terminating] ==
+              [ [size/2],
+                [out/2-out/2-with_output_to/2, q/2-p/2-findall/3],
+                [size/2]
+              ]) :-
+    auto_table_analysis(module(auto_table_barrier), A, []),
+    findall(PI, member((_:PI)-_, A.selected), Selected0),
+    sort(Selected0, Selected),
+    findall(F-T-B,
+            ( member(SCC, A.sccs),
+              member(E, SCC.barriers),
+              E.from = _:F,
+              E.to = _:T,
+              B = E.barrier
+            ), Barriers0),
+    sort(Barriers0, Barriers),
+    findall(T, (member(SCC, A.sccs), member(_:T, SCC.terminating)), Term0),
+    sort(Term0, Terminating).
 test(xsb_modes, Tabled == [xsb_conn/2, xsb_mem/2]) :-
     tabled_in(xsb_modes, Tabled).
 test(xsb_left_recursion, Ys == [1,2,3]) :-
@@ -177,6 +199,28 @@ test(learn_tabled, [Selected, Status] == [[], true]) :-
                      [modules([learn_mi]), time_limit(10)]),
     Selected = R.selected,
     R.goals = [_-Status].
+
+test(learn_barrier, [Selected, Barrier] ==
+                     [ [],
+                       [ [learn_barrier:reach/2, learn_barrier:reach/2]-
+                         findall/3
+                       ]
+                     ]) :-
+    auto_table_learn(learn_barrier:reach(a,_), R,
+                     [modules([learn_barrier]), time_limit(10), search(false)]),
+    Selected = R.selected,
+    Barrier = R.barrier_loops.
+test(learn_fallback, [Selected, Moves, Config] ==
+                     [[learn_barrier:p/1], [initial, original], []]) :-
+    flag(learn_barrier_count, _, 0),
+    auto_table_learn(learn_barrier:p(_), R,
+                     [ modules([learn_barrier]),
+                       time_limit(10),
+                       max_runs(2)
+                     ]),
+    Selected = R.selected,
+    findall(M, (member(Run, R.runs), M = Run.move), Moves),
+    Config = R.config.
 
 test(learn_search, [Config, Restored] ==
                     [[(learn_tc:tc/2)-subsumptive], [u/1,v/1]]) :-

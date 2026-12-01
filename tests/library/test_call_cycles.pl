@@ -56,7 +56,9 @@ load_data :-
     asserta(data_file(File)),
     use_module(File, []),
     directory_file_path(Dir, 'data/call_cycles_dcg.pl', DCGFile),
-    use_module(DCGFile, []).
+    use_module(DCGFile, []),
+    directory_file_path(Dir, 'data/call_cycles_barrier.pl', BarrierFile),
+    use_module(BarrierFile, []).
 
 :- initialization(load_data, now).
 
@@ -248,5 +250,21 @@ test(pruned, Pruned == [ cut1-true, cut2-true, cut3-false, cut4-true,
 test(phrase, [Left, Args] == [false, [subterm, fresh, fresh]]) :-
     self_edge(nest/3, Edge),
     Left = Edge.left, Args = Edge.args.
+test(barrier, Barriers == [ bag/2-bag/2-'findall/3',
+                             count/2-step/2-'aggregate_all/3',
+                             nested/1-nested/1-'findall/3',
+                             out/2-out/2-'with_output_to/2',
+                             plain/1-plain/1-none,
+                             step/2-count/2-none
+                           ]) :-
+    call_graph_sccs(SCCs, [module(call_cycles_barrier)]),
+    findall(F-T-B,
+            ( member(SCC, SCCs),
+              member(E, SCC.edges),
+              strip_pi(E.from, F),
+              strip_pi(E.to, T),
+              format(atom(B), '~q', [E.barrier])
+            ), Barriers0),
+    sort(Barriers0, Barriers).
 
 :- end_tests(call_cycles).
