@@ -12297,8 +12297,8 @@ get_predicate_table_props(Definition def)
 
     clear_table_props(p);
     if ( !COMPARE_AND_SWAP_PTR(&def->tabling, NULL, p) )
-    { p = def->tabling;
-      freeHeap(p, sizeof(*p));
+    { freeHeap(p, sizeof(*p));
+      p = def->tabling;
     }
   }
 
