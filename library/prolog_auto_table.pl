@@ -88,6 +88,15 @@ Prolog's SLD resolution.
 
 Like XSB, a predicate is also tabled if it is called through tnot/1.
 
+A tabled goal that waits for an incomplete table suspends by capturing
+its continuation using shift/1.  It cannot do so through findall/3 and
+the other predicates that collect all solutions, aggregate_all/3 or a
+predicate defined in C (see the `barrier` key of call_graph_sccs/2).
+Recursion through such a predicate is therefore not tabled: if its call
+passes a proper subterm or a computed value of the head it is assumed
+to terminate, otherwise nothing in the strongly connected component is
+tabled and auto_table/0 prints a warning.
+
 The analysis is static.  Calls through meta-calls that cannot be
 resolved at compile time are not seen.  Tabling guarantees termination
 only if the number of call variants and answers is finite.
@@ -166,7 +175,11 @@ auto_table_file(File, _Module, Options) :-
     forall(( member(SCC, Analysis.sccs),
              member(Edge, SCC.cuts)
            ),
-           print_message(warning, auto_table(illegal_cut(Edge)))).
+           print_message(warning, auto_table(illegal_cut(Edge)))),
+    forall(( member(SCC, Analysis.sccs),
+             SCC.barriers \== []
+           ),
+           print_message(warning, auto_table(barrier(SCC)))).
 auto_table_file(_, _, _).
 
 
@@ -198,7 +211,10 @@ auto_table_file(_, _, _).
 %       `left_recursion` (list of left recursion dicts, see
 %       left_recursion/3), `terminating` (directly recursive
 %       predicates that are not tabled because their recursion is
-%       known to terminate) and `cuts` (if the SCC contains tabled
+%       known to terminate), `barriers` (edges through a barrier for
+%       suspending a tabled goal that are not known to terminate; if
+%       this is not empty, nothing is selected) and `cuts` (if the SCC
+%       contains tabled
 %       predicates, the edges of the SCC whose call can be pruned by a
 %       cut, which raises an error if the call is to an incomplete
 %       table; see the `pruned` key of call_graph_sccs/2).
@@ -266,17 +282,51 @@ analyse_scc(Options, TNot, ModeDB, SCC, Result) :-
     partition(tabled, SCC.members, Tabled, Untabled0),
     subtract(Untabled0, TNot, Untabled),
     findall(L, left_recursion([SCC], L, []), LeftRecs),
-    include(relevant_edge(Cycles, Untabled), SCC.edges, Edges0),
+    partition(barrier_edge, SCC.edges, BarrierEdges, PlainEdges),
+    partition(progress_edge, BarrierEdges, TermBarriers, Barriers),
+    include(relevant_edge(Cycles, Untabled), PlainEdges, Edges0),
     option(structural(Structural), Options, false),
-    partition(terminating_edge(Structural, ModeDB), Edges0, TermEdges, Edges),
-    findall(PI, (member(E, TermEdges), PI = E.from), Term0),
+    partition(terminating_edge(Structural, ModeDB), Edges0, TermEdges, Edges1),
+    (   Barriers == []
+    ->  Edges = Edges1
+    ;   Edges = []                      % tabling would raise an error
+    ),
+    append(TermEdges, TermBarriers, TermAll),
+    findall(PI, (member(E, TermAll), PI = E.from), Term0),
     sort(Term0, Terminating),
     node_costs(Untabled, Edges, Costs),
     feedback_vertex_set(Untabled, Edges, Costs, FVS, Cost),
     illegal_cuts(SCC, Tabled, TNot, FVS, Cuts),
     Result = scc{members:SCC.members, tabled:Tabled, selected:FVS,
                  cost:Cost, left_recursion:LeftRecs,
-                 terminating:Terminating, cuts:Cuts}.
+                 terminating:Terminating, barriers:Barriers, cuts:Cuts}.
+
+%!  barrier_edge(+Edge) is semidet.
+%
+%   True if the call of Edge is made through a barrier for suspending a
+%   tabled goal, e.g., findall/3.  A cycle through it cannot be broken
+%   by tabling: a tabled goal in it that waits for an incomplete table
+%   raises an error.
+
+barrier_edge(Edge) :-
+    Edge.barrier \== none.
+
+%!  progress_edge(+Edge) is semidet.
+%
+%   True if the call of Edge passes a proper subterm or a computed
+%   value of the head, so the recursion through it is assumed to
+%   terminate.
+
+progress_edge(Edge) :-
+    (   Edge.decreasing == true
+    ->  true
+    ;   Args = Edge.args,
+        is_list(Args),
+        (   memberchk(subterm, Args)
+        ->  true
+        ;   memberchk(computed, Args)
+        )
+    ).
 
 %!  illegal_cuts(+SCC, +Tabled, +TNot, +Selected, -Cuts) is det.
 %
@@ -740,7 +790,10 @@ bfs_next(Path, W, Q0-V0, Q-V) :-
 %   evaluated by running Goals with fresh tables, measuring CPU time
 %   and table space.  A configuration is rejected if a goal does not
 %   complete or produces different answers than the initial
-%   configuration.  The search moves are: untable all tabled
+%   configuration.  If the initial configuration fails, e.g., because
+%   a cut prunes a call to an incomplete table, the search starts from
+%   the original tabling.  If that fails too, the best configuration is
+%   the original tabling.  The search moves are: untable all tabled
 %   predicates that are not involved in any observed loop (if this
 %   fails, try halves), untable a single predicate, switch between
 %   variant and subsumptive tabling, and table a predicate that is
@@ -754,6 +807,11 @@ bfs_next(Path, W, Q0-V0, Q-V) :-
 %     - loops
 %       List of observed loops.  Each loop is a list of predicate
 %       indicators.
+%     - barrier_loops
+%       List of `Loop-Barrier` for the observed loops that pass a
+%       barrier for suspending a tabled goal, such as findall/3 or a
+%       predicate defined in C (see shift/1).  Tabling cannot break
+%       these loops, so their predicates are not selected.
 %     - predicates
 %       List of dicts with statistics for each predicate that is
 %       involved in a loop.  Keys are `pi`, `calls`, `variants`,
@@ -863,23 +921,29 @@ discover(Goals, Candidates, Discovery, Options) :-
     maplist(new_slot, Candidates, Slots),
     State =.. [slots|Slots],
     trie_new(Loops),
+    trie_new(BarrierLoops),
     setup_call_cleanup(
-        ( nb_setval(auto_table_learn, ctx(State, Loops, MaxDepth, AncDepth)),
+        ( nb_setval(auto_table_learn,
+                    ctx(State, Loops, BarrierLoops, MaxDepth, AncDepth)),
           wrap_candidates(Candidates, 1)
         ),
         ( maplist(run_goal(Limits), Goals, Statuses),
-          nb_getval(auto_table_learn, ctx(FinalState, _, _, _))
+          nb_getval(auto_table_learn, ctx(FinalState, _, _, _, _))
         ),
         ( unwrap_candidates(Candidates),
           nb_delete(auto_table_learn)
         )),
-    findall(Loop, trie_gen(Loops, Loop), LoopList),
+    findall(Loop, trie_gen(Loops, Loop), LoopList0),
+    findall(Loop-Barrier, trie_gen(BarrierLoops, Loop-Barrier), BarrierList),
+    pairs_keys(BarrierList, BarrierLoopList),
+    append(LoopList0, BarrierLoopList, AllLoops),
+    sort(AllLoops, LoopList),
     loop_predicates(LoopList, Candidates, FinalState, Preds),
     option(hot(NHot), Options, 10),
     hot_predicates(FinalState, NHot, Hot),
     pairs_keys_values(GoalStatus, Goals, Statuses),
-    Discovery = learned{loops:LoopList, predicates:Preds, hot:Hot,
-                        goals:GoalStatus}.
+    Discovery = learned{loops:LoopList, barrier_loops:BarrierList,
+                        predicates:Preds, hot:Hot, goals:GoalStatus}.
 
 new_slot(PI, slot(PI, 0, 0, Trie, ArgTries)) :-
     PI = _:_/Arity,
@@ -908,24 +972,34 @@ unwrap_candidates(PIs) :-
 %
 %   Wrapper body.  The ancestor stack is kept in the backtrackable
 %   global variable `auto_table_stack` as a term
-%   `s(Depth, Index, HeadCopy, Parent)` or `[]`.  The learning state
-%   is in the global variable `auto_table_learn`.  We must access it
-%   using nb_getval/2 such that we can update it destructively.
+%   `s(Depth, Index, HeadCopy, Parent, Frame)` or `[]`, where Frame is
+%   the frame that runs the ancestor.  The learning state is in the
+%   global variable `auto_table_learn`.  We must access it using
+%   nb_getval/2 such that we can update it destructively.
+%
+%   A loop that passes a barrier for suspending a tabled goal, such as
+%   findall/3, cannot be broken by tabling.  It is recorded separately
+%   (see shift_barrier/2).
 
 observe_call(I, Head, Wrapped) :-
-    nb_getval(auto_table_learn, ctx(State, Loops, MaxDepth, AncDepth)),
+    nb_getval(auto_table_learn,
+              ctx(State, Loops, BarrierLoops, MaxDepth, AncDepth)),
     arg(I, State, Slot),
     count_call(Slot, Head),
     (   nb_current(auto_table_stack, Stack)
     ->  true
     ;   Stack = []
     ),
-    (   Stack = s(Depth, _, _, _)
+    (   Stack = s(Depth, _, _, _, _)
     ->  true
     ;   Depth = 0
     ),
-    (   ancestor_variant(Stack, I, Head, AncDepth, Path)
-    ->  record_loop(Path, I, State, Loops),
+    (   ancestor_variant(Stack, I, Head, AncDepth, Path, AncFrame)
+    ->  prolog_current_frame(Frame),
+        (   frame_barrier(Frame, AncFrame, Barrier)
+        ->  record_loop(Path, I, State, BarrierLoops, Barrier)
+        ;   record_loop(Path, I, State, Loops)
+        ),
         (   arg(1, Slot, PI),
             tabled(PI)
         ->  call_observed(Depth, I, Head, Stack, Wrapped)
@@ -940,7 +1014,8 @@ observe_call(I, Head, Wrapped) :-
 call_observed(Depth, I, Head, Stack, Wrapped) :-
     Depth1 is Depth+1,
     copy_term(Head, Copy),
-    b_setval(auto_table_stack, s(Depth1, I, Copy, Stack)),
+    prolog_current_frame(Frame),
+    b_setval(auto_table_stack, s(Depth1, I, Copy, Stack, Frame)),
     call(Wrapped),
     b_setval(auto_table_stack, Stack).
 
@@ -964,32 +1039,82 @@ insert_variant(Trie, Term) :-
     ;   true
     ).
 
-%!  ancestor_variant(+Stack, +I, +Head, +MaxCheck, -Path) is semidet.
+%!  ancestor_variant(+Stack, +I, +Head, +MaxCheck, -Path, -Frame)
+%!                     is semidet.
 %
 %   True if Stack contains a call to predicate I that is a variant of
 %   Head.  Path is the list of predicate indexes from that ancestor
-%   to the current call.
+%   to the current call and Frame is the frame that runs the ancestor.
 
-ancestor_variant(Stack, I, Head, MaxCheck, Path) :-
-    ancestor_variant_(Stack, I, Head, MaxCheck, [], Path).
+ancestor_variant(Stack, I, Head, MaxCheck, Path, Frame) :-
+    ancestor_variant_(Stack, I, Head, MaxCheck, [], Path, Frame).
 
-ancestor_variant_(s(_, J, Copy, Parent), I, Head, Max, Path0, Path) :-
+ancestor_variant_(s(_, J, Copy, Parent, Frame0), I, Head, Max, Path0,
+                  Path, Frame) :-
     Max > 0,
     (   J == I,
         Copy =@= Head
-    ->  Path = [J|Path0]
+    ->  Path = [J|Path0],
+        Frame = Frame0
     ;   Max1 is Max-1,
-        ancestor_variant_(Parent, I, Head, Max1, [J|Path0], Path)
+        ancestor_variant_(Parent, I, Head, Max1, [J|Path0], Path, Frame)
     ).
 
+%!  frame_barrier(+Frame, +AncFrame, -Barrier) is semidet.
+%
+%   True if a frame between Frame and its ancestor AncFrame runs a
+%   barrier for suspending a tabled goal (see shift/1): a predicate
+%   with the attribute `shift_barrier`, such as findall/3, or a
+%   predicate defined in C that called Prolog.  Barrier is its
+%   predicate indicator.
+
+frame_barrier(Frame, AncFrame, Barrier) :-
+    prolog_frame_attribute(Frame, parent, Parent),
+    Parent \== AncFrame,
+    (   prolog_frame_attribute(Parent, predicate_indicator, PI0),
+        barrier_frame_pi(PI0, Barrier)
+    ->  true
+    ;   frame_barrier(Parent, AncFrame, Barrier)
+    ).
+
+barrier_frame_pi(PI0, Barrier) :-
+    (   PI0 = M:Name/Arity
+    ->  true
+    ;   PI0 = Name/Arity,
+        M = user
+    ),
+    functor(Head, Name, Arity),
+    (   predicate_property(M:Head, shift_barrier)
+    ->  true
+    ;   predicate_property(M:Head, foreign)
+    ),
+    (   bags_loop(M:Name/Arity, Public)
+    ->  Barrier = Public
+    ;   M == '$bags'
+    ->  Barrier = Name/Arity
+    ;   M == system
+    ->  Barrier = Name/Arity
+    ;   Barrier = M:Name/Arity
+    ).
+
+bags_loop('$bags':findall_loop/4, findall/3).
+bags_loop('$bags':findnsols_loop/5, findnsols/4).
+
 record_loop(Path, I, State, Loops) :-
+    loop_cycle(Path, I, State, Cycle),
+    insert_variant(Loops, Cycle).
+
+record_loop(Path, I, State, Loops, Barrier) :-
+    loop_cycle(Path, I, State, Cycle),
+    insert_variant(Loops, Cycle-Barrier).
+
+loop_cycle(Path, I, State, Cycle) :-
     arg(I, State, Slot),
     arg(3, Slot, L0),
     L is L0+1,
     nb_setarg(3, Slot, L),
     maplist(slot_pi(State), Path, PIs),
-    canonical_cycle(PIs, Cycle),
-    insert_variant(Loops, Cycle).
+    canonical_cycle(PIs, Cycle).
 
 slot_pi(State, I, PI) :-
     arg(I, State, Slot),
@@ -1008,7 +1133,7 @@ deep_loop(Stack, I, State, Loops) :-
     ;   true
     ).
 
-stack_indexes(s(_, J, _, Parent), Max, [J|T]) :-
+stack_indexes(s(_, J, _, Parent, _), Max, [J|T]) :-
     Max > 0,
     !,
     Max1 is Max-1,
@@ -1171,20 +1296,31 @@ trie_count(Trie, Count) :-
 %
 %   Compute the predicates to table from the observed loops.  Loops
 %   through predicates that are already tabled are considered broken.
+%   The predicates of a loop through a barrier for suspending a tabled
+%   goal (see frame_barrier/3) are not tabled, so the loops through
+%   them are not broken.
 
 learned_selection(Discovery, Selected) :-
     Preds = Discovery.predicates,
-    exclude(tabled_stats, Preds, Untabled),
+    pairs_keys(Discovery.barrier_loops, BarrierLoops),
+    append(BarrierLoops, Blocked0),
+    sort(Blocked0, Blocked),
+    exclude(tabled_stats, Preds, Untabled0),
+    exclude(blocked_stats(Blocked), Untabled0, Untabled),
     maplist(get_dict(pi), Untabled, Nodes),
     findall(edge{from:F, to:T},
             ( member(Loop, Discovery.loops),
               \+ ( member(PI, Loop), member(P, Preds),
                    P.pi == PI, P.tabled == true ),
+              \+ ( member(PI, Loop), memberchk(PI, Blocked) ),
               loop_edge(Loop, F, T)
             ), Edges),
     maplist(stats_cost, Untabled, CostPairs),
     list_to_assoc(CostPairs, Costs),
     feedback_vertex_set(Nodes, Edges, Costs, Selected, _Cost).
+
+blocked_stats(Blocked, Stats) :-
+    memberchk(Stats.pi, Blocked).
 
 tabled_stats(Stats) :-
     Stats.tabled == true.
@@ -1292,20 +1428,46 @@ run_search(Goals, Initial, Result0, Fixed, State, Search) :-
     option(max_runs(MaxRuns), Options, 50),
     option(objective(Objective), Options, balanced),
     must_be(oneof([time,memory,balanced]), Objective),
-    evaluate(Goals, Initial, initial, Limits, [], State, Run0),
-    (   Run0.status == ok
+    evaluate(Goals, Initial, initial, Limits, [], State, Run00),
+    (   Run00.status == ok
+    ->  Start = Initial,
+        Run0 = Run00,
+        Runs0 = [Run00]
+    ;   print_message(warning, auto_table(initial_failed(Run00.status))),
+        original_config(State, Original),
+        Original \== Initial,
+        evaluate(Goals, Original, original, Limits, [], State, Run01),
+        Run01.status == ok
+    ->  Start = Original,
+        Run0 = Run01,
+        Runs0 = [Run01, Run00]
+    ;   true
+    ),
+    (   nonvar(Start)
     ->  Ref = Run0.answers,
         Ctx = ctx(Goals, Ref, Run0, Objective, Fixed, Result0, State),
-        Budget is MaxRuns-1,
-        moves(Initial, Ctx, Moves),
-        climb(Moves, Initial, Run0, Ctx, Budget, [Run0], Best, Runs)
-    ;   print_message(warning, auto_table(initial_failed(Run0.status))),
-        Best = Initial,
-        Runs = [Run0]
+        length(Runs0, Used),
+        Budget is MaxRuns-Used,
+        moves(Start, Ctx, Moves),
+        climb(Moves, Start, Run0, Ctx, Budget, Runs0, Best, Runs)
+    ;   original_config(State, Best),    % no configuration works
+        Runs = [Run00]
     ),
     reverse(Runs, RunsInOrder),
     maplist(public_run, RunsInOrder, PublicRuns),
     Search = #{config:Best, runs:PublicRuns}.
+
+%!  original_config(+State, -Config) is det.
+%
+%   Config is the configuration with the original tabling of the
+%   candidates.
+
+original_config(State, Config) :-
+    arg(1, State, Original),
+    pairs_keys_values(Original, PIs, States),
+    maplist(state_mode, States, Modes),
+    pairs_keys_values(Config0, PIs, Modes),
+    sort(Config0, Config).
 
 public_run(Run, Public) :-
     del_dict(answers, Run, _, Public).
@@ -1635,8 +1797,12 @@ prolog:message(auto_table(Msg)) -->
     message(Msg).
 
 message(learned(R)) -->
+    { pairs_keys(R.get(barrier_loops, []), BarrierLoops),
+      subtract(R.loops, BarrierLoops, Loops)
+    },
     learned_goals(R.goals),
-    learned_loops(R.loops),
+    learned_loops(Loops),
+    learned_barrier_loops(R.get(barrier_loops, [])),
     learned_preds(R.predicates),
     learned_hot(R.hot),
     learned_selected(R.selected),
@@ -1660,6 +1826,16 @@ message(illegal_cut(Edge)) -->
     location(Edge.location),
     [ ' can be pruned by a cut.', nl,
       'This raises an error if the call is to an incomplete table.' ].
+
+message(barrier(SCC)) -->
+    sequence(barrier_edge_message, [nl], SCC.barriers),
+    [ nl, 'A tabled goal cannot wait for an incomplete table through \c
+           these calls.  Not tabling ' ],
+    sequence(pi, [', '], SCC.members).
+
+barrier_edge_message(Edge) -->
+    [ 'auto_table: ~q calls ~q through ~q'-[Edge.from, Edge.to, Edge.barrier] ],
+    location(Edge.location).
 
 table_reason(_, PI-tnot) -->
     [ 'auto_table: tabling ~q (called through tnot/1)'-[PI] ].
@@ -1706,6 +1882,19 @@ learned_loops(Loops) -->
     { length(Loops, Count) },
     [ 'Observed ~D loops:'-[Count], nl ],
     sequence(learned_loop, Loops).
+
+learned_barrier_loops([]) -->
+    !.
+learned_barrier_loops(Loops) -->
+    [ 'Loops through a barrier for suspending a tabled goal \c
+       (not tabled):', nl ],
+    sequence(learned_barrier_loop, Loops).
+
+learned_barrier_loop(Loop-Barrier) -->
+    { Loop = [First|_] },
+    [ '  ' ],
+    sequence(pi, [' -> '], Loop),
+    [ ' -> ~q (through ~q)'-[First, Barrier], nl ].
 
 learned_loop(Loop) -->
     { Loop = [First|_] },

@@ -1261,6 +1261,14 @@ of a recursive component that contains a call that can be pruned by a
 cut, auto_table/0 prints a warning, because a cut that prunes a call to
 an incomplete table raises an error (see \secref{tnotpure}).
 
+A tabled goal that waits for an incomplete table cannot do so through
+findall/3, the other predicates that collect all solutions,
+aggregate_all/3 or a predicate defined in C (see shift/1).  If a
+recursive component contains such a call, nothing in it is tabled and
+auto_table/0 prints a warning, unless the call passes a proper subterm
+or a computed value of the head.  In that case the recursion through it
+is assumed to terminate.
+
 Like XSB, a directly recursive predicate is not tabled if the recursive
 call passes a proper subterm of an argument that is declared as input
 (\chr{+} or \chr{++}).  Modes are declared using mode/1 or using
@@ -1319,7 +1327,11 @@ that the goals produce the same answers.  The search starts with the
 predicates that are already tabled, so it can also be used to find
 predicates whose tabling is not needed.  The result includes statistics
 on the number of call variants per argument, which reveals arguments
-that cause many tables, such as accumulators.
+that cause many tables, such as accumulators.  Loops that run through
+findall/3, aggregate_all/3 or a predicate defined in C are reported
+separately and their predicates are not tabled (see shift/1).  If the
+first configuration fails, the search continues from the original
+tabling of the program.
 
 \begin{code}
 ?- auto_table_learn(q, [modules([tc])]).

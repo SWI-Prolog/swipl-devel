@@ -544,6 +544,12 @@ existence_error(Type, Obj) :-
 %         the call, \+/1, once/1, ignore/1 or forall/2.  If the
 %         callee is tabled and part of the same SCC, such a cut raises
 %         a permission error.
+%       - barrier
+%         `none` or the predicate through whose goal argument the call
+%         is made if that is a barrier for shift/1: findall/3 and the
+%         other predicates that collect all solutions, aggregate_all/3,
+%         foldall/4 and predicates defined in C.  A tabled goal cannot
+%         suspend through a barrier to wait for an incomplete table.
 %
 %   If the option locations(true) is given (default), the location of
 %   the edges in the SCCs is refined by walking the involved clauses
@@ -749,17 +755,18 @@ annotate_edges(Edges0, Edges) :-
     maplist(final_edge(LoopKeys), Edges1, Edges).
 
 annotated_edge(Calls, Key-Edge0, Edges0, Edges) :-
-    (   memberchk(Key-call(Left, Args, Decreasing, T, Pruned), Calls)
+    (   memberchk(Key-call(Left, Args, Decreasing, T, Pruned, Barrier),
+                  Calls)
     ->  Edges0 = [Key-T-Edge|Edges],
         Edge = Edge0.put(#{left:Left, args:Args, decreasing:Decreasing,
-                           pruned:Pruned})
+                           pruned:Pruned, barrier:Barrier})
     ;   Key = (Clause-PI)-_,
         memberchk((Clause-PI)-_-_, Calls)
     ->  Edges0 = Edges                  % duplicate from a restarted walk
     ;   Edges0 = [Key-T-Edge|Edges],
         general_transition(Edge0, T),
         Edge = Edge0.put(#{left:true, args:unknown, decreasing:false,
-                           pruned:false})
+                           pruned:false, barrier:none})
     ).
 
 final_edge(LoopKeys, Key-_-Edge0, Edge) :-
@@ -832,10 +839,13 @@ top_cut(Body) :-
 %!  clause_calls(+Commits, +ClauseRef, -Calls) is det.
 %
 %   Calls is a list of `(Clause-PI-N)-call(Left, Args, Decreasing,
-%   Transition, Pruned)` for all calls in the body of ClauseRef, where
-%   N numbers the calls to PI from the end of the clause (see
-%   number_from_end/2), Transition is used by loop_keys/2 and Pruned
-%   is `true` if a cut can prune the call (see prune_open/2).
+%   Transition, Pruned, Barrier)` for all calls in the body of
+%   ClauseRef, where N numbers the calls to PI from the end of the
+%   clause (see number_from_end/2), Transition is used by loop_keys/2,
+%   Pruned is `true` if a cut can prune the call (see prune_open/2)
+%   and Barrier is the predicate through which the call is made that
+%   is a barrier for suspending a tabled goal or `none` (see
+%   shift_barrier/2).
 
 clause_calls(_, -, []) :- !.
 clause_calls(Commits, Ref, Calls) :-
@@ -846,31 +856,38 @@ clause_calls(Commits, Ref, Calls) :-
         ;   Earlier = []
         ),
         term_variables(Head, HVars),
-        State = s([], Earlier, [], [], 0),
+        State = s([], Earlier, [], [], 0, []),
         catch(ignore(body_calls(Body, M, Ref, Head, HVars,
                                 true, _, [], _, State)),
               _, true),
         arg(1, State, RevCalls),
         arg(3, State, Pruned),
+        arg(6, State, Barriers),
         reverse(RevCalls, Calls0),
-        maplist(pruned_call(Pruned), Calls0, Calls1),
+        maplist(pruned_call(Pruned, Barriers), Calls0, Calls1),
         number_from_end(Calls1, Calls)
     ;   Calls = []
     ).
 
-pruned_call(Pruned, Key-call(L, A, D, T, I), Key-call(L, A, D, T, P)) :-
+pruned_call(Pruned, Barriers, Key-call(L, A, D, T, I),
+            Key-call(L, A, D, T, P, B)) :-
     (   memberchk(I, Pruned)
     ->  P = true
     ;   P = false
+    ),
+    (   memberchk(I-B0, Barriers)
+    ->  B = B0
+    ;   B = none
     ).
 
 %   The state of walking a clause body is a term s(Calls, Earlier,
-%   Pruned, Open, Count).  Calls is the list of recorded calls,
-%   Earlier the list of heads used by the loop check (see
+%   Pruned, Open, Count, Barriers).  Calls is the list of recorded
+%   calls, Earlier the list of heads used by the loop check (see
 %   commit_heads/2), Pruned the list of indices of calls that can be
 %   pruned by a cut, Open the list of indices of the calls on the
-%   current execution path that a clause-level cut prunes and Count
-%   the number of calls recorded.  Open is updated using the
+%   current execution path that a clause-level cut prunes, Count the
+%   number of calls recorded and Barriers a list Index-PI of the calls
+%   made through a shift barrier PI (see shift_barrier/2).  Open is updated using the
 %   backtrackable setarg/3, such that isolated/4 restores it.
 
 %!  prune_open(+State, +Open0) is det.
@@ -1290,6 +1307,7 @@ mark_vars([V|Vs], Mark, HV, S) :-
 
 meta_arg_calls(Goal, M, Ref, H, HV, St, S0, Spec0, Arg, L0, L) :-
     meta_spec_extra(Spec0, Spec),
+    arg(5, St, Count0),
     (   integer(Spec)
     ->  (   callable(Arg)
         ->  length(Extra, Spec),
@@ -1310,6 +1328,52 @@ meta_arg_calls(Goal, M, Ref, H, HV, St, S0, Spec0, Arg, L0, L) :-
                    body_calls(MGoal, M, Ref, H, HV, L0, L1, S0, _, St)
                  ), L1, L0, L)
     ;   L = L0
+    ),
+    barrier_calls(M:Goal, St, Count0).
+
+%!  barrier_calls(:Goal, +State, +Count0) is det.
+%
+%   If Goal is a shift barrier (see shift_barrier/2), record that the
+%   calls after Count0 are made through it.  The calls in a nested
+%   barrier keep the inner one.
+
+barrier_calls(Goal, St, Count0) :-
+    arg(5, St, Count),
+    Count > Count0,
+    shift_barrier(Goal, PI),
+    !,
+    arg(6, St, Barriers0),
+    First is Count0+1,
+    findall(I-PI,
+            ( between(First, Count, I),
+              \+ memberchk(I-_, Barriers0)
+            ), New),
+    append(New, Barriers0, Barriers),
+    nb_setarg(6, St, Barriers).
+barrier_calls(_, _, _).
+
+%!  shift_barrier(:Goal, -PI) is semidet.
+%
+%   True if the goal arguments of Goal are called through a barrier
+%   for shift/1, so a tabled goal in them cannot suspend to wait for a
+%   table that was started outside Goal.  This is the case for
+%   findall/3 and the other predicates that collect all solutions, the
+%   failure driven loops aggregate_all/3 and foldall/4 and meta
+%   predicates defined in C (see the predicate_property/2 property
+%   `shift_barrier`).  PI is the predicate indicator of Goal, qualified
+%   unless Goal is defined in a system or library module.
+
+shift_barrier(M:Goal, PI) :-
+    (   predicate_property(M:Goal, implementation_module(IM))
+    ->  true
+    ;   IM = M
+    ),
+    functor(Goal, Name, Arity),
+    predicate_property(IM:Goal, shift_barrier),
+    (   module_property(IM, class(Class)),
+        memberchk(Class, [system, library])
+    ->  PI = Name/Arity
+    ;   PI = IM:Name/Arity
     ).
 
 %   The calls in the goal of a meta-call that can leave choice points
