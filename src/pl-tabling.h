@@ -333,6 +333,9 @@ typedef struct tbl_trail_answer
 #define TP_INCREMENTAL	(0x0020)	/* Incremental tabling */
 #define TP_VARIANT	(0x0040)	/* Plain variant tabling (S_TABLED) */
 
+#define SUB_PATTERN_MAX_ARITY 63	/* a mask is a uint64_t, never all ones */
+#define SUB_MAX_PATTERNS 16		/* more patterns: walk the variant trie */
+
 typedef struct table_props
 { unsigned int	flags;			/* TP_* flags */
   size_t	abstract;		/* IDG abstraction */
@@ -343,10 +346,9 @@ typedef struct table_props
   unsigned int	start_id;		/* Index in the start node arrays */
 					/* Subsumptive tabling: */
   bool		sub_unknown;		/* Tables sub_patterns misses */
-  uint64_t	sub_patterns[4];	/* Bound-argument masks of flat tables */
+  uint64_t	sub_patterns[SUB_MAX_PATTERNS]; /* ~mask of each flat table's */
+					/* bound arguments; 0: no more */
 } table_props;
-
-#define SUB_PATTERN_MAX_ARITY 8		/* 2^8 masks fit sub_patterns */
 
 
 		 /*******************************

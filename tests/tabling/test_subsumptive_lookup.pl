@@ -106,6 +106,47 @@ wrong_answers(Calls, Wrong) :-
             ),
             Wrong).
 
+%   A predicate wider than the masks of a small bitmap, and one with more
+%   patterns than sub_patterns holds: past it, calls walk the variant trie.
+
+:- table w/10 as subsumptive.
+:- table q/5 as subsumptive.
+
+w(A,B,C,D,E,F,G,H,I,J) :- f(A,B,C), D=d, E=e, F=f, G=g, H=h, I=i, J=j.
+q(A,B,C,D,E) :- f(A,B,C), f(C,D,E).
+qref(A,B,C,D,E) :- f(A,B,C), f(C,D,E).
+
+wtables(Calls, Count) :-
+    abolish_all_tables,
+    forall(member(G, Calls), forall(G, true)),
+    aggregate_all(count, current_table(_:w(_,_,_,_,_,_,_,_,_,_), _), Count).
+
+%   Every pattern of bound arguments of q/5, most bound first so that each
+%   gets tables of its own, on each answer: the calls answered wrongly.
+
+q_wrong(Wrong) :-
+    abolish_all_tables,
+    findall([A,B,C,D,E], qref(A,B,C,D,E), Rows),
+    findall(K-M, ( between(0, 31, M),
+                   aggregate_all(count, (between(0, 4, I), M /\ (1<<I) =\= 0), P),
+                   K is -P ), KM),
+    keysort(KM, KMs), pairs_values(KMs, Masks),
+    findall(G-S1-S2,
+            ( member(M, Masks), member(Row, Rows),
+              bound(Row, M, 0, Args),
+              G =.. [q|Args], R =.. [qref|Args],
+              findall(G, G, L1), sort(L1, S1),
+              findall(G, R, L2), sort(L2, S2),
+              S1 \=@= S2
+            ),
+            Wrong).
+
+bound([], _, _, []).
+bound([V|Vs], M, I, [A|As]) :-
+    (   M /\ (1<<I) =\= 0 -> A = V ; true ),
+    I1 is I+1,
+    bound(Vs, M, I1, As).
+
 :- begin_tests(subsumptive_lookup,
                [ setup(setup),
                  cleanup(cleanup)
@@ -131,5 +172,12 @@ test(answers_reversed, Wrong == []) :-
     all_calls(Calls0),
     reverse(Calls0, Calls),
     wrong_answers(Calls, Wrong).
+test(wide_specialize, N == 1) :-
+    wtables([w(a,_,_,d,e,f,g,h,i,j), w(a,b,_,d,e,f,g,h,i,j),
+             w(a,b,c,d,e,f,g,h,i,j)], N).
+test(wide_not_more_general, N == 2) :-
+    wtables([w(_,_,c,d,e,f,g,h,i,j), w(a,b,_,d,e,f,g,h,i,j)], N).
+test(past_pattern_list, Wrong == []) :-
+    q_wrong(Wrong).
 
 :- end_tests(subsumptive_lookup).
