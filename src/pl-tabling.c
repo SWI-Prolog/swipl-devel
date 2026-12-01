@@ -375,6 +375,9 @@ take_trie(trie *atrie, int tid)
 	} while(0)
 
 static bool	wait_for_table_to_complete(trie *atrie);
+#define wait_for_table_owner(atrie, mytid) \
+	LDFUNC(wait_for_table_owner, atrie, mytid)
+static bool	wait_for_table_owner(DECL_LD trie *atrie, int mytid);
 static bool	table_needs_work(trie *atrie);
 static void	register_waiting(int tid, trie *atrie);
 static void	unregister_waiting(int tid, trie *atrie);
@@ -6748,7 +6751,10 @@ PRED_IMPL("$tbl_table_status", 4, tbl_table_status, 0)
  * As '$tbl_table_status'/4, for a call that will consume the answers of
  * Trie, a more general table  (call subsumption).  If Trie is incomplete
  * and belongs to another component, that component is merged with the
- * current one as for a variant call.
+ * current one as for a variant call.  If Trie is a shared table that
+ * another thread is completing, we wait for it as for a variant call.
+ * Status is then `complete`, `invalid` or, if the other thread abandoned
+ * the table, `fresh`.
  */
 
 static
@@ -6758,7 +6764,26 @@ PRED_IMPL("$tbl_consumer_status", 4, tbl_consumer_status, 0)
   term_t wv = PL_new_term_ref();
 
   if ( get_trie(A1, &trie) )
-  { worklist *wl = trie->data.worklist;
+  { worklist *wl;
+
+#ifdef O_PLMT
+    if ( ison(trie, TRIE_ISSHARED) && isoff(trie, TRIE_COMPLETE) )
+    { int mytid = PL_thread_self();
+
+      if ( trie->tid && trie->tid != mytid )
+      { bool ok;
+
+	LOCK_SHARED_TABLE(trie);
+	ok = ( !trie->tid || trie->tid == mytid ||
+	       wait_for_table_owner(trie, mytid) );
+	UNLOCK_SHARED_TABLE(trie);
+	if ( !ok )
+	  return false;
+      }
+    }
+#endif
+
+    wl = trie->data.worklist;
 
     if ( isoff(trie, TRIE_COMPLETE) && WL_IS_WORKLIST(wl) &&
 	 wl->owner == LD && !merge_consumer_component(wl) )
@@ -12639,6 +12664,32 @@ there is a single mutex. Future versions could  use an array of these to
 reduce contention.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
+/* Wait for the thread that completes the shared table atrie, which is
+   not us.  Must be called with the shared table lock held.  Raises
+   `deadlock` if waiting would deadlock. */
+
+static bool
+wait_for_table_owner(DECL_LD trie *atrie, int mytid)
+{ register_waiting(mytid, atrie);
+  if ( is_deadlock(atrie) )
+  { term_t ex;
+
+    DEBUG(MSG_TABLING_SHARED,
+	  print_answer_table(atrie, "DEADLOCK"));
+    unregister_waiting(mytid, atrie);
+    if ( (ex = PL_new_term_ref()) &&
+	 PL_put_atom(ex, ATOM_deadlock) )
+      PL_raise_exception(ex);
+    return false;
+  }
+  TRIE_STAT_INC(atrie, wait);
+  if ( !wait_for_table_to_complete(atrie) )
+    return false;
+  unregister_waiting(mytid, atrie);
+
+  return true;
+}
+
 static bool
 claim_answer_table(DECL_LD trie *atrie, atom_t *clrefp, int flags)
 { if ( ison(atrie, TRIE_ISSHARED) && !(flags&AT_NOCLAIM) )
@@ -12649,25 +12700,10 @@ claim_answer_table(DECL_LD trie *atrie, atom_t *clrefp, int flags)
     { LOCK_SHARED_TABLE(atrie);
     retry_shared:
       if ( atrie->tid )
-      { register_waiting(mytid, atrie);
-	if ( is_deadlock(atrie) )
-	{ term_t ex;
-
-	  DEBUG(MSG_TABLING_SHARED,
-		print_answer_table(atrie, "DEADLOCK"));
-	  unregister_waiting(mytid, atrie);
-	  if ( (ex = PL_new_term_ref()) &&
-	       PL_put_atom(ex, ATOM_deadlock) )
-	    PL_raise_exception(ex);
-	  UNLOCK_SHARED_TABLE(atrie);
-	  return false;
-	}
-	TRIE_STAT_INC(atrie, wait);
-	if ( !wait_for_table_to_complete(atrie) )
+      { if ( !wait_for_table_owner(atrie, mytid) )
 	{ UNLOCK_SHARED_TABLE(atrie);
 	  return false;
 	}
-	unregister_waiting(mytid, atrie);
 	if ( !atrie->tid && table_needs_work(atrie) )
 	{ DEBUG(MSG_TABLING_SHARED,
 		print_answer_table(atrie, "stealing abandonned trie"));
