@@ -5410,15 +5410,18 @@ PRED_IMPL("atomics_to_string", 2, atomics_to_string, 0)
 
 
 /** sub_atom_icasechk(+Haystack, ?Start, +Needle) is semidet.
-*/
+ *
+ * Start counts code points.  Lowercase characters in Needle match the
+ * same character in Haystack in any case, using the Unicode simple
+ * case mapping (PL_tolower()).
+ */
 
 static
 PRED_IMPL("sub_atom_icasechk", 3, sub_atom_icasechk, 0)
 { PRED_LD
-  char       *needleA=NULL, *haystackA=NULL;
-  pl_wchar_t *needleW=NULL, *haystackW=NULL;
-  size_t l1, l2, offset;
-  int has_offset;
+  PL_chars_t hay, ndl;
+  size_t offset, i, nlen;
+  bool has_offset;
 
   term_t haystack = A1;
   term_t start	  = A2;
@@ -5431,55 +5434,49 @@ PRED_IMPL("sub_atom_icasechk", 3, sub_atom_icasechk, 0)
   else
     return false;
 
-  if ( PL_get_nchars(needle,   &l1, &needleA, CVT_ALL|BUF_STACK) &&
-       PL_get_nchars(haystack, &l2, &haystackA, CVT_ALL) )
-  { char *s, *q, *s2 = haystackA + offset;
-    const char *eq = (const char *)&needleA[l1];
-    const char *es = (const char *)&haystackA[l2];
+  if ( !PL_get_text(needle,   &ndl, CVT_ALL|CVT_EXCEPTION|BUF_STACK) ||
+       !PL_get_text(haystack, &hay, CVT_ALL|CVT_EXCEPTION) ||
+       !PL_canonicalise_text_ex(&ndl) ||
+       !PL_canonicalise_text_ex(&hay) )
+    return false;
 
-    for (; s2<=es-l1; s2++)
-    { for(q=needleA, s=s2; q<eq && s<es; q++, s++)
-      { if ( *q != *s && *q != toLower(*s) )
-	  break;
-      }
-      if ( q == eq )
-      { offset = s2-haystackA;
-	goto found;
-      }
-      if ( has_offset )
-	break;
-    }
-    fail;
+  if ( has_offset )
+  { if ( (i=PL_text_unit_offset(&hay, offset)) == (size_t)-1 )
+      return false;
+  } else
+  { i = 0;
   }
+  nlen = PL_text_length(&ndl);
 
-  if ( PL_get_wchars(needle,   &l1, &needleW, CVT_ALL|CVT_EXCEPTION|BUF_STACK) &&
-       PL_get_wchars(haystack, &l2, &haystackW, CVT_ALL|CVT_EXCEPTION) )
-  { pl_wchar_t *s, *q, *s2 = haystackW + offset;
-    pl_wchar_t *eq = &needleW[l1];
-    pl_wchar_t *es = &haystackW[l2];
+  for(;;)
+  { size_t h = i, n = 0;
+    bool match = true;
 
-    for (; s2<=es-l1; s2++)
-    { for(q=needleW, s=s2; q<eq && s<es; q++, s++)
-      { if ( *q != *s && *q != (pl_wchar_t)PL_tolower(*s) )
-	  break;
-      }
-      if ( q == eq )
-      { offset = s2-haystackW;
-	goto found;
-      }
-      if ( has_offset )
+    if ( hay.length-i < nlen )		/* units >= code points */
+      return false;
+
+    while ( n < ndl.length )
+    { int cn, ch;
+
+      if ( h >= hay.length )
+      { match = false;
 	break;
+      }
+      cn = text_next_code(&ndl, &n);
+      ch = text_next_code(&hay, &h);
+      if ( cn != ch && cn != makeLowerW(ch) )
+      { match = false;
+	break;
+      }
     }
-    fail;
+
+    if ( match )
+      return has_offset || PL_unify_integer(start, offset);
+    if ( has_offset || i >= hay.length )
+      return false;
+    text_next_code(&hay, &i);
+    offset++;
   }
-
-  return false;
-
-found:
-  if ( !has_offset )
-    return PL_unify_integer(start, offset);
-
-  return true;
 }
 
 

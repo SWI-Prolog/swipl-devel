@@ -8444,9 +8444,10 @@ See also sub_string/5, the corresponding predicate for SWI-Prolog strings.
 True when \arg{Needle} is a sub atom of \arg{Haystack} starting at
 \arg{Start}. The match is `half case insensitive', i.e., uppercase
 letters in \arg{Needle} only match themselves, while lowercase letters
-in \arg{Needle} match case insensitively.  \arg{Start} is the first
-0-based offset inside \arg{Haystack} where \arg{Needle}
-matches.\footnote{This predicate replaces \$apropos_match/2, used by the
+in \arg{Needle} match case insensitively.  Characters are compared
+using the Unicode simple case mapping, which does not depend on the
+locale.  \arg{Start} is the first 0-based offset in characters inside
+\arg{Haystack} where \arg{Needle} matches.\footnote{This predicate replaces \$apropos_match/2, used by the
 help system, while extending it with locating the (first) match and
 performing case insensitive prefix matching. We are still not happy
 with the name and interface.}
