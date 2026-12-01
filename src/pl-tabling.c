@@ -3371,15 +3371,18 @@ variable or is the call with some of its bound arguments made variables.
 We find the latter by variant lookups, trying only the patterns of bound
 arguments (masks) the predicate has had tables for.
 
-`sub_patterns` of the predicate's table_props lists the masks of the
-flat tables created, each stored inverted (~mask) so that a zero slot
-ends the list; a predicate has few patterns, whatever its arity.  Slots
-are claimed by compare-and-swap, so threads sharing tables record
-patterns without a lock; a reader racing a writer may miss the newest
-pattern, which costs a table where one could have been shared.
+`sub_patterns` of the predicate's table_props holds the masks of the
+flat tables created.  Up to arity 8 it is a bitmap with bit `mask` set,
+room for every pattern.  Wider, the 2^arity bits would not fit, but a
+predicate has few patterns whatever its arity, so it is a list of up to
+SUB_MAX_PATTERNS masks, each stored inverted (~mask) so that a zero slot
+ends it.  Slots are claimed by compare-and-swap, so threads sharing
+tables record patterns without a lock; a reader racing a writer may miss
+the newest pattern, which costs a table where one could have been shared.
 `sub_unknown` is set if a table was created that sub_patterns cannot
 describe and that may answer a flat call: one repeating a variable, one
-created by subgoal abstraction, or one whose pattern found no free slot.
+created by subgoal abstraction, or one whose pattern found no free slot
+in the list.
 Then '$tbl_more_general_tables'/2 fails and the caller walks the variant
 trie.
 
@@ -3454,6 +3457,14 @@ record_sub_pattern(DECL_LD Definition def, term_t variant, bool abstracted)
   { case SUB_FLAT:
     { uint64_t stored = ~mask;
 
+      if ( arity <= SUB_BITMAP_MAX_ARITY )
+      { uint64_t *wp = &tp->sub_patterns.bits[mask/64];
+	uint64_t bit = (uint64_t)1<<(mask%64);
+
+	if ( !(*wp & bit) )
+	  ATOMIC_OR(wp, bit);
+	break;
+      }
       for(int i=0; ; i++)
       { uint64_t *sp;
 
@@ -3461,7 +3472,7 @@ record_sub_pattern(DECL_LD Definition def, term_t variant, bool abstracted)
 	{ tp->sub_unknown = true;	/* no free slot: walk */
 	  break;
 	}
-	sp = &tp->sub_patterns[i];
+	sp = &tp->sub_patterns.list[i];
 	if ( *sp == stored )
 	  break;
 	if ( *sp == 0 &&
@@ -6604,6 +6615,19 @@ PRED_IMPL("$tbl_global_variant_table", 1, tbl_global_variant_table, 0)
  * walk the variant trie.
  */
 
+#define SUB_MAX_FOUND ((1<<SUB_BITMAP_MAX_ARITY) > SUB_MAX_PATTERNS ? \
+		       (1<<SUB_BITMAP_MAX_ARITY) : SUB_MAX_PATTERNS)
+
+static void				/* insert, most bound first */
+add_sub_mask(uint64_t *masks, size_t *nmasks, uint64_t s)
+{ size_t i = (*nmasks)++;
+  unsigned int bits = POPCOUNT64(s);
+
+  for(; i > 0 && POPCOUNT64(masks[i-1]) < bits; i--)
+    masks[i] = masks[i-1];
+  masks[i] = s;
+}
+
 static
 PRED_IMPL("$tbl_more_general_tables", 2, tbl_more_general_tables, 0)
 { PRED_LD
@@ -6615,7 +6639,7 @@ PRED_IMPL("$tbl_more_general_tables", 2, tbl_more_general_tables, 0)
   Word p, argv;
   uint64_t callmask;
   trie *variants;
-  trie *found[SUB_MAX_PATTERNS];
+  trie *found[SUB_MAX_FOUND];
   size_t nfound = 0;
 
   if ( !get_procedure(A1, &proc, 0, GP_RESOLVE) )
@@ -6641,22 +6665,25 @@ PRED_IMPL("$tbl_more_general_tables", 2, tbl_more_general_tables, 0)
 #endif
 
   if ( variants )
-  { uint64_t masks[SUB_MAX_PATTERNS];
+  { uint64_t masks[SUB_MAX_FOUND];
     size_t nmasks = 0;
     word gargv[SUB_PATTERN_MAX_ARITY];
     trie_node *start = NULL;
     tmp_buffer vars;
 
-    for(int j=0; j<SUB_MAX_PATTERNS && tp->sub_patterns[j]; j++)
-    { uint64_t s = ~tp->sub_patterns[j];
+    if ( arity <= SUB_BITMAP_MAX_ARITY )
+    { for(uint64_t s = callmask;; s = (s-1)&callmask)
+      { if ( tp->sub_patterns.bits[s/64] & ((uint64_t)1<<(s%64)) )
+	  add_sub_mask(masks, &nmasks, s);
+	if ( s == 0 )
+	  break;
+      }
+    } else
+    { for(int j=0; j<SUB_MAX_PATTERNS && tp->sub_patterns.list[j]; j++)
+      { uint64_t s = ~tp->sub_patterns.list[j];
 
-      if ( !(s & ~callmask) )		/* binds no variable of the call */
-      { size_t i = nmasks++;		/* insert, most bound first */
-	unsigned int bits = POPCOUNT64(s);
-
-	for(; i > 0 && POPCOUNT64(masks[i-1]) < bits; i--)
-	  masks[i] = masks[i-1];
-	masks[i] = s;
+	if ( !(s & ~callmask) )		/* binds no variable of the call */
+	  add_sub_mask(masks, &nmasks, s);
       }
     }
 
@@ -12162,7 +12189,7 @@ clear_table_props(table_props *p)
   p->max_answers      = (size_t)-1;
   p->lazy_queue	      = NULL;
   p->start_id	      = 0;
-  memset(p->sub_patterns, 0, sizeof(p->sub_patterns));
+  memset(&p->sub_patterns, 0, sizeof(p->sub_patterns));
   p->sub_unknown      = false;
 }
 

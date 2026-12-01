@@ -106,34 +106,36 @@ wrong_answers(Calls, Wrong) :-
             ),
             Wrong).
 
-%   A predicate wider than the masks of a small bitmap, and one with more
-%   patterns than sub_patterns holds: past it, calls walk the variant trie.
+%   Predicates wider than the bitmap: their patterns are a list, and past
+%   SUB_MAX_PATTERNS of them calls walk the variant trie.
 
 :- table w/10 as subsumptive.
-:- table q/5 as subsumptive.
+:- table q/9 as subsumptive.
 
 w(A,B,C,D,E,F,G,H,I,J) :- f(A,B,C), D=d, E=e, F=f, G=g, H=h, I=i, J=j.
-q(A,B,C,D,E) :- f(A,B,C), f(C,D,E).
-qref(A,B,C,D,E) :- f(A,B,C), f(C,D,E).
+q(A,B,C,D,E,x,x,x,x) :- f(A,B,C), f(C,D,E).
+qref(A,B,C,D,E,x,x,x,x) :- f(A,B,C), f(C,D,E).
 
 wtables(Calls, Count) :-
     abolish_all_tables,
     forall(member(G, Calls), forall(G, true)),
     aggregate_all(count, current_table(_:w(_,_,_,_,_,_,_,_,_,_), _), Count).
 
-%   Every pattern of bound arguments of q/5, most bound first so that each
+%   Every pattern of bound arguments among the first five of q/9 (the
+%   last four always bound: 32 patterns), most bound first so that each
 %   gets tables of its own, on each answer: the calls answered wrongly.
 
 q_wrong(Wrong) :-
     abolish_all_tables,
-    findall([A,B,C,D,E], qref(A,B,C,D,E), Rows),
+    findall([A,B,C,D,E], qref(A,B,C,D,E,x,x,x,x), Rows),
     findall(K-M, ( between(0, 31, M),
                    aggregate_all(count, (between(0, 4, I), M /\ (1<<I) =\= 0), P),
                    K is -P ), KM),
     keysort(KM, KMs), pairs_values(KMs, Masks),
     findall(G-S1-S2,
             ( member(M, Masks), member(Row, Rows),
-              bound(Row, M, 0, Args),
+              bound(Row, M, 0, Args0),
+              append(Args0, [x,x,x,x], Args),
               G =.. [q|Args], R =.. [qref|Args],
               findall(G, G, L1), sort(L1, S1),
               findall(G, R, L2), sort(L2, S2),
