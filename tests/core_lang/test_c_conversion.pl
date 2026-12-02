@@ -76,7 +76,7 @@ test(message) :-
 	E = error(Formal, _),
 	message_to_codes(error(Formal, _), Msg),
 	sub_string(Msg, 0, _, _, "Cannot represent "),
-	sub_string(Msg, _, _, _, " as `nul_terminated_string'").
+	once(sub_string(Msg, _, _, _, " as `nul_terminated_string'")).
 test(message, true(Len < 300)) :-
 	length(Codes, 1000),
 	maplist(=(0'x), Codes),
