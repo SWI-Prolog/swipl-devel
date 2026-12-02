@@ -3049,8 +3049,9 @@ reconsultFinalizePredicate(DECL_LD sf_reload *rl, Definition def, p_reload *r)
     }
     if ( added && !deleted && !isSignalledGCThread(SIG_CLAUSE_GC) )
       signalGCThread(SIG_CLAUSE_GC);	/* to unregister it soon */
-    clear(def, P_MODIFIED);
   }
+
+  clear(def, P_RELOADING);		/* also if nothing changed */
 }
 
 
