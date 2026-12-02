@@ -1020,6 +1020,10 @@ startReconsultFile(SourceFile sf)
 	release_def(def);
 	set(def, P_RELOADING);
 	clear(def, P_DISCONTIGUOUS);		/* will be reinstantiated */
+	/* The thread reloading no longer sees the old clauses, but
+	   S_TRUSTME and S_LIST run their clauses without checking */
+	if ( isoff(def, P_DYNAMIC|P_LOCKED_SUPERVISOR) )
+	  freeCodesDefinition(def, true);
       }
       if ( ison(def, P_AUTOLOAD) )
       { clear(def, P_AUTOLOAD);			/* should be be more selective? */

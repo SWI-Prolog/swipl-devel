@@ -130,6 +130,12 @@ test(del_clause_meta) :-                        % the supervisor embeds
     garbage_collect_clauses,
     assertion(\+ del_clause_meta:p([a])),
     assertion(del_clause_meta:p([])).
+test(hidden_during_reload, RL-LS == []-[]) :- % reloading thread does not
+    reload(hidden_during_reload, 1),            % see the old clauses, also
+    hidden_during_reload:rl(c, _),              % not through S_TRUSTME and
+    hidden_during_reload:ls([]),                % S_LIST created before
+    reload(hidden_during_reload, 2),
+    nb_getval(hidden_during_reload, RL-LS).
 test(replace_clause, all(X == [b])) :-
     reload(replace_clause, 1),
     reload(replace_clause, 2),
