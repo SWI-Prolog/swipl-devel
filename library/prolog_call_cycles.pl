@@ -124,7 +124,10 @@ _between_ predicates in scope become edges of the graph:
   - files(+FileOrFiles)
     Analyse the predicates that have clauses in the given file(s), the
     dynamic predicates declared there and the foreign predicates of the
-    modules they define.
+    modules they define.  Files included using include/1 are part of
+    the file that includes them: clauses in an included file belong to
+    the file that loads it, and an included file given as FileOrFiles
+    stands for the file(s) that load it.
   - module(+ModuleOrModules)
     Analyse the predicates defined in Module.  A list of modules is
     allowed.
@@ -157,7 +160,8 @@ walk_meta_predicates(Bool) and infer_meta_predicates(Bool).
 %     - vertices
 %       Sorted list of predicates in scope.  For files(Files), these
 %       are the predicates with clauses in Files and the dynamic
-%       predicates declared in Files.
+%       predicates declared in Files, including the files they
+%       include.
 %     - ugraph
 %       The graph as a library(ugraphs) graph.
 %     - edges
@@ -301,7 +305,12 @@ scope(_, _, _, _) :-
 
 abs_files(Files0, AbsFiles) :-
     (   is_list(Files0) -> Files = Files0 ; Files = [Files0] ),
-    maplist(absolute_source_file, Files, AbsFiles).
+    maplist(absolute_source_file, Files, AbsFiles0),
+    findall(AbsFile,
+            ( member(File, AbsFiles0),
+              loading_file(File, AbsFile)
+            ), AbsFiles1),
+    sort(AbsFiles1, AbsFiles).
 
 modules(Modules, Ms) :-
     (   is_list(Modules) -> Ms = Modules ; Ms = [Modules] ),
@@ -434,15 +443,41 @@ scope_from_pairs(Pairs, Vertices, Clauses) :-
 absolute_source_file(Spec, File) :-
     (   atom(Spec),
         is_absolute_file_name(Spec),
-        source_file(Spec)
+        loaded_or_included(Spec)
     ->  File = Spec
     ;   absolute_file_name(Spec, File,
                            [ file_type(prolog),
                              access(read)
                            ]),
-        source_file(File)
+        loaded_or_included(File)
     ->  true
     ;   existence_error(source_file, Spec)
+    ).
+
+loaded_or_included(File) :-
+    (   source_file(File)
+    ->  true
+    ;   source_file_property(File, included_in(_, _))
+    ->  true
+    ).
+
+%   loading_file(+File, -LoadedFile) is nondet.
+%
+%   LoadedFile is File if File is loaded, and else the loaded file
+%   that (indirectly) includes File.
+
+loading_file(File, File) :-
+    source_file(File),
+    !.
+loading_file(File, Loaded) :-
+    loading_file(File, [File], Loaded).
+
+loading_file(File, Visited, Loaded) :-
+    source_file_property(File, included_in(Parent, _)),
+    \+ memberchk(Parent, Visited),
+    (   source_file(Parent)
+    ->  Loaded = Parent
+    ;   loading_file(Parent, [Parent|Visited], Loaded)
     ).
 
 source_file_clause(File, M:Name/Arity, Ref) :-
@@ -452,7 +487,7 @@ source_file_clause(File, M:Name/Arity, Ref) :-
     functor(Head, Name, Arity),
     \+ predicate_property(M:Head, foreign),
     catch(clause(M:Head, _, Ref), _, fail),
-    clause_property(Ref, file(File)).
+    clause_property(Ref, source(File)).
 
 %   source_file_dynamic(+File, -PI) is nondet.
 %
