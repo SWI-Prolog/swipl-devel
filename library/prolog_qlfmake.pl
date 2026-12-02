@@ -80,7 +80,8 @@ qlf_make :-
     preload_pldoc,
     qmake_aggregates,
     system_lib_files(Files),
-    include(qlf_needs_rebuild, Files, Rebuild),
+    include(qlf_needs_rebuild, Files, Rebuild0),
+    sicstus_last(Rebuild0, Rebuild),
     report_work(Files, Rebuild),
     qcompile_files(Rebuild),
     size_stats(Files).
@@ -119,6 +120,21 @@ qcompile_files([H|T]) =>
 qcompile_(PlFile) :-
     progress(PlFile),
     qcompile(PlFile, [imports([])]).
+
+%!  sicstus_last(+Files, -Ordered) is det.
+%
+%   Move the files of the SICStus emulation to the end.  SICStus has no
+%   module-local operators, so these define operators such as `spy` and
+%   `mode` in module `user`.  As all files are compiled in one process,
+%   these would break files compiled later, e.g., `[spy/1]` in
+%   library(main).
+
+sicstus_last(Files, Ordered) :-
+    partition(sicstus_file, Files, SICStus, Other),
+    append(Other, SICStus, Ordered).
+
+sicstus_file(File) :-
+    sub_atom(File, _, _, _, '/dialect/sicstus').
 
 %!  preload_pldoc is det.
 %
