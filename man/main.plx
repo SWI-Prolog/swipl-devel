@@ -58,9 +58,9 @@
 
 \newcommand{\vmajor}{11}
 \newcommand{\vminor}{1}
-\newcommand{\vpatch}{0}
+\newcommand{\vpatch}{1}
 \newcommand{\vtag}{}
-\newcommand{\vmonth}{November}
+\newcommand{\vmonth}{December}
 \newcommand{\vyear}{2026}
 
 #ifdef BOOK
