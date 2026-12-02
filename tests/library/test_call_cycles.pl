@@ -58,7 +58,9 @@ load_data :-
     directory_file_path(Dir, 'data/call_cycles_dcg.pl', DCGFile),
     use_module(DCGFile, []),
     directory_file_path(Dir, 'data/call_cycles_barrier.pl', BarrierFile),
-    use_module(BarrierFile, []).
+    use_module(BarrierFile, []),
+    directory_file_path(Dir, 'data/call_cycles_include.pl', IncludeFile),
+    use_module(IncludeFile, []).
 
 :- initialization(load_data, now).
 
@@ -94,6 +96,16 @@ edge_to(PI, Edges, Edge) :-
 
 self_edge(PI, Edge) :-
     self_edges(PI, [Edge]).
+
+%   include_sccs(+DataFile, -SCCs)
+%
+%   SCCs for files(File), where File is DataFile relative to this file.
+
+include_sccs(DataFile, SCCs) :-
+    source_file(test_call_cycles, Me),
+    file_directory_name(Me, Dir),
+    directory_file_path(Dir, DataFile, File),
+    call_graph_sccs(SCCs, [files(File)]).
 
 self_edges(PI, Edges) :-
     call_graph_sccs(SCCs, [module(call_cycles_dcg)]),
@@ -182,6 +194,26 @@ test(external, true) :-
     member(E, G.external),
     E.to == system:(>)/2,
     !.
+
+test(include, [Members, Locations] ==
+              [ [inc_a/1, inc_b/1],
+                [ inc_a/1-'call_cycles_include.pl':6,
+                  inc_b/1-'call_cycles_included.pl':4
+                ]
+              ]) :-
+    include_sccs('data/call_cycles_include.pl', SCCs),
+    SCCs = [SCC],
+    scc_members(SCC, Members),
+    findall(From-Base:Line,
+            ( member(E, SCC.edges),
+              strip_pi(E.from, From),
+              file_base_name(E.location.file, Base),
+              Line = E.location.line_count
+            ), Locations0),
+    sort(Locations0, Locations).
+test(include_file, Members == [inc_a/1, inc_b/1]) :-
+    include_sccs('data/call_cycles_included.pl', [SCC]),
+    scc_members(SCC, Members).
 
 test(goal, Vs == [e/1, h/1]) :-
     call_graph(G, [goal(call_cycles_data:h(_))]),
