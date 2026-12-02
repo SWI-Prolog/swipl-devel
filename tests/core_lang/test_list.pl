@@ -156,7 +156,9 @@ test(memberchk, fail) :-
 	memberchk(d, L).
 test(memberchk, true) :-
 	memberchk(b, [a,b|c]).
-test(thread, Status == false) :-
+test(thread, [ condition(current_prolog_flag(threads, true)),
+	       Status == false
+	     ]) :-
 	thread_create(memberchk(a, [b|c]), Id),
 	thread_join(Id, Status).
 test(value, error(domain_error(ill_typed, warning))) :-
