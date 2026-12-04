@@ -162,25 +162,6 @@ moduleGCEnabled(void)
 { return gcCodeLevel() >= GC_CODE_MODULE;
 }
 
-/* A permanent module is pinned and not temporary.  References to it
-   are not counted.  The pins of a temporary module are dropped by
-   '$destroy_module'/1, so references to these are counted.  As a
-   module never stops being permanent, a reference counted while the
-   module was not permanent may be released after it became permanent
-   without decrementing: this only keeps the count positive for a
-   module that is never collected anyway.
-*/
-
-static inline bool
-isPermanentFlags(unsigned int flags)
-{ return (flags&(MG_PINNED|MG_TEMPORARY)) == MG_PINNED;
-}
-
-static inline bool
-isPermanentModule(const Module m)
-{ return isPermanentFlags(LOAD_SEQ_CST(m->gc_flags));
-}
-
 static void
 pushModuleCandidates(ModuleCandidate head, ModuleCandidate tail)
 { ModuleCandidate o;

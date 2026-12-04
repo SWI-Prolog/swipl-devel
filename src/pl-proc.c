@@ -174,7 +174,10 @@ definitions and functors.  This is modelled after atom and functor GC
     LD->atoms.volatile_procedure until it has pushed a frame for it.
     The hazard remains until the thread resolves the next procedure.
   - '$destroy_module'/1 drops the pins of the procedures of a temporary
-    module before abolishing them (unpinProcedure()).
+    module before abolishing them (unpinProcedure()).  So, a pin only
+    protects a procedure that is found in a permanent module (see
+    isPermanentModule()).  Lookups that do not pin protect a pinned
+    procedure of any other module as if it is not pinned.
   - Unpinned procedures that are undefined are volatile
     (PROC_VOLATILE): new stubs and unpinned procedures that are
     abolished (abolishedProcedure()).  Lookups act as if volatile
@@ -371,7 +374,8 @@ freeUnpublishedProcedure(Procedure proc)
   simpleMutexUnlock(&GD->procedures.gc.free_mutex);
 }
 
-/* visibleProcedure() for the meta-call.  An unpinned procedure is
+/* visibleProcedure() for the meta-call.  A procedure that is not
+   pinned or whose pin may be dropped (see protectProcedure()) is
    protected by the thread's hazard pointer, which remains until the
    thread resolves the next procedure, after it pushed a frame for this
    one.  If it was abolished concurrently we act as if it is not
@@ -390,7 +394,8 @@ moduleProcedureNoPin(DECL_LD functor_t f, Module m)
   if ( (p = lookupHTableWP(m->procedures, f)) )
   { unsigned int flags = LOAD_SEQ_CST(p->flags);
 
-    if ( !(flags&(PROC_PINNED|PROC_VOLATILE|PROC_DESTROY)) )
+    if ( !(flags&(PROC_VOLATILE|PROC_DESTROY)) &&
+	 !((flags&PROC_PINNED) && isPermanentModule(m)) )
     { PUBLISH_HAZARD(LD->atoms.volatile_procedure, p);
       flags = LOAD_SEQ_CST(p->flags);
       if ( lookupHTableWP(m->procedures, f) != p )
@@ -441,6 +446,11 @@ visibleProcedureNoPin(DECL_LD functor_t f, Module m)
    The hazard or reference is set before checking PROC_DESTROY, while
    the collector sets PROC_DESTROY before checking the hazards and
    references.  Returns NULL if there is no such procedure.
+
+   A pinned procedure needs no protection if `m` is permanent.
+   Otherwise '$destroy_module'/1 may drop the pin after we tested it,
+   after which the procedure may be collected.  As a module never stops
+   being permanent, the order of the two tests is irrelevant.
 */
 
 #define VP_HAZARD 0
@@ -453,7 +463,8 @@ protectProcedure(DECL_LD Module m, functor_t f, int how)
 { Procedure proc;
 
   while( (proc = lookupHTableWP(m->procedures, f)) )
-  { if ( (LOAD_SEQ_CST(proc->flags)&PROC_PINNED) )
+  { if ( (LOAD_SEQ_CST(proc->flags)&PROC_PINNED) &&
+	 isPermanentModule(m) )
     { if ( how == VP_REF )
 	acquireProcedureRef(proc);
       return proc;
