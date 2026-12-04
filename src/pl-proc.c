@@ -5647,6 +5647,18 @@ setDetDefinition(Definition def, bool isdet)
 }
 
 
+/* (*) Goals skip the generation test for a static predicate that is
+   not registered as dirty (see is_clean_definition()).  So, a static
+   predicate with erased clauses must be registered.  For a dynamic
+   predicate, the thread that erases a clause registers it after
+   releasing the predicate lock (see retract_clause()).  If we make the
+   predicate static in between, e.g., abolish/1 on a predicate whose
+   last clause is being retracted, a running goal may use the erased
+   clause while clause GC reclaims it.  We hold the predicate lock, so
+   erased_clauses is up-to-date.  We register before clearing P_DYNAMIC
+   such that a goal sees at least one of the two.
+*/
+
 static bool
 setDynamicDefinition_unlocked(Definition def, bool isdyn)
 { GET_LD
@@ -5663,7 +5675,9 @@ setDynamicDefinition_unlocked(Definition def, bool isdyn)
     set(def, P_DYNAMIC|P_TRANSACT);
     freeCodesDefinition(def, true);	/* reset to S_VIRGIN */
   } else				/* dynamic --> static */
-  { clear(def, P_DYNAMIC|P_TRANSACT);
+  { if ( def->impl.clauses.erased_clauses )
+      registerDirtyDefinition(def);	/* see (*) */
+    clear(def, P_DYNAMIC|P_TRANSACT);
     freeCodesDefinition(def, true);	/* reset to S_VIRGIN */
   }
 
