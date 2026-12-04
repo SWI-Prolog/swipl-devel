@@ -56,6 +56,7 @@ typedef enum pl_event_type
 
 #define EV_CALLBACK_BOOL	0x0
 #define EV_CALLBACK_VOID	0x1
+#define EV_CALLBACK_REMOVED	0x2		/* removed while calling */
 
 typedef struct event_callback
 { atom_t		name;		/* Name of the callback */
@@ -69,11 +70,14 @@ typedef struct event_callback
   size_t		 argc;		/* #context args */
   unsigned int		 flags;		/* EV_CALLBACK_* */
   struct event_callback *next;		/* next in chain */
+  struct event_callback *removed;	/* next in list->removed */
 } event_callback;
 
 typedef struct event_list
 { event_callback *head;			/* First event handler */
   event_callback *tail;			/* Last event handler */
+  event_callback *removed;		/* Removed while calling */
+  unsigned int	  calling;		/* #active call_event_list() */
 #ifdef O_PLMT
   recursiveMutex  lock;			/* Access lock */
 #endif
@@ -109,6 +113,7 @@ bool	register_event_function(event_list **list, atom_t name, bool last,
 				void *func, void *closure, int argc,
 				unsigned int flags);
 void	destroy_event_list(event_list **listp);
+void	clear_event_list(event_list *list);
 bool	predicate_update_event(Definition def, atom_t action, Clause cl,
 			       unsigned flags);
 bool	table_answer_event(Definition def, atom_t action,
