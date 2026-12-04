@@ -443,10 +443,22 @@ createUndefSupervisor(Definition def)
 }
 
 
+/* (*) The supervisor of the global definition of a thread-local
+   predicate is always S_THREAD_LOCAL, which continues with the
+   supervisor of the local definition.  We get here if the supervisor
+   was reset (see freeCodesDefinition()) and S_VIRGIN did not localise
+   the definition, which it only does in the multi-threaded version.
+*/
+
 Code
 createSupervisor(Definition def)
 { Code codes;
   int has_codes;
+
+#ifdef O_ENGINES
+  if ( ison(def, P_THREAD_LOCAL) )	/* see (*) */
+    return SUPERVISOR(thread_local);
+#endif
 
   has_codes = ((codes = undefSupervisor(def)) ||
 	       (codes = dynamicSupervisor(def)) ||
