@@ -1514,6 +1514,7 @@ fully reclaimed, we have several situations:
 
 static thread_handle *gced_threads = NULL;
 static bool      thread_gc_running = false;
+static void	 free_released_handle(thread_handle *h);
 
 static void
 discard_thread(thread_handle *h)
@@ -1592,8 +1593,11 @@ thread_gc_loop(void *closure)
 
     if ( h )
     { if ( GD->halt.cleaning == CLN_NORMAL )
-	discard_thread(h);
-      PL_free(h);
+      { discard_thread(h);
+	PL_free(h);
+      } else
+      { free_released_handle(h);
+      }
     } else
     { break;
     }
@@ -1625,6 +1629,25 @@ start_thread_gc_thread(void)
 
 #endif /*O_PLMT*/
 
+/* Free a handle that was released by atom-GC without discarding its
+ * thread, which is what we do while the system is terminating.
+ * release_thread_handle() made it info->discarded, where
+ * free_thread_info() finds it.
+ */
+
+static void
+free_released_handle(thread_handle *h)
+{ PL_thread_info_t *info;
+
+  simpleMutexLock(&handle_mutex);
+  if ( (info=h->info) && info->discarded == h )
+    info->discarded = NULL;
+  simpleMutexUnlock(&handle_mutex);
+
+  PL_free(h);
+}
+
+
 static void
 gc_thread(thread_handle *ref)
 { if ( GD->halt.cleaning == CLN_NORMAL )	/* otherwise we are terminating */
@@ -1642,7 +1665,7 @@ gc_thread(thread_handle *ref)
     destroy_interactor(ref, true, false);
 #endif
   } else
-    PL_free(ref);
+    free_released_handle(ref);
 }
 
 
