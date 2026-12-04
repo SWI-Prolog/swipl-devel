@@ -857,7 +857,7 @@ agc_handler(int sig)
 static void
 criticalClauseGC(DECL_LD)
 { if ( localClauseGCDue() )
-  { if ( *event_list_location(PLEV_ERASED_CLAUSE) )
+  { if ( hasEventHook(PLEV_ERASED_CLAUSE) )
       postponeLocalClauseGC();
     else
       localClauseGC();

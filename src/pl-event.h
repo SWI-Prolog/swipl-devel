@@ -129,12 +129,21 @@ event_list_location(pl_event_type ev)
   }
 }
 
+/* True if there is a hook for `ev`.  prolog_unlisten/2 does not free
+   the list as other threads may be walking it, so we must test that
+   the list is not empty.
+*/
+
+static inline bool
+hasEventHook(pl_event_type ev)
+{ event_list *list = *event_list_location(ev);
+
+  return list && LOAD_SEQ_CST(list->head);
+}
 
 static inline bool WUNUSED
 callEventHook(pl_event_type ev, ...)
-{ event_list **listp = event_list_location(ev);
-
-  if ( *listp )
+{ if ( hasEventHook(ev) )
   { va_list args;
     bool rc;
 
