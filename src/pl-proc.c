@@ -1008,6 +1008,9 @@ delayedDestroyDefinition(Definition def)
    access clause->predicate.  def->clause_refs is 1 plus the number of
    such clauses.  releaseDefinition() drops the 1 when the definition
    is destroyed; the last of these frees it.
+
+   The same applies to the clauses of a local definition of a
+   thread-local predicate, which is destroyed if its thread ends.
 */
 
 void
@@ -2421,6 +2424,11 @@ clause of our local definition.  See localiseClause().
 thread_local/1 may also have made the predicate thread-local since the
 clause was compiled or since the caller fetched `def`.  As if
 thread_local/1 came first, we add the clause to our local definition.
+
+(*******) The clauses of a local definition of a thread-local predicate
+keep it alive (CL_DEF_REF): the local definition is destroyed if its
+thread ends, while a clause reference may keep the clause.  See
+releaseDefinition().
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #define AD_DYNAMIC 0x1			/* assert/1: make dynamic */
@@ -2439,19 +2447,20 @@ assertDefinition(DECL_LD Definition def, Clause clause, ClauseRef where)
 #ifdef O_ENGINES
 /* Make `clause`, which is not yet part of a predicate and was created
    for the global definition of a thread-local predicate, a clause of
-   our local definition `local`.  The clauses of a local definition do
-   not keep it alive.
+   our local definition `local`.  The clauses of a local definition
+   keep it alive (see releaseDefinition()).
 */
 
 static void
 localiseClause(Clause clause, Definition local)
 { Definition odef = clause->predicate;
+  bool counted = ison(clause, CL_DEF_REF);
 
   clause->predicate = local;
-  if ( ison(clause, CL_DEF_REF) )
-  { clear(clause, CL_DEF_REF);
+  ATOMIC_INC(&local->clause_refs);
+  set(clause, CL_DEF_REF);
+  if ( counted )
     releaseDefinitionClause(odef);
-  }
 }
 #endif
 
@@ -2500,6 +2509,12 @@ assertDefinition_(DECL_LD Definition def, Clause clause, ClauseRef where,
     cref->d.key = key;
     clause->generation.created = max_generation(def);
     LOCKDEF(def);
+  }
+  if ( ison(def, P_LOCALISED) &&			/* See (*******) */
+       isoff(clause, CL_DEF_REF) &&
+       clause->predicate == def )
+  { ATOMIC_INC(&def->clause_refs);
+    set(clause, CL_DEF_REF);
   }
 #endif
   if ( proc && unlikely(def != proc->definition) &&	/* See (*****) */
@@ -6025,8 +6040,14 @@ PRED_IMPL("$get_clause_attribute", 3, get_clause_attribute, 0)
   term_t att   = A2;
   term_t value = A3;
 
-  if ( !PL_get_clref(ref, &clause) ||
+  int rc;
+  if ( !(rc=PL_get_clref(ref, &clause)) ||
        !PL_get_atom_ex(att, &a) )
+    return false;
+
+  if ( rc < 0 &&			/* erased; predicate may be destroyed */
+       ( a == ATOM_predicate_indicator || a == ATOM_module ) &&
+       foreignLocalClause(clause) )
     return false;
 
   if ( a == ATOM_line_count )

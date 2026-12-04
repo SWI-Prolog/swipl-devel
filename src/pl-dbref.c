@@ -217,6 +217,11 @@ lookup_shared_clref(Clause clause)
  * atoms to remain local atoms of the owner (see registerClauseAtom()).
  * Other threads that get hold of a reference to the clause get a
  * permission error.
+ *
+ * The local definition of the clause is destroyed if its thread ends.
+ * The clause keeps the definition itself alive (CL_DEF_REF), but not
+ * its module.  Such a clause is erased and is foreign to all threads.
+ * Therefore we do not use the module to find the predicate.
  */
 
 bool
@@ -227,11 +232,8 @@ foreignLocalClause(Clause cl)
     return false;
 
   GET_LD
-  Procedure proc = isCurrentProcedure(def->functor->functor, def->module);
 
-  return ( !proc ||
-	   getProcDefinitionForThread(proc->definition,
-				      LD->thread.info->pl_tid) != def );
+  return !isOwnLocalDefinition(def);
 }
 
 

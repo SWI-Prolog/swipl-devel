@@ -8428,8 +8428,9 @@ clause(term_t head, term_t body, term_t ref, term_t bindings, int flags,
 	{ term_t tmp;
 	  int hflags = 0;
 
-	  if ( rc < 0 && CTX_ARITY < 4 )
-	    return false;			/* erased clause */
+	  if ( rc < 0 &&			/* erased clause */
+	       ( CTX_ARITY < 4 || foreignLocalClause(clause) ) )
+	    return false;
 
 	  if ( protected_predicate(clause->predicate) )
 	    return false;
