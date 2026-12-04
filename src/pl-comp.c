@@ -9550,20 +9550,15 @@ PRED_IMPL("$vm_assert", 3, vm_assert, PL_FA_TRANSPARENT)
   cl = PL_malloc_atomic(size);
   ATOMIC_ADD(&m->code_size, clsize);
   memcpy(cl, &clause, sizeofClause(0));
-  GD->statistics.codes += clause.code_size;
   memcpy(cl->codes, baseBuffer(&ci.codes, code), sizeOfBuffer(&ci.codes));
   discardBuffer(&ci.codes);
   register_clause_symbols(cl, ison(def, P_LOCALISED));
-  ATOMIC_ADD(&GD->statistics.codes, cl->code_size);
-  ATOMIC_INC(&GD->statistics.clauses);
   if ( orig )
   { cl->line_no   = orig->line_no;
     cl->source_no = orig->source_no;
     cl->owner_no  = orig->owner_no;
-    acquireSourceFileNo(cl->source_no);
-    if ( cl->source_no != cl->owner_no )
-      acquireSourceFileNo(cl->owner_no);
   }
+  countNewClause(cl);
 
 					/* TBD: make atomic */
   if ( !(cref=assertDefinition(def, cl, where)) )
