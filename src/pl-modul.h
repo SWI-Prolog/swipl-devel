@@ -102,4 +102,27 @@ void		freeModuleEnum(ModuleEnum en);
 
 #undef LDFUNC_DECLARATIONS
 
+/* A permanent module is pinned and not temporary.  References to it
+   are not counted.  The pins of a temporary module are dropped by
+   '$destroy_module'/1, so references to these are counted.  As a
+   module never stops being permanent, a reference counted while the
+   module was not permanent may be released after it became permanent
+   without decrementing: this only keeps the count positive for a
+   module that is never collected anyway.
+
+   '$destroy_module'/1 also drops the pins of the procedures of a
+   temporary module.  So, only the pins of procedures of a permanent
+   module are permanent.  See protectProcedure().
+*/
+
+static inline bool
+isPermanentFlags(unsigned int flags)
+{ return (flags&(MG_PINNED|MG_TEMPORARY)) == MG_PINNED;
+}
+
+static inline bool
+isPermanentModule(const Module m)
+{ return isPermanentFlags(LOAD_SEQ_CST(m->gc_flags));
+}
+
 #endif /*_PL_MODUL_H*/
