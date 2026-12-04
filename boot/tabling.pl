@@ -466,6 +466,12 @@ restart_abstract_tabling(Closure, Wrapper, Worker) :-
 %   the table re-evaluate the caller.  If another thread completes the
 %   shared table, '$tbl_consumer_status'/4 waits for it.
 %
+%   (***) A fresh table has no answers and nobody is filling it, e.g., a
+%   shared table that was abolished.  '$tbl_existing_variant_table'/5
+%   ignores it and we must not use it as a more general table, as this
+%   would evaluate our call rather than wait for a more general table
+%   that another thread is completing.
+%
 %   @tbd  In  the  end  '$tbl_answer_update_dl'/2  is  problematic  with
 %   incremental and shared tabling  as  we   do  not  get the consistent
 %   update view from the compiled result.
@@ -487,6 +493,7 @@ start_subsumed_tabling(ATries, Closure, Wrapper, Worker) :-
         mon_consumer(Wrapper, ATrie, Skeleton,
                      '$tbl_answer_update_dl'(ATrie, Skeleton)) % see (*)
     ;   '$member'(ATrie, ATries),
+        \+ '$tbl_table_status'(ATrie, fresh),   % see (***)
         '$tbl_consumer_status'(ATrie, Status, GenWrapper, GenSkeleton) % see (**)
     ->  (   Status == invalid
         ->  forall(reeval(ATrie, GenWrapper, GenSkeleton), true),
