@@ -51,7 +51,8 @@ test_db :-
 		    dynamic,
 		    protect,
 		    res_compiler,
-		    copy_predicate_clauses
+		    copy_predicate_clauses,
+		    vm_assert
 		  ]).
 
 :- begin_tests(assert).
@@ -390,3 +391,34 @@ test(free_copies,
 	statistics(clauses, C1).
 
 :- end_tests(copy_predicate_clauses).
+
+:- begin_tests(vm_assert).
+
+:- dynamic
+	vma/1.
+
+%   '$vm_assert'/3 accounts the VM codes of the new clause once
+
+test(codes,
+     [ setup(stop_gc_thread(Old)),
+       cleanup((retractall(vma(_)), set_prolog_gc_thread(Old))),
+       VMAsserted == Asserted
+     ]) :-
+	vm_codes(vma(a), Codes),
+	statistics(codes, C0),
+	assertz(vma(a)),
+	statistics(codes, C1),
+	'$vm_assert'(vma(_), Codes, _),
+	statistics(codes, C2),
+	Asserted is C1-C0,
+	VMAsserted is C2-C1.
+
+vm_codes(Fact, Codes) :-
+	assertz(Fact),
+	clause(Fact, true, Ref),
+	'$fetch_vm'(Ref, 0, PC, I1),
+	'$fetch_vm'(Ref, PC, _, I2),
+	Codes = [I1,I2],
+	retractall(Fact).
+
+:- end_tests(vm_assert).
