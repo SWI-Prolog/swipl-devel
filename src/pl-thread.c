@@ -8409,6 +8409,12 @@ localiseDefinition(Definition def)
     This function is called from getProcDefinition() if the procedure is
     not yet `localised'.  Calling this function must be guarded by the
     L_PREDICATE mutex.
+
+    The local definition starts as a copy of `def`.  It gets its own
+    clauses, indexes and supervisor.  It shares the tabling properties
+    and the event list with `def`, which owns them.  We must clear
+    these before we free the local definition.  See
+    destroyLocalDefinition().
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #define registerLocalDefinition(def) LDFUNC(registerLocalDefinition, def)
@@ -8533,6 +8539,8 @@ localiseDefinition(DECL_LD Definition def)
   set(local, P_LOCALISED);
   local->impl.clauses.first_clause = NULL;
   local->impl.clauses.clause_indexes = NULL;
+  local->codes = SUPERVISOR(virgin);	/* owned by `def` */
+  local->lingering = NULL;		/* idem */
   local->filling = 0;
   local->last_erased = 0;
   local->erased_args = NULL;
