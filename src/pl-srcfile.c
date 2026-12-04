@@ -36,6 +36,7 @@
 
 /*#define O_DEBUG 1*/
 #include "pl-srcfile.h"
+#include "pl-headsel.h"
 #include "pl-comp.h"
 #include "pl-dbref.h"
 #include "pl-event.h"
@@ -1021,7 +1022,8 @@ startReconsultFile(SourceFile sf)
 	set(def, P_RELOADING);
 	clear(def, P_DISCONTIGUOUS);		/* will be reinstantiated */
 	/* The thread reloading no longer sees the old clauses, but
-	   S_TRUSTME and S_LIST run their clauses without checking */
+	   S_TRUSTME, S_LIST and the head selection tree run their
+	   clauses without checking */
 	if ( isoff(def, P_DYNAMIC|P_LOCKED_SUPERVISOR) )
 	  freeCodesDefinition(def, true);
       }

@@ -53,6 +53,7 @@
 #include "pl-gc.h"
 #include "pl-funct.h"
 #include "pl-attvar.h"
+#include "pl-headsel.h"
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 General  handling  of  procedures:  creation;  adding/removing  clauses;
@@ -3164,7 +3165,10 @@ reconsultFinalizePredicate(DECL_LD sf_reload *rl, Definition def, p_reload *r)
       signalGCThread(SIG_CLAUSE_GC);	/* to unregister it soon */
   }
 
-  clear(def, P_RELOADING);		/* also if nothing changed */
+  if ( ison(def, P_RELOADING) )		/* also if nothing changed */
+  { clear(def, P_RELOADING);
+    hselDefinitionCleaned(def);
+  }
 }
 
 
@@ -3887,6 +3891,7 @@ maybeUnregisterDirtyDefinition(Definition def, DirtyDefInfo ddi)
 	 ( ison(def, P_DYNAMIC) || no_older_goal(def, ddi) ) )
       unregisterDirtyDefinition(def);
     UNLOCKDEF(def);
+    hselDefinitionCleaned(def);
   }
 
   if ( ison(def, P_ERASED) )

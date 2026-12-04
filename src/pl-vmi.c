@@ -154,13 +154,15 @@ Virtual machine instruction names.  Prefixes:
 	if ( UMODE == uwrite ) VMI_GOTO(label)
 
 #define TRUST_CLAUSE(cref) \
+	TRUST_CLAUSE_AT(cref, 0)
+#define TRUST_CLAUSE_AT(cref, skip) \
 	UMODE = uread; \
 	CL    = cref; \
 	lTop  = (LocalFrame)(ARGP + cref->value.clause->variables); \
 	ENSURE_LOCAL_SPACE(LOCAL_MARGIN, THROW_EXCEPTION); \
 	if ( debugstatus.debugging ) \
 	  newChoice(CHP_DEBUG, FR); \
-	PC    = cref->value.clause->codes; \
+	PC    = cref->value.clause->codes + (skip); \
 	NEXT_INSTRUCTION;
 #define TRY_CLAUSE(cref, cond, altpc) \
 	UMODE = uread; \
@@ -1782,25 +1784,33 @@ VMI(I_CHP, 0, 0, ())
 END_VMI
 
 VMI(I_SSU_CHOICE, 0, 0, ())
-{ if ( tTop > BFR->mark.trailtop.as_ptr )
-    CLAUSE_FAILED;
+{ if ( BFR->frame == FR && tTop > BFR->mark.trailtop.as_ptr )
+    CLAUSE_FAILED;			/* see I_SSU_COMMIT */
 
   VMI_GOTO(I_ENTER);
 }
 END_VMI
 
+/* I_SSU_COMMIT normally finds the choicepoint I_CHP created.  If the
+ * clause was entered by S_SSU_TRUSTME, the frame has no choicepoint
+ * (unless debugging) and the head certainly matched.
+ */
+
 VMI(I_SSU_COMMIT, 0, 0, ())
-{ if ( tTop > BFR->mark.trailtop.as_ptr )
-    CLAUSE_FAILED;
+{ if ( likely(BFR->frame == FR) )
+  { if ( tTop > BFR->mark.trailtop.as_ptr )
+      CLAUSE_FAILED;
 
-  clearLocal(FR, FR_SSU_DET);
-
-  if ( !debugstatus.debugging )
-  { lTop = (LocalFrame)BFR;
-    DiscardMark(BFR->mark);
-    BFR = BFR->parent;
+    clearLocal(FR, FR_SSU_DET);
+    if ( !debugstatus.debugging )
+    { lTop = (LocalFrame)BFR;
+      DiscardMark(BFR->mark);
+      BFR = BFR->parent;
+    } else
+    { BFR->type = CHP_DEBUG;
+    }
   } else
-  { BFR->type = CHP_DEBUG;
+  { clearLocal(FR, FR_SSU_DET);
   }
 
   VMI_GOTO(I_ENTER);
@@ -3423,7 +3433,7 @@ VMI(S_VIRGIN, 0, 0, ())
 #endif
   }
 
-  if ( setDefaultSupervisor(DEF) )
+  if ( setDefaultSupervisor(DEF, argFrameP(FR, 0)) )
   { PC = DEF->codes;
     NEXT_INSTRUCTION;
   } else				/* TBD: temporary */
@@ -3659,7 +3669,7 @@ VMI(S_WRAP, 0, 0, ())
 
   if ( codes[0] == encode(S_VIRGIN) )
   { PL_LOCK(L_PREDICATE);
-    codes = createSupervisor(DEF->impl.wrapped.predicate);
+    codes = createSupervisor(DEF->impl.wrapped.predicate, NULL);
     MEMORY_BARRIER();
     DEF->impl.wrapped.supervisor = codes;
     PL_UNLOCK(L_PREDICATE);
@@ -3699,6 +3709,19 @@ VMI(S_TRUSTME, 0, 1, (CA1_CLAUSEREF))
 
   ARGP = argFrameP(FR, 0);
   TRUST_CLAUSE(cref);
+}
+END_VMI
+
+/* S_SSU_TRUSTME runs an SSU clause that certainly matches and commits
+ * (see pl-headsel.c), skipping the I_CHP that starts it.  Its commit
+ * then finds no choicepoint of the frame: see I_SSU_COMMIT.
+ */
+
+VMI(S_SSU_TRUSTME, 0, 1, (CA1_CLAUSEREF))
+{ ClauseRef cref = code2ptr(ClauseRef, *PC++);
+
+  ARGP = argFrameP(FR, 0);
+  TRUST_CLAUSE_AT(cref, 1);		/* skip I_CHP */
 }
 END_VMI
 
@@ -3793,6 +3816,228 @@ VMI(S_LIST, 0, 3, (CA1_INTEGER, CA1_CLAUSEREF, CA1_CLAUSEREF))
   PC += 3;
 
   TRUST_CLAUSE(cref);
+}
+END_VMI
+
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Head selection supervisor (see pl-headsel.c and doc/vm/headsel.md).
+
+S_HSEL_SWITCH(Path, Table) dereferences the subterm of the arguments
+at Path and jumps on it: an unbound or attributed variable, or the key
+(atom, small integer or functor) found in Table.  Table and the targets
+are offsets relative to the instruction.  The leaves run their clauses
+without checking whether they are visible.  This is safe for the same
+reason as for S_TRUSTME and S_LIST: the supervisor is reset before a
+generation that adds or erases clauses is published, and it is only
+created for a clean definition (see removeClausesPredicate()).
+
+S_HSEL_KEY(Path, Key, Unbound, Bound) is the common case of a switch
+on at most one key, where the bound classes have the same target (see
+pl-headsel.h).
+
+S_HSEL_TRY(Clause, Next, Key) runs Clause and pushes a clause
+choicepoint for Next with Key holding the other candidates (see
+next_clause_hsel()).  S_HSEL_FAIL fails as S_STATIC does if no clause
+matches.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+VMI(S_HSEL_SWITCH, 0, 2, (CA1_INTEGER, CA1_INTEGER))
+{ Code ip = PC-1;
+  code path = PC[0];
+  const code *tab = ip + (scode)PC[1];
+  scode target;
+  Word p;
+
+  ARGP = argFrameP(FR, 0);
+  p = hsel_subterm(ARGP, path);
+
+  word w = *p;
+  if ( canBind(w) )
+  { target = (scode)tab[isAttVar(w) ? HSEL_TAB_ATTVAR : HSEL_TAB_VAR];
+  } else
+  { word key;
+
+    if ( isTerm(w) )
+      key = functorTerm(w);
+    else if ( isAtom(w) || isTaggedInt(w) )
+      key = w;
+    else
+      key = 0;
+
+    code n = tab[HSEL_TAB_N];
+    code ckey = hselCodeKey(key);	/* 0 if key is 0 or does not fit */
+    if ( ckey )
+    { if ( n & HSEL_HASHED )
+      { const code *e = tab + HSEL_TAB_SLOTS +
+			2*hselSlot(hselTabMult(tab), tab[HSEL_TAB_SHIFT], key);
+	if ( e[0] == ckey )
+	{ target = (scode)e[1];
+	  goto found;
+	}
+      } else
+      { const code *e = tab+HSEL_TAB_KEYS;
+
+	for(size_t i=0, nk=HSEL_NKEYS(n); i<nk; i++, e += 2)
+	{ if ( e[0] == ckey )
+	  { target = (scode)e[1];
+	    goto found;
+	  }
+	}
+      }
+    }
+
+    int cls = 0;			/* see HSEL_C_* */
+    if ( n & HSEL_CLASSES )
+    { switch(tag(w))
+      { case TAG_ATOM:	   cls = isTextAtom(w) ? 0 : 1; break;
+	case TAG_INTEGER:  cls = isInteger(w) ? 2 : 3; break;
+	case TAG_FLOAT:	   cls = 4; break;
+	case TAG_STRING:   cls = 5; break;
+	default:	   cls = 6; break;	/* TAG_COMPOUND */
+      }
+    }
+    target = (scode)tab[HSEL_TAB_CLASS+cls];
+  }
+found:
+
+  PC = ip + target;
+  NEXT_INSTRUCTION;
+}
+END_VMI
+
+VMI(S_HSEL_KEY, 0, 4, (CA1_INTEGER, CA1_INTEGER, CA1_INTEGER, CA1_INTEGER))
+{ Code ip = PC-1;
+  code key = PC[1];			/* see hselCodeKey(); 0: none */
+  scode target;
+
+  ARGP = argFrameP(FR, 0);
+  word w = *hsel_subterm(ARGP, PC[0]);
+  if ( canBind(w) )
+  { target = isAttVar(w) ? HSEL_PAIR_HI(PC[2]) : HSEL_PAIR_LO(PC[2]);
+  } else if ( key &&
+	      ( isTerm(w) ? functor2code(functorTerm(w)) == key :
+		hselCodeKey(w) == key &&	/* truncated: key type? */
+		(SIZEOF_CODE == SIZEOF_WORD || isAtom(w) || isTaggedInt(w)) ) )
+  { target = HSEL_PAIR_LO(PC[3]);
+  } else
+  { target = HSEL_PAIR_HI(PC[3]);
+  }
+
+  PC = ip + target;
+  NEXT_INSTRUCTION;
+}
+END_VMI
+
+VMI(S_HSEL_TRY, 0, 3, (CA1_CLAUSEREF, CA1_CLAUSEREF, CA1_INTEGER))
+{ ClauseRef cref = code2ptr(ClauseRef, PC[0]);
+  struct clause_choice chp;
+  Choice ch;
+
+  chp.cref = code2ptr(ClauseRef, PC[1]);
+  chp.key  = mkHselKey(PC[2]);	/* remaining candidates */
+  ARGP  = argFrameP(FR, 0);
+  UMODE = uread;
+  CL    = cref;
+  lTop  = (LocalFrame)(ARGP + cref->value.clause->variables);
+  ENSURE_LOCAL_SPACE(LOCAL_MARGIN, THROW_EXCEPTION);
+  ch = newChoice(CHP_CLAUSE, FR);
+  copyClauseChoice(ch->value.clause, chp);
+  PC = cref->value.clause->codes;
+  NEXT_INSTRUCTION;
+}
+END_VMI
+
+/* S_HSEL_WAIT Args Record Var AttVar waits for calls that bind one of
+ * the arguments in the bitmask Args, which the tree does not switch on.
+ * After HSEL_MODE_CALLS such calls the tree is rebuilt to switch on
+ * them as well.  See pl-headsel.c.  Until then, such calls are run by
+ * S_STATIC, whose clause indexes may use the bound argument.  Other
+ * calls continue at Var, or at AttVar if one of the arguments is an
+ * attributed variable.  The count is not atomic: a lost increment
+ * only delays the rebuild.
+ *
+ * S_HSEL_WTRUST Args Record Clause AttVar is S_HSEL_WAIT whose Var leaf
+ * trusts Clause, saving a dispatch.  S_HSEL_WTRUST_OC Args Record
+ * Clause AttVar only trusts Clause if occurs_check is false and
+ * continues at the next instruction otherwise (see S_HSEL_OCCURS).
+ *
+ * HSEL_WAIT() tests the arguments.  If one is bound it runs S_STATIC,
+ * if one is attributed it continues at AttVar, the operand at `att`
+ * of `nargs`.
+ */
+
+#define HSEL_WAIT(att, nargs) \
+	{ Code ip = PC-1; \
+	  uint64_t bound = 0; \
+	  bool attvar = false; \
+	  ARGP = argFrameP(FR, 0); \
+	  for(uint64_t m = (uint64_t)PC[0]; m; m &= m-1) \
+	  { Word p = ARGP + __builtin_ctzll(m); \
+	    deRef(p); \
+	    if ( !canBind(*p) ) \
+	      bound |= m & -m; \
+	    else if ( isAttVar(*p) ) \
+	      attvar = true; \
+	  } \
+	  if ( unlikely(bound != 0 || attvar) ) \
+	  { if ( !bound )	/* a branch, not a select: the next */ \
+	    { PC += (scode)PC[att] + nargs; \
+	      NEXT_INSTRUCTION;	/* instruction should not wait for it */ \
+	    } \
+	    code *calls = ip + (scode)PC[1]; \
+	    if ( ++*calls == HSEL_MODE_CALLS ) \
+	      hselNewMode(DEF, ip, bound); \
+	    VMI_GOTO(S_STATIC); \
+	  } \
+	}
+
+VMI(S_HSEL_WAIT, 0, 4, (CA1_INTEGER, CA1_INTEGER, CA1_JUMP, CA1_JUMP))
+{ HSEL_WAIT(3, 4);
+  PC += (scode)PC[2] + 4;
+  NEXT_INSTRUCTION;
+}
+END_VMI
+
+VMI(S_HSEL_WTRUST, 0, 4, (CA1_INTEGER, CA1_INTEGER, CA1_CLAUSEREF, CA1_JUMP))
+{ HSEL_WAIT(3, 4);
+  ClauseRef cref = code2ptr(ClauseRef, PC[2]);
+  TRUST_CLAUSE(cref);
+}
+END_VMI
+
+VMI(S_HSEL_WTRUST_OC, 0, 4, (CA1_INTEGER, CA1_INTEGER, CA1_CLAUSEREF, CA1_JUMP))
+{ HSEL_WAIT(3, 4);
+  if ( LD->prolog_flag.occurs_check != OCCURS_CHECK_FALSE )
+  { PC += 4;
+    NEXT_INSTRUCTION;
+  }
+  ClauseRef cref = code2ptr(ClauseRef, PC[2]);
+  TRUST_CLAUSE(cref);
+}
+END_VMI
+
+/* S_HSEL_OCCURS NoCheck Check continues at a leaf that may trust a
+ * clause whose head repeats a variable in an unbound argument.  That is
+ * only certain to unify if occurs_check is false.  See pl-headsel.c.
+ */
+
+VMI(S_HSEL_OCCURS, 0, 2, (CA1_JUMP, CA1_JUMP))
+{ scode jmp = ( LD->prolog_flag.occurs_check == OCCURS_CHECK_FALSE
+		  ? (scode)PC[0] : (scode)PC[1] );
+
+  PC += jmp + 2;
+  NEXT_INSTRUCTION;
+}
+END_VMI
+
+VMI(S_HSEL_FAIL, 0, 0, ())
+{ lTop = (LocalFrame)argFrameP(FR, DEF->functor->arity);
+  if ( debugstatus.debugging ||
+       ison(FR, FR_SSU_DET|FR_DET|FR_DETGUARD) )
+    newChoice(CHP_DEBUG, FR);
+
+  FRAME_FAILED;
 }
 END_VMI
 

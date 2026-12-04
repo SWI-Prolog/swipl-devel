@@ -204,4 +204,9 @@ mode_arg_is_unbound(Definition def, size_t arg0)
 { return def->impl.any.args[arg0].meta == MA_VAR;
 }
 
+static inline bool
+mode_arg_is_bound(Definition def, size_t arg0)
+{ return def->impl.any.args[arg0].meta == MA_NONVAR;
+}
+
 #endif /*_PL_PROC_H*/

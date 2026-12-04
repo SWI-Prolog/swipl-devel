@@ -53,6 +53,7 @@
 #include "pl-read.h"
 #include "pl-modul.h"
 #include "pl-proc.h"
+#include "pl-wrap.h"
 #include "pl-wam.h"
 #include "pl-funct.h"
 #include "pl-srcfile.h"
@@ -8954,7 +8955,6 @@ static Code
 unify_vmi(DECL_LD term_t t, Code bp)
 { code op = decode(*bp);
   const code_info *ci;
-  int rc;
 
   if ( op == D_BREAK )
   { term_t t2 = PL_new_term_ref();
@@ -8966,6 +8966,9 @@ unify_vmi(DECL_LD term_t t, Code bp)
 
     op = decode(replacedBreak(bp));
   }
+
+  if ( op == S_HSEL_SWITCH || op == S_HSEL_KEY )
+    return unify_hsel_vmi(t, op, bp);
 
   ci = &codeTable[op];
   bp++;					/* skip the instruction */
@@ -9092,25 +9095,16 @@ unify_vmi(DECL_LD term_t t, Code bp)
 	return NULL;			/* resource error */
     }
 
-    switch(an)
-    { case 1:
-	rc = PL_unify_term(t, PL_FUNCTOR_CHARS, ci->name, an,
-			   PL_TERM, av+0);
-	break;
-      case 2:
-	rc = PL_unify_term(t, PL_FUNCTOR_CHARS, ci->name, an,
-			   PL_TERM, av+0, PL_TERM, av+1);
-	break;
-      case 3:
-	rc = PL_unify_term(t, PL_FUNCTOR_CHARS, ci->name, an,
-			   PL_TERM, av+0, PL_TERM, av+1, PL_TERM, av+2);
-	break;
-      default:
-	assert(0);
-	rc = false;
-    }
-    if ( !rc )
+    atom_t name = PL_new_atom(ci->name);
+    functor_t f = PL_new_functor_sz(name, an);
+
+    PL_unregister_atom(name);
+    if ( !PL_unify_functor(t, f) )
       return NULL;
+    for(int i=0; i<an; i++)
+    { if ( !PL_unify_arg(i+1, t, av+i) )
+	return NULL;
+    }
   }
 
   return bp;
@@ -9211,7 +9205,9 @@ PRED_IMPL("$vmi_property", 2, vmi_property, 0)
 $fetch_vm(+ClauseOrProc, +PC, -NextPC, -Instruction) is det.
 
 Intruction is the VM instruction at PC and  NextPC is the PC of the next
-instruction.
+instruction.  ClauseOrProc is a clause reference, a predicate (meaning
+its supervisor) or a closure blob of a wrapper (meaning the supervisor
+of the wrapped predicate, see pl-wrap.c).
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 static
@@ -9228,11 +9224,22 @@ PRED_IMPL("$fetch_vm", 4, fetch_vm, PL_FA_TRANSPARENT)
   term_t noffset = A3;
   term_t instruction = A4;
 
+  void *blob;
+  PL_blob_t *btype;
+
   if ( PL_is_dbref(from) )
   { if ( PL_get_clref(from, &clause) != true )
       fail;
     base = clause->codes;
     len  = (size_t)clause->code_size;
+  } else if ( PL_get_blob(from, &blob, NULL, &btype) &&
+	      btype == &_PL_closure_blob )
+  { closure *c = blob;
+
+    base = c->def.impl.wrapped.supervisor;
+    if ( !base )
+      return false;
+    len = supervisorCodeLength(base);
   } else
   { Module module = NULL;
     functor_t fd;
@@ -9243,7 +9250,7 @@ PRED_IMPL("$fetch_vm", 4, fetch_vm, PL_FA_TRANSPARENT)
     base = proc->definition->codes;
     if ( !base )
       return false;
-    len = supervisorLength(base);
+    len = supervisorCodeLength(base);
   }
 
   if ( !PL_get_intptr_ex(offset, &pcoffset) )

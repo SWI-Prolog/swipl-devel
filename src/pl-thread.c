@@ -8541,7 +8541,7 @@ localiseDefinition(DECL_LD Definition def)
   DEBUG(MSG_PRED_COUNT, Sdprintf("Localise def[%d] %s at %p\n",
 				 PL_thread_self(), predicateName(def), local));
 
-  setDefaultSupervisor(local);
+  setDefaultSupervisor(local, NULL);
   registerLocalDefinition(def);
 
   return local;

@@ -43,6 +43,7 @@
 #include "pl-util.h"
 #include "pl-index.h"
 #include "pl-proc.h"
+#include "pl-headsel.h"
 
 #define MAX_FLI_ARGS 10			/* extend switches on change */
 
@@ -443,8 +444,12 @@ createUndefSupervisor(Definition def)
 }
 
 
+/* createSupervisor() creates the supervisor of `def`.  `argv` holds the
+ * arguments of the call that needs it, or is NULL.
+ */
+
 Code
-createSupervisor(Definition def)
+createSupervisor(Definition def, Word argv)
 { Code codes;
   int has_codes;
 
@@ -453,6 +458,7 @@ createSupervisor(Definition def)
 	       (codes = multifileSupervisor(def)) ||
 	       (codes = singleClauseSupervisor(def)) ||
 	       (codes = listSupervisor(def)) ||
+	       (codes = hselSupervisor(def, argv)) ||
 	       (codes = staticSupervisor(def)));
   assert(has_codes);
   (void)has_codes;
@@ -487,13 +493,13 @@ code.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 bool
-setDefaultSupervisor(Definition def)
+setDefaultSupervisor(Definition def, Word argv)
 { if ( isoff(def, P_LOCKED_SUPERVISOR) )
   { Code codes, old;
 
     PL_LOCK(L_PREDICATE);
     old = def->codes;
-    codes = createSupervisor(def);
+    codes = createSupervisor(def, argv);
     if ( equalSupervisors(old, codes) )
     { freeSupervisor(def, codes, false);
       update_primary_index(def);
@@ -528,6 +534,27 @@ supervisorLength(Code base)
     PC++;					/* include I_EXIT */
     return PC-base;
   }
+}
+
+/* supervisorCodeLength() is the length of the instructions of a
+ * supervisor, up to and including its first I_EXIT.  Data may follow it,
+ * e.g., the tables of the head selection supervisor (pl-headsel.c).
+ * Not all supervisors end in I_EXIT (e.g., call wrappers), so the walk
+ * also stops at the allocated size.  base[-1] is 0 for the shared
+ * supervisors, which do end in I_EXIT.
+ */
+
+size_t
+supervisorCodeLength(Code base)
+{ size_t size = (size_t)base[-1];
+  Code PC = base;
+
+  for(; !size || (size_t)(PC-base) < size; PC = stepPC(PC))
+  { if ( decode(*PC) == I_EXIT )
+      return (PC+1)-base;
+  }
+
+  return size;
 }
 
 /* returns 0 for shared static supervisors

@@ -49,3 +49,8 @@ const code_info codeTable[] = {
 #endif
   { NULL, 0, 0, 0, {0} }
 };
+
+#if O_EMPTY_STRUCTS
+static_assert(sizeof(code_info) == (sizeof(void*) == 8 ? 24 : 16),
+	      "VM_ARGC: code_info grew");
+#endif

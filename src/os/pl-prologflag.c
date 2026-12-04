@@ -2625,6 +2625,7 @@ initPrologFlags(void)
   setPrologFlag("gc",	  FT_BOOL,	       true,  PLFLAG_GC);
   setPrologFlag("trace_gc",  FT_BOOL,	       false, PLFLAG_TRACE_GC);
   setPrologFlag("gc_generational", FT_BOOL,  true, PLFLAG_GC_GENERATIONAL);
+  setPrologFlag("head_selection", FT_BOOL,  true, PLFLAG_HEAD_SELECTION);
   setPrologFlag("gc_code", FT_ATOM, "clause");	/* see gc_code_level */
 #ifdef O_ATOMGC
   setPrologFlag("agc_margin", FT_INTEGER, (intptr_t)GD->atoms.margin);

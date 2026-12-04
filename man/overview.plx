@@ -1953,6 +1953,15 @@ Set to \const{true} if XPCE is around and can be used for graphics.
 Time halt/1 waits for other threads to die gracefully.  Default
 is 1 second.
 
+    \prologflagitem{head_selection}{bool}{rw}
+If \const{true} (default), a static predicate with at most 32 clauses
+selects its clauses using a decision tree over the constants and
+functors in the clause heads, up to two levels below the arguments.
+This avoids choicepoints for clauses whose head cannot unify with the
+call.  The flag is consulted when the predicate is called for the first
+time after it was (re)defined.  It exists to compare performance with
+the classical first-argument clause selection.
+
     \prologflagitem{heartbeat}{integer}{rw}
 If not zero, call prolog:heartbeat/0 every $N$ inferences.  $N$ is
 rounded to a multiple of 16.

@@ -44,7 +44,8 @@
 
 test_jit :-
     run_tests([ jit,
-                jit_static
+                jit_static,
+                jit_sel
               ]).
 
 /** <module> Test unit for Just-In-Time indexing
@@ -314,8 +315,11 @@ test(word_frame, Realised == [1]) :-  % the frame index came first, so
                  I.arguments = [A],
                  A \== 2
                ), Realised).
-test(catch_all, Realised == [2]) :-
-    catch_all(X, g), !,
+test(catch_all, Realised == [2]) :-	% head selection avoids the JIT
+    setup_call_cleanup(set_prolog_flag(head_selection, false),
+                       catch_all(X, g),
+                       set_prolog_flag(head_selection, true)),
+    !,
     assertion(X == 7),
     predicate_property(catch_all(_,_), indexed(Indexes)),
     findall(A, ( member(I, Indexes),
@@ -328,3 +332,70 @@ test(ix1386) :-                         % Issue #1386: primary must win over
     assertion(Det == true).
 
 :- end_tests(jit_static).
+
+%   Clause selection for small clean static predicates called with a
+%   bound primary argument.
+
+:- begin_tests(jit_sel).
+
+sel(a, 1).
+sel(f(x), 2).
+sel(42, 3).
+sel(b, 4).
+sel(a, 5).
+sel(_, 6).
+sel(c, 7).
+
+dup(a, 1).
+dup(a, 2).
+dup(b, 3).
+
+det(G, Det) :-
+    call_cleanup(G, Det0=true),
+    (   Det0 == true
+    ->  Det = true
+    ;   Det = false
+    ),
+    !.
+
+test(order, L == [1,5,6]) :-
+    findall(X, sel(a, X), L).
+test(compound, L == [2,6]) :-
+    findall(X, sel(f(_), X), L).
+test(int, L == [3,6]) :-
+    findall(X, sel(42, X), L).
+test(absent, L == [6]) :-
+    findall(X, sel(zz, X), L).
+test(absent_compound, L == [6]) :-
+    findall(X, sel(g(_), X), L).
+test(last_key, L == [6,7]) :-
+    findall(X, sel(c, X), L).
+test(det_absent, Det == true) :-
+    det(sel(zz, _), Det).
+test(nondet_catch_all, Det == false) :-
+    det(sel(b, _), Det).
+test(det_last, Det == true) :-
+    det(sel(c, 7), Det).
+test(dup, L == [1,2]) :-
+    findall(X, dup(a, X), L).
+test(dup_other, Det == true) :-
+    det(dup(b, 3), Det).
+test(reload, [ setup(tmp_file_stream(text, File, Out)),
+               cleanup(delete_file(File)),
+               L1-L2 == [1,3]-[4]
+             ]) :-
+    format(Out, ':- module(sel_reload, [r/2]).~n', []),
+    format(Out, 'r(a, 1). r(b, 2). r(_, 3).~n', []),
+    close(Out),
+    load_files(File, [if(true), silent(true)]),
+    findall(X, sel_reload:r(a, X), L1),
+    setup_call_cleanup(
+        open(File, write, Out2),
+        ( format(Out2, ':- module(sel_reload, [r/2]).~n', []),
+          format(Out2, 'r(b, 9). r(a, 4). r(c, 5).~n', [])
+        ),
+        close(Out2)),
+    load_files(File, [if(true), silent(true)]),
+    findall(X, sel_reload:r(a, X), L2).
+
+:- end_tests(jit_sel).

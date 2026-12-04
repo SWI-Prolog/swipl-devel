@@ -1763,12 +1763,18 @@ typedef struct
   code		merge_av[1];	/* Argument vector */
 } vmi_merge;
 
+/* _argtype holds a 0-terminated string of the CA1_* types of the
+ * arguments: VM_ARGC-1 arguments at most.  Without empty structs the
+ * initializer needs a leading 0 element.  With 6, a code_info is still
+ * 3 (64 bits) or 4 (32 bits) pointers (see pl-codetable.c).
+ */
+
 #if O_EMPTY_STRUCTS
-#define VM_ARGC 4
+#define VM_ARGC 6
 #define VM_ARGTYPES(ci) (ci)->_argtype
 #define VM_ARTYPE_PREFIX
 #else
-#define VM_ARGC 5
+#define VM_ARGC 7
 #define VM_ARGTYPES(ci) &(ci)->_argtype[1]
 #define VM_ARTYPE_PREFIX 0,
 #endif
@@ -3118,7 +3124,8 @@ typedef enum plflag
   PLFLAG_AGC_CLOSE_STREAMS,		/* AGC may close open streams */
   PLFLAG_EPILOG,			/* swipl-win */
   PLFLAG_VALIDATE_API,			/* Validate PL_*() arguments */
-  PLFLAG_GC_GENERATIONAL		/* Use minor GCs */
+  PLFLAG_GC_GENERATIONAL,		/* Use minor GCs */
+  PLFLAG_HEAD_SELECTION			/* Head selection supervisors */
 } plflag;
 
 typedef struct

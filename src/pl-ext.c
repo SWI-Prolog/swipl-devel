@@ -436,6 +436,7 @@ DECL_PLIST(bag);
 DECL_PLIST(comp);
 DECL_PLIST(flag);
 DECL_PLIST(index);
+DECL_PLIST(headsel);
 DECL_PLIST(init);
 DECL_PLIST(list);
 DECL_PLIST(module);
@@ -505,6 +506,7 @@ initBuildIns(bool signonly)
   REG_PLIST(comp);
   REG_PLIST(flag);
   REG_PLIST(index);
+  REG_PLIST(headsel);
   REG_PLIST(init);
   REG_PLIST(list);
   REG_PLIST(module);

@@ -40,13 +40,14 @@
 #define _PL_SUPERVISOR_H
 
 Code		allocCodes(size_t len);
+size_t		supervisorCodeLength(Code base);
 void		freeCodesDefinition(Definition def, bool linger);
 void		freeSupervisor(Definition def, Code code, bool linger);
 bool		createForeignSupervisor(Definition def, Func f);
 bool		createUndefSupervisor(Definition def);
-Code		createSupervisor(Definition def);
+Code		createSupervisor(Definition def, Word argv);
 Code		chainPredicateSupervisor(Definition def, Code post);
-bool		setDefaultSupervisor(Definition def);
+bool		setDefaultSupervisor(Definition def, Word argv);
 void		setSupervisor(Definition def, Code codes);
 size_t		sizeof_supervisor(Code base);
 size_t		supervisorLength(Code base);

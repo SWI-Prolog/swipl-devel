@@ -35,6 +35,7 @@
 */
 
 #include "pl-incl.h"
+#include "pl-headsel.h"
 
 #ifndef _PL_INDEX_H
 #define _PL_INDEX_H
@@ -319,6 +320,45 @@ firstClauseVM(DECL_LD Word argv, LocalFrame fr, Definition def,
   return first_clause_general(argv, fr, def, chp);
 }
 
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+next_clause_hsel() continues a clause choicepoint created by the head
+selection supervisor (see pl-headsel.h).  If the definition is no longer
+clean, it returns false after clearing the key, so the caller scans all
+later clauses.  That is always correct; it only loses the filtering.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+#define	next_clause_hsel(chp, fr, def, crefp) \
+	LDFUNC(next_clause_hsel, chp, fr, def, crefp)
+static inline bool
+next_clause_hsel(DECL_LD const ClauseChoice chp, const LocalFrame fr,
+		 const Definition def, ClauseRef *crefp)
+{ if ( !is_clean_definition(def) )
+  { chp->key = 0;
+    return false;
+  }
+
+  ClauseRef cref = chp->cref;
+  uint64_t mask = hselKeyMask(chp->key);
+
+  *crefp = cref;
+  if ( mask )
+  { int skip = __builtin_ctzll(mask);	/* visible clauses to skip */
+    gen_t gen = generationFrame(fr);
+    ClauseRef next = cref->next;
+
+    for(; next; next = next->next)
+    { if ( visibleClause(next->value.clause, gen) && skip-- == 0 )
+	break;
+    }
+    chp->cref = next;
+    chp->key  = mkHselKey(mask >> (__builtin_ctzll(mask)+1));
+  } else
+  { chp->cref = NULL;
+  }
+
+  return true;
+}
+
 static inline ClauseRef
 nextClause(DECL_LD const ClauseChoice chp, const Word argv,
 	   const LocalFrame fr, const Definition def)
@@ -326,6 +366,9 @@ nextClause(DECL_LD const ClauseChoice chp, const Word argv,
 
   (void)argv;				/* we want to use these later */
 
+  if ( unlikely(isHselKey(chp->key)) &&
+       next_clause_hsel(chp, fr, def, &cref) )
+    return cref;
   if ( next_clause_static(chp, def, &cref) )
     return cref;
 
