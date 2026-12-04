@@ -9498,9 +9498,11 @@ PRED_IMPL("$vm_assert", 3, vm_assert, PL_FA_TRANSPARENT)
   Module m = NULL;
   size_t size, clsize;
 
-  if ( PL_get_clref(A1, &orig) == true )
+  if ( PL_is_dbref(A1) )
   { ClauseRef cr;
 
+    if ( PL_get_clref(A1, &orig) != true )
+      return false;			/* not a clause or erased */
     def = orig->predicate;
     acquire_def(def);
     for(cr = def->impl.clauses.first_clause; cr; cr = cr->next)
