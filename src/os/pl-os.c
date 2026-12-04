@@ -369,6 +369,32 @@ WallTime(void)
   return clock_jitter(stime);
 }
 
+/* MonotonicTimeNS() returns a monotonic clock in nanoseconds.  Its
+   origin is unspecified: only use differences.
+*/
+
+int64_t
+MonotonicTimeNS(void)
+{
+#ifdef __WINDOWS__
+  static LARGE_INTEGER freq;
+  LARGE_INTEGER now;
+
+  if ( !freq.QuadPart )
+    QueryPerformanceFrequency(&freq);
+  QueryPerformanceCounter(&now);
+
+  return (int64_t)((double)now.QuadPart*(1e9/(double)freq.QuadPart));
+#elif defined(HAVE_CLOCK_GETTIME)
+  struct timespec ts;
+
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (int64_t)ts.tv_sec*1000000000 + ts.tv_nsec;
+#else
+  return llround(WallTime()*1e9);
+#endif
+}
+
 		 /*******************************
 		 *	      FEATURES		*
 		 *******************************/

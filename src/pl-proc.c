@@ -2187,6 +2187,47 @@ lingerClauseRef(ClauseRef cref)
 
 static bool activePredicate(const Definition *defs, const Definition def);
 
+/* gcClauseRefs() frees the unlinked clause references whose predicate
+   is not announced by a thread that walks its clauses (acquire_def()).
+   The others remain lingering.
+
+   (*) The clause lookup of the VM announces the predicate using a plain
+   store (acquire_def_lookup()).  A lookup that started before a clause
+   reference was unlinked may reach this reference.  If we scan the
+   announcements immediately after unlinking we may miss the
+   announcement of such a lookup: it may not yet be visible to us.
+   Making it visible before the lookup reads the clause list requires
+   a full memory barrier in each clause lookup, which is too costly.
+   Instead, we wait for a period that is several orders of magnitude
+   longer than the time a processor may keep a store to itself before
+   we scan the announcements.  All references on the lingering list
+   were unlinked before we took the list.  A lookup that starts after
+   the reference was unlinked cannot reach it.
+
+   Called from clause GC, i.e., holding GD->clauses.cgc_active, and from
+   cleanupProcedures(), where no thread walks clauses.
+*/
+
+#define CGC_GRACE_NS 50000		/* 50 usec */
+
+static void
+clauseGCGrace(void)			/* see (*) */
+{
+#ifdef O_PLMT
+  if ( GD->halt.cleaning == CLN_DATA ||
+       GD->statistics.threads_created - GD->statistics.threads_finished <= 1 )
+    return;				/* nobody else walks clauses */
+
+  int64_t start = MonotonicTimeNS();
+  int64_t now;
+
+  do
+  { MEMORY_BARRIER();
+    now = MonotonicTimeNS();
+  } while ( now >= start && now - start < CGC_GRACE_NS );
+#endif
+}
+
 static void
 gcClauseRefs(void)
 { ClauseRef cref;
@@ -2198,7 +2239,10 @@ gcClauseRefs(void)
 
   if ( cref )
   { ClauseRef next;
-    Definition *active_defs = predicates_in_use();
+    Definition *active_defs;
+
+    clauseGCGrace();
+    active_defs = predicates_in_use();
 #ifdef O_DEBUG
     int freed = 0;
     int kept = 0;
