@@ -56,6 +56,7 @@ typedef enum
 #if USE_LD_MACROS
 #define	activateProfiler(status)	LDFUNC(activateProfiler, status)
 #define	resetProfiler(_)		LDFUNC(resetProfiler, _)
+#define	freeProfileData(_)		LDFUNC(freeProfileData, _)
 #define	profCall(def)			LDFUNC(profCall, def)
 #define	profResumeParent(node)		LDFUNC(profResumeParent, node)
 #define	profExit(node)			LDFUNC(profExit, node)
@@ -69,6 +70,7 @@ void		stopItimer(void);
 bool		stopProfiler(void);
 bool		activateProfiler(prof_status status);
 bool		resetProfiler(void);
+void		freeProfileData(void);
 struct call_node* profCall(Definition def);
 COLD void		profResumeParent(struct call_node *node);
 void		profExit(struct call_node *node);

@@ -810,6 +810,7 @@ freePrologThread(PL_local_data_t *ld, int after_fork)
       else
 	stopProfiler();
     }
+    WITH_LD(ld) freeProfileData();
   #endif
 
     cleanupLocalDefinitions(ld);

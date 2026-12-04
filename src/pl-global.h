@@ -423,7 +423,7 @@ struct PL_global_data
 #endif
       size_t	created;		/* Volatile created since last GC */
       int64_t	collected;		/* Total collected */
-      int	disabled;		/* Do not collect (profiler) */
+      int	disabled;		/* Do not collect if > 0 (profiler) */
     } gc;				/* See procedure GC in pl-proc.c */
   } procedures;
 
@@ -675,6 +675,7 @@ struct PL_local_data
     int		sum_ok;			/* siblings are counted */
     prof_status	active;			/* profiler is on */
     prof_status	mode;			/* mode that collected the data */
+    bool	gc_disabled;		/* we disabled procedure GC */
     prof_control ports_control;		/* which port counts are generated? */
     unsigned int sample_period;		/* profile sample period (usecs.) */
     struct call_node *current;		/* `current' node */

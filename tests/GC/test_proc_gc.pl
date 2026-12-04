@@ -190,6 +190,31 @@ test(unlisten_erase) :-                 % an empty erase hook list
            )),
     collect(P1),
     assertion(P1 < P0+100).
+test(profile, [ condition(current_predicate(system:profiler/2)),
+                cleanup(reset_profiler)
+              ]) :-
+    profiler(_, cputime),               % profile data disables
+    profiler(_, false),                 % procedure GC
+    collect(P0),
+    abolish_loop(pgc_prof_),
+    collect(P1),
+    assertion(P1 > P0+4900),
+    reset_profiler,                     % until it is freed
+    collect(P2),
+    abolish_loop(pgc_prof2_),
+    collect(P3),
+    assertion(P3 < P2+100).
+test(profile_thread, [ condition((current_predicate(system:profiler/2),
+                                  current_prolog_flag(threads, true)))
+                     ]) :-
+    thread_create(( profiler(_, cputime),
+                    profiler(_, false)
+                  ), Id),
+    thread_join(Id),                    % exit frees the profile data
+    collect(P0),
+    abolish_loop(pgc_proft_),
+    collect(P1),
+    assertion(P1 < P0+100).
 test(abolish_reassert, X == 2) :-
     assertz(pgc_ab:pgc_abr(1)),
     abolish(pgc_ab:pgc_abr/1),
@@ -242,6 +267,14 @@ in_module(M:G) :-
     call(M:G).
 
 pgc_erased(_).
+
+abolish_loop(Prefix) :-
+    forall(between(1, 5000, I),
+           ( atom_concat(Prefix, I, N),
+             G =.. [N, I],
+             assertz(pgc_ab:G),
+             abolish(pgc_ab:N/1)
+           )).
 
 collect(Predicates) :-
     garbage_collect_clauses,
