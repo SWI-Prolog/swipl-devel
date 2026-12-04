@@ -1693,12 +1693,43 @@ do_undo(mark *m)
 */
 
 #ifdef O_ENGINES
+/* Get the local definition of the calling thread for the thread-local
+   predicate `def`.  If we have none or it is stale, `def` was abolished
+   since we created it, we continue in syncLocalDefinition().
+
+   (*) We may be called after `def` was abolished, either by a thread
+   that decided `def` is thread-local before or because we got a stale
+   local definition.  This is decided while holding the lock of `def`,
+   which '$destroy_module'/1 holds while it abolishes `def`.  If we
+   come after, `def` is the definition to use.  Note that `def` may be
+   thread-local again when we return.  Therefore, a caller that adds
+   clauses must check again (see assertDefinition_()).
+*/
+
+#define syncLocalDefinition(def, slot) LDFUNC(syncLocalDefinition, def, slot)
+static Definition
+syncLocalDefinition(DECL_LD Definition def, Definition *slot)
+{ Definition local;
+
+  if ( (local=*slot) )
+  { if ( !renewLocalDefinition(def, local) )
+      return def;			/* see (*) */
+  } else
+  { if ( !(local=localiseDefinition(def)) )
+      return def;			/* see (*) */
+    *slot = local;
+  }
+
+  return local;
+}
+
 #define localDefinition(def) LDFUNC(localDefinition, def)
 static Definition
 localDefinition(DECL_LD Definition def)
 { unsigned int tid = LD->thread.info->pl_tid;
   size_t idx = MSB(tid);
   LocalDefinitions v = def->impl.local.local;
+  Definition local;
 
   if ( !v->blocks[idx] )
   { size_t bs = (size_t)1<<idx;
@@ -1712,17 +1743,32 @@ localDefinition(DECL_LD Definition def)
       PL_free(newblock);
   }
 
-  if ( !v->blocks[idx][tid] )
-    v->blocks[idx][tid] = localiseDefinition(def);
+  if ( likely((local=v->blocks[idx][tid]) != NULL) &&
+       likely(local->impl.local.epoch == v->epoch) )
+    return local;
 
-  return v->blocks[idx][tid];
+  return syncLocalDefinition(def, &v->blocks[idx][tid]);
 }
+
+/* Destroy the local definition of thread `tid` for `def`.  Called by
+   the thread itself or when it is no longer running.  Other threads
+   find it in the vector while holding local_defs_mutex.  So, we
+   synchronise after removing it.  The local definition keeps its
+   module until we are done (see localiseDefinition()).  After we
+   removed it from the vector, `def` may be collected.
+
+   (*) At halt, we may be called after the modules are freed: for the
+   local definitions of engines that still exist and if `def` is kept
+   by a clause reference (see releaseDefinition()) or is shared with a
+   module that is freed later.
+*/
 
 void
 destroyLocalDefinition(Definition def, size_t tid)
 { size_t idx = MSB(tid);
   LocalDefinitions v = def->impl.local.local;
   Definition local;
+  Module m;
 
   DEBUG(MSG_PRED_COUNT,
 	Sdprintf("Free local def[%d] for %s at %p\n",
@@ -1730,10 +1776,19 @@ destroyLocalDefinition(Definition def, size_t tid)
 
   local = v->blocks[idx][tid];
   v->blocks[idx][tid] = NULL;
+  sync_local_definitions();
+  m = local->module;
   local->local_tid = 0;			/* see isOwnLocalDefinition() */
-  local->tabling = NULL;		/* owned by `def` */
-  local->events  = NULL;		/* idem */
+  local->tabling = NULL;		/* owned by `def`, which may be */
+  local->events  = NULL;		/* freed before `local` */
+  if ( GD->halt.cleaning == CLN_DATA )	/* see (*) */
+  { local->module = NULL;
+    destroyDefinition(local);
+    return;
+  }
   destroyDefinition(local);
+  if ( ATOMIC_DEC(&m->definitions) == 0 )
+    moduleGCCandidate(m);		/* see module GC */
 }
 #endif
 

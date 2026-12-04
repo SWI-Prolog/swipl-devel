@@ -8407,8 +8407,7 @@ localiseDefinition(Definition def)
     Create a thread-local definition for the predicate `def'.
 
     This function is called from getProcDefinition() if the procedure is
-    not yet `localised'.  Calling this function must be guarded by the
-    L_PREDICATE mutex.
+    not yet `localised'.  It locks the L_PREDICATE mutex.
 
     The local definition starts as a copy of `def`.  It gets its own
     clauses, indexes and supervisor.  It shares the tabling properties
@@ -8512,14 +8511,186 @@ destroyLocalDefinitions(Definition def)
 }
 
 
-/* True if `local` is a local definition of the calling thread.
-   destroyLocalDefinition() clears the owner, so a new thread that gets
-   the thread id of the owner does not match.
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Stale local definitions
+
+'$destroy_module'/1 abolishes the thread-local predicates of a temporary
+module (see abolishThreadLocalProcedure()).  The threads that used such
+a predicate still have a local definition.  We cannot destroy these: the
+owner accesses its local definitions without locking and its frames may
+be running the clauses.  Instead, the global definition is reset in
+place, keeping its vector of local definitions, and the epoch of the
+vector is incremented.  A local definition has the epoch at which it was
+created.  If this is not the epoch of the vector it is stale:
+
+  - If the predicate is made thread-local again, the owner finds its
+    local definition is stale when it gets it and removes the clauses
+    (see renewLocalDefinition()).
+  - Otherwise the owner drops it.  hasLocalDefinitions() asks the owners
+    by setting LD->clauses.local.stale and raising SIG_CLAUSE_GC.  The
+    owner then calls localClauseGC() at a safe point.  As this walks
+    all local definitions of the owner, requests are batched if the
+    owner has many of them (LD->clauses.local.stale_threshold).
+  - The thread that calls '$destroy_module'/1 does not need the signal.
+  - dropStaleLocalDefinitions() drops the stale local definitions that
+    none of the frames of the thread use.  If some are in use, the
+    thread tries again in its next local clause GC.
+  - A thread that exits drops all its local definitions.
+
+The owner refers to the global definition from its list of local
+definitions.  So, the global definition and its procedure and module
+must remain as long as there are local definitions.  Procedure GC does
+not collect the procedure (see collectVolatileProcedures()) and a local
+definition is counted in the definitions of its module, which module GC
+does not collect if it has definitions.  If we abolish the same
+predicate many times, nothing accumulates: this reuses the global
+definition, its vector and the local definitions.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+#define requestDropLocalDefinitions(tid, now) \
+	LDFUNC(requestDropLocalDefinitions, tid, now)
+
+/* Ask thread `tid` to drop its stale local definitions.  A thread that
+   is no longer running drops all its local definitions.  As
+   thread_signal/2, we hold L_THREAD to alert a thread that is alive.
+*/
+
+static void
+requestDropLocalDefinitions(DECL_LD size_t tid, bool now)
+{ PL_thread_info_t *info = GD->thread.threads[tid];
+  PL_local_data_t *ld;
+
+  if ( !info )
+    return;
+
+  PL_LOCK(L_THREAD);
+  if ( info->status == PL_THREAD_RUNNING && (ld=info->thread_data) )
+  { unsigned int pending = ATOMIC_INC(&ld->clauses.local.stale_pending);
+
+    ld->clauses.local.stale_clauses = true;
+    ld->clauses.local.stale = true;
+    if ( ld != LD &&			/* else the caller does it */
+	 ( now || pending >= ld->clauses.local.stale_threshold ) &&
+	 !WSIGMASK_ISSET(ld->signal.pending, SIG_CLAUSE_GC) )
+    { raiseSignal(ld, SIG_CLAUSE_GC);	/* see cgc_handler() */
+      alertThread(info);
+    }
+  }
+  PL_UNLOCK(L_THREAD);
+}
+
+/* True if a thread has a local definition for `def`, which is or was a
+   thread-local predicate.  If `drop` is not LDEF_KEEP, `def` was
+   abolished and we ask these threads to drop it.  Dropping walks all
+   local definitions of the thread and scans its stack.  So, LDEF_DROP
+   only signals a thread if it has enough requests to make this
+   worthwhile (see dropStaleLocalDefinitions()).  Procedure GC, which
+   runs after many procedures were abolished, uses LDEF_DROP_NOW.
+*/
+
+bool
+hasLocalDefinitions(Definition def, int drop)
+{ GET_LD
+  LocalDefinitions ldefs = def->impl.local.local;
+  bool rc = false;
+
+  if ( !ldefs )				/* never was thread-local */
+    return false;
+
+  for(int b=0; b<MAX_BLOCKS; b++)
+  { Definition *d0 = ldefs->blocks[b];
+
+    if ( d0 )
+    { size_t bs = (size_t)1<<b;
+
+      for(size_t tid=bs; tid<bs*2; tid++)
+      { if ( d0[tid] )
+	{ if ( !drop )
+	    return true;
+	  rc = true;
+	  requestDropLocalDefinitions(tid, drop == LDEF_DROP_NOW);
+	}
+      }
+    }
+  }
+
+  return rc;
+}
+
+/* Drop the local definition of the calling thread that is registered
+   in the cell `*chp` of LD->thread.local_definitions.  Called at a
+   safe point if no frame uses it.  Other threads walk our local
+   definitions holding local_defs_mutex.
+*/
+
+void
+dropLocalDefinition(DECL_LD DefinitionChain *chp)
+{ DefinitionChain ch = *chp;
+  Definition def = ch->definition;
+
+  simpleMutexLock(&local_defs_mutex);
+  *chp = ch->next;
+  simpleMutexUnlock(&local_defs_mutex);
+  freeHeap(ch, sizeof(*ch));
+  destroyLocalDefinition(def, LD->thread.info->pl_tid);
+}
+
+/* True if `local` is a local definition of the calling thread.  As
+   only the owner destroys a local definition while its thread runs,
+   the definition and its module then remain valid until the caller
+   reaches a safe point.  destroyLocalDefinition() clears the owner, so
+   a new thread that gets the thread id of the owner does not match.
 */
 
 bool
 isOwnLocalDefinition(DECL_LD Definition local)
 { return local->local_tid == LD->thread.info->pl_tid;
+}
+
+/* True if `local`, a local definition of the calling thread, is stale:
+   its predicate was abolished after we created it.  The clauses of a
+   stale local definition are no longer clauses of a predicate.  The
+   local definition does not refer to the global one.  As a local
+   definition keeps its module and procedure, we find it from there.
+   Note that the global definition may have been made thread-local
+   again.
+*/
+
+bool
+isStaleOwnLocalDefinition(DECL_LD Definition local)
+{ Module m = local->module;
+  Procedure proc;
+  Definition def;
+
+  if ( !m ||
+       !(proc=lookupHTableWP(m->procedures, local->functor->functor)) )
+    return true;
+  def = proc->definition;
+  if ( !def->impl.local.local ||
+       getProcDefinitionForThread(def, LD->thread.info->pl_tid) != local )
+    return true;
+
+  return isStaleLocalDefinition(def, local);
+}
+
+/* Unify `count` with the number of clauses of the local definition of
+   thread `tid` for the thread-local predicate `def`.  Returns -1 if the
+   thread has no local definition or it is stale.  See "Other threads
+   may access our thread-local definitions" below.
+*/
+
+ssize_t
+localDefinitionClauseCount(Definition def, size_t tid)
+{ ssize_t count = -1;
+  Definition local;
+
+  simpleMutexLock(&local_defs_mutex);
+  if ( (local=getProcDefinitionForThread(def, tid)) &&
+       !isStaleLocalDefinition(def, local) )
+    count = local->impl.clauses.number_of_clauses;
+  simpleMutexUnlock(&local_defs_mutex);
+
+  return count;
 }
 
 
@@ -8539,22 +8710,51 @@ free_ldef_vector(LocalDefinitions ldefs)
 }
 
 
+/* Create the local definition of the calling thread for the thread-local
+   predicate `def`.
+
+   `def` may be abolished concurrently, after which it may get clauses
+   as a normal predicate (see abolishThreadLocalProcedure()).  So, we
+   copy it while holding its lock.  If it is no longer thread-local we
+   return NULL: we come after the abolish.  Else the local definition
+   gets the current epoch.
+
+   A local definition counts as a definition of its module.  So, module
+   GC does not collect the module, which we need to destroy the local
+   definition.  Our caller refers to `def`, which protects the module
+   until we counted it.  See also "Stale local definitions" above.
+*/
+
 Definition
 localiseDefinition(DECL_LD Definition def)
 { Definition local = allocHeapOrHalt(sizeof(*local));
   size_t bytes = sizeof(arg_info)*def->functor->arity;
+  arg_info *args = bytes ? allocHeapOrHalt(bytes) : NULL;
+  size_t epoch;
 
-  *local = *def;
-  if ( bytes )
-  { local->impl.any.args = allocHeapOrHalt(bytes);
-    memcpy(local->impl.any.args, def->impl.any.args, bytes);
+  LOCKDEF(def);
+  if ( isoff(def, P_THREAD_LOCAL) )
+  { UNLOCKDEF(def);
+    if ( args )
+      freeHeap(args, bytes);
+    freeHeap(local, sizeof(*local));
+    return NULL;
   }
+  *local = *def;
+  if ( args )
+    memcpy(args, def->impl.any.args, bytes);
+  epoch = def->impl.local.local->epoch;
+  UNLOCKDEF(def);
+
+  if ( args )
+    local->impl.any.args = args;
   clear(local, P_THREAD_LOCAL|P_DIRTYREG);	/* remains P_DYNAMIC */
   set(local, P_LOCALISED);
   local->local_tid = LD->thread.info->pl_tid; /* see isOwnLocalDefinition() */
   local->clause_refs = 1;		/* see releaseDefinition() */
   local->impl.clauses.first_clause = NULL;
   local->impl.clauses.clause_indexes = NULL;
+  local->impl.local.epoch = epoch;
   local->codes = SUPERVISOR(virgin);	/* owned by `def` */
   local->lingering = NULL;		/* idem */
   local->filling = 0;
@@ -8562,6 +8762,7 @@ localiseDefinition(DECL_LD Definition def)
   local->erased_args = NULL;
   ATOMIC_INC(&GD->statistics.predicates);
   ATOMIC_ADD(&local->module->code_size, sizeof(*local));
+  ATOMIC_INC(&local->module->definitions);
   DEBUG(MSG_PRED_COUNT, Sdprintf("Localise def[%d] %s at %p\n",
 				 PL_thread_self(), predicateName(def), local));
 
@@ -8569,6 +8770,41 @@ localiseDefinition(DECL_LD Definition def)
   registerLocalDefinition(def);
 
   return local;
+}
+
+/* `local` is our stale local definition for `def`.  If `def` is
+   thread-local again, we remove the clauses of `local`, as retractall/1
+   does, and give it the properties of `def` that localiseDefinition()
+   copies and the current epoch.  Our frames may still be running the
+   old clauses, which our local clause GC reclaims.  Else we return
+   false.  As localiseDefinition(), we decide while holding the lock.
+*/
+
+bool
+renewLocalDefinition(DECL_LD Definition def, Definition local)
+{ size_t arity = def->functor->arity;
+  uint64_t flags0, flags;
+
+  LOCKDEF(def);				/* L_PREDICATE: also locks `local` */
+  if ( isoff(def, P_THREAD_LOCAL) )
+  { UNLOCKDEF(def);
+    return false;
+  }
+  removeClausesPredicate(local, 0, false);
+  do
+  { flags0 = local->flags;
+    flags  = def->flags & ~(P_THREAD_LOCAL|P_DIRTYREG);
+    flags |= P_LOCALISED | (flags0&P_DIRTYREG);
+  } while(!COMPARE_AND_SWAP_UINT64(&local->flags, flags0, flags));
+  for(size_t i=0; i<arity; i++)
+    local->impl.any.args[i].meta = def->impl.any.args[i].meta;
+  local->tabling = def->tabling;
+  local->events  = def->events;
+  local->impl.local.epoch = def->impl.local.local->epoch;
+  freeCodesDefinition(local, true);
+  UNLOCKDEF(def);
+
+  return true;
 }
 
 
@@ -8588,7 +8824,6 @@ cleanupLocalDefinitions(PL_local_data_t *ld)
 		     id,
 		     predicateName(def)));
 
-      assert(ison(def, P_THREAD_LOCAL));
       destroyLocalDefinition(def, id);
     }
     freeHeap(ch, sizeof(*ch));
@@ -8601,6 +8836,10 @@ cleanupLocalDefinitions(PL_local_data_t *ld)
    - The definitions of a thread are destroyed after its status left
      PL_THREAD_RUNNING under L_THREAD.  So, lookup and use them under
      L_THREAD after checking the status.
+   - A running thread drops its stale local definitions.  So, get a
+     local definition from the vector and use it while holding
+     local_defs_mutex.  destroyLocalDefinition() calls
+     sync_local_definitions() after removing it from the vector.
    - Walking the clauses and clause indexes requires local_defs_mutex.
      localClauseGC() calls sync_local_definitions() before freeing the
      clause references it removed and cleanDefinition() before freeing
@@ -8624,7 +8863,6 @@ sizeof_local_definitions(PL_local_data_t *ld)
 
     if ( !def )				/* see unregisterLocalDefinition() */
       continue;
-    assert(ison(def, P_THREAD_LOCAL));
     if ( (local = getProcDefinitionForThread(def, ld->thread.info->pl_tid)) )
       size += sizeof_predicate(local);
   }
@@ -8672,9 +8910,13 @@ PRED_IMPL("$thread_local_clause_count", 3, thread_local_clause_count, 0)
     fail;
 
   PL_LOCK(L_THREAD);			/* see sync_local_definitions() */
-  if ( info->status == PL_THREAD_RUNNING &&
-       (def = getProcDefinitionForThread(proc->definition, info->pl_tid)) )
-    number_of_clauses = def->impl.clauses.number_of_clauses;
+  if ( info->status == PL_THREAD_RUNNING )
+  { simpleMutexLock(&local_defs_mutex);
+    Definition local = getProcDefinitionForThread(def, info->pl_tid);
+    if ( local && !isStaleLocalDefinition(def, local) )
+      number_of_clauses = local->impl.clauses.number_of_clauses;
+    simpleMutexUnlock(&local_defs_mutex);
+  }
   PL_UNLOCK(L_THREAD);
 
   return PL_unify_integer(count, number_of_clauses);
@@ -8714,11 +8956,11 @@ PRED_IMPL("$thread_local_predicate_size", 3, thread_local_predicate_size, 0)
     fail;
 
   PL_LOCK(L_THREAD);			/* see sync_local_definitions() */
-  if ( (found = (info->status == PL_THREAD_RUNNING &&
-		 (def=getProcDefinitionForThread(proc->definition,
-						 info->pl_tid)))) )
+  if ( (found = (info->status == PL_THREAD_RUNNING)) )
   { simpleMutexLock(&local_defs_mutex);
-    size = sizeof_predicate(def);
+    Definition local = getProcDefinitionForThread(def, info->pl_tid);
+    if ( (found = (local && !isStaleLocalDefinition(def, local))) )
+      size = sizeof_predicate(local);
     simpleMutexUnlock(&local_defs_mutex);
   }
   PL_UNLOCK(L_THREAD);

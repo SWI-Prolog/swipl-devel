@@ -986,6 +986,10 @@ struct PL_local_data
     { size_t	erased;			/* Erased in thread-local predicates */
       size_t	threshold;		/* Run local clause GC at erased */
       bool	active;			/* Local clause GC is running */
+      bool	stale;			/* Have stale local definitions */
+      bool	stale_clauses;		/* These may have clauses */
+      unsigned int stale_pending;	/* # requests to drop these */
+      unsigned int stale_threshold;	/* drop at this many requests */
       ClauseRef	lingering;		/* Unlinked by local clause GC */
       size_t	collections;		/* # local clause GCs */
       size_t	reclaimed;		/* # clauses they reclaimed */

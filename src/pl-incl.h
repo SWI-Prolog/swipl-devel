@@ -1633,13 +1633,21 @@ typedef struct clause_list
    in the local definitions of the threads.  The vector of local
    definitions does not share memory with the clause list or any other
    implementation.  This way, a definition can be made thread-local
-   (thread_local/1) in place: a thread that got the definition before
-   it was made thread-local finds an empty clause list.
+   (thread_local/1) and normal again ('$destroy_module'/1) in place: a
+   thread that got the definition before it was made thread-local finds
+   an empty clause list and the vector remains valid for threads that
+   still have a local definition.  It is freed with the definition.
+
+   A local definition (P_LOCALISED) has the epoch of the vector for
+   which it was created.  See "Stale local definitions" in pl-thread.c.
 */
 
 typedef struct impl_local
 { clause_list	clauses;		/* Always empty */
-  LocalDefinitions local;		/* Vector of local definitions */
+  union
+  { LocalDefinitions local;		/* Vector of local definitions */
+    size_t	epoch;			/* P_LOCALISED: my epoch */
+  };
 } impl_local, *ImplLocal;
 
 typedef struct clause_ref
@@ -1860,7 +1868,8 @@ struct clause_index
 #define MAX_BLOCKS 20			/* allows for 2M threads */
 
 typedef struct local_definitions
-{ Definition *blocks[MAX_BLOCKS];
+{ size_t      epoch;			/* #times the predicate was abolished */
+  Definition *blocks[MAX_BLOCKS];
   Definition preallocated[7];
 } local_definitions;
 

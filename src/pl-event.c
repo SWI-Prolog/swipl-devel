@@ -527,6 +527,36 @@ call_event_list(DECL_LD event_list *list, int argc, term_t argv)
   return rc;
 }
 
+/* Call the listeners of predicate `def`.  A listener may call
+   '$destroy_module'/1, which makes our local definition of a
+   thread-local predicate stale, or handle the signal that asks us to
+   drop our stale local definitions.  Our caller still uses `def`
+   after we return.  So, if `def` is a local definition we register
+   that we access it (see dropStaleLocalDefinitions()).
+*/
+
+#define call_predicate_event_list(def, argc, argv) \
+	LDFUNC(call_predicate_event_list, def, argc, argv)
+
+static bool
+call_predicate_event_list(DECL_LD Definition def, int argc, term_t argv)
+{
+#ifdef O_ENGINES
+  if ( ison(def, P_LOCALISED) )
+  { bool rc;
+
+    if ( !pushPredicateAccessObj(def) )
+      return false;
+    rc = call_event_list(def->events, argc, argv);
+    popPredicateAccess(def);
+
+    return rc;
+  }
+#endif
+
+  return call_event_list(def->events, argc, argv);
+}
+
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 callEventHook() is used to call Prolog   in debugger related events that
@@ -800,7 +830,7 @@ predicate_update_event(DECL_LD Definition def, atom_t action, Clause cl,
       rc = PL_cons_functor(av+1, FUNCTOR_rollback1, av+1);
 
     if ( rc )
-      rc = call_event_list(def->events, 2, av);
+      rc = call_predicate_event_list(def, 2, av);
 
     restoreWakeup(&wstate);
   }
@@ -824,7 +854,7 @@ table_answer_event(DECL_LD Definition def, atom_t action, term_t answer)
     { tbl_status tblstat;
 
       save_tabling_status(&tblstat);
-      rc = call_event_list(def->events, 2, av);
+      rc = call_predicate_event_list(def, 2, av);
       restore_tabling_status(&tblstat);
     }
 
@@ -852,7 +882,7 @@ retractall_event(DECL_LD Definition def, term_t head, functor_t start)
        !PL_put_atom(av+1, ATOM_retractall) )
     return false;
 
-  rc = call_event_list(def->events, 2, av);
+  rc = call_predicate_event_list(def, 2, av);
 
   restoreWakeup(&wstate);
 

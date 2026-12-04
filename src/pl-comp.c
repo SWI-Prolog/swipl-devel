@@ -5825,6 +5825,14 @@ assert_proc(DECL_LD Procedure proc, Module mhead, Module module,
    imported predicate.  This replaces the definition of `proc`, so we
    must do so before compiling the clause, which records the definition
    in clause->predicate and decides on I_CONTEXT based on it.
+
+   (**) The clause was compiled for our local definition of a
+   thread-local predicate.  If '$destroy_module'/1 abolished the
+   predicate in the meanwhile, getProcDefinition() returns the global
+   definition.  We add the clause to the definition it was compiled
+   for, as if we came first, and thus must not make the global
+   definition dynamic.  assertDefinition_() decides whether the clause
+   keeps its definition alive (CL_DEF_REF).
 */
 
   if ( loc && !overruleImportedProcedure(proc, mhead) )	/* See (*) */
@@ -5850,6 +5858,11 @@ assert_proc(DECL_LD Procedure proc, Module mhead, Module module,
   }
   DEBUG(2, Sdprintf("ok\n"));
   def = getProcDefinition(proc);
+#ifdef O_ENGINES
+  if ( unlikely(def != clause->predicate) &&
+       ison(clause->predicate, P_LOCALISED) )
+    def = clause->predicate;		/* see (**) */
+#endif
   if ( !loc &&				/* see releaseDefinition() */
        !(LOAD_SEQ_CST(proc->flags)&PROC_PINNED) &&
        def == proc->definition &&

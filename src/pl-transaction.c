@@ -635,6 +635,10 @@ transaction(DECL_LD term_t goal, term_t constraint, term_t lock, int flags)
 #define TR_UNLOCK() (void)0
 #endif
 
+#ifdef O_ENGINES
+    if ( LD->clauses.local.stale_clauses )
+      eraseStaleLocalClauses();		/* before we get the generation */
+#endif
     setTransactionStart();
     LD->transaction.gen_base   = GEN_TRANSACTION_BASE + tid*GEN_TRANSACTION_SIZE;
     LD->transaction.gen_max    = LD->transaction.gen_base+GEN_TRANSACTION_SIZE-6;

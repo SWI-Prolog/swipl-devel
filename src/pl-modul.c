@@ -983,6 +983,14 @@ keepReferencedModule(Module m)
    assertz/1 adds a clause.  Its update precedes its release, so we see
    it by testing again after marking.  Updates by threads that still
    hold a hazard or reference clear MG_DESTROY.
+
+   (***) The definitions of the module include the local definitions
+   that threads have for its thread-local predicates.  If such a
+   predicate is abolished, its procedure is a candidate for procedure
+   GC, which asks the threads to drop their local definition.  If the
+   procedure got another definition since (import), the abolished
+   definition lingers with the module and we must ask.  The module
+   becomes a candidate again if the last one is dropped.
 */
 
 size_t
@@ -1036,6 +1044,12 @@ collectVolatileModules(void)
 		COMPARE_AND_SWAP_UINT(&m->gc_flags, flags,
 				      flags&~MG_CANDIDATE) )
     { freeHeap(c, sizeof(*c));		/* pinned or not empty */
+#ifdef O_ENGINES
+      if ( !(flags&MG_PINNED) )		/* see (***) */
+      { for(ListCell l = m->lingering; l; l = l->next)
+	  hasLocalDefinitions(l->value, LDEF_DROP_NOW);
+      }
+#endif
       if ( isEmptyModule(m) )
 	moduleGCCandidate(m);		/* last definition was freed (*) */
     } else
@@ -1191,9 +1205,10 @@ unlinkSourceFilesModule(Module m)
 abolishModule() implements abolish_module/1.  It resets the module to
 the state of a new module:
 
-  - All predicates are abolished.  Their clauses are reclaimed by clause
-    GC, and unpinned procedures by procedure GC.  Predicates imported
-    into other modules become undefined.
+  - All predicates are abolished, except for thread-local predicates
+    (see below).  Their clauses are reclaimed by clause GC, and unpinned
+    procedures by procedure GC.  Predicates imported into other modules
+    become undefined.
   - Exports and local operators are removed.
   - The import modules are reset to `user`.
   - Links from source files are removed.
@@ -1202,14 +1217,23 @@ the state of a new module:
 The module keeps its identity.  This is safe while code of the module
 is running and if clauses of other modules refer to its predicates.
 
-If `unpin` is true, we are called by '$destroy_module'/1 for a temporary
-module and also drop the pins of its procedures (see unpinProcedure()).
+`how` is 0 for abolish_module/1.  '$destroy_module'/1 for a temporary
+module passes
+
+  - AM_LOCAL
+    Also abolish the thread-local predicates, after which each thread
+    drops its own local definition (see abolishThreadLocalProcedure()).
+  - AM_UNPIN
+    Also drop the pins of the procedures (see unpinProcedure()).
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-#define abolishProceduresModule(m, unpin) \
-	LDFUNC(abolishProceduresModule, m, unpin)
+#define AM_LOCAL 0x1			/* abolish thread-local predicates */
+#define AM_UNPIN 0x2			/* unpin the procedures */
+
+#define abolishProceduresModule(m, how) \
+	LDFUNC(abolishProceduresModule, m, how)
 static void
-abolishProceduresModule(DECL_LD Module m, bool unpin)
+abolishProceduresModule(DECL_LD Module m, int how)
 { TableEnum e = newTableEnumWP(m->procedures);
   table_key_t name;
   table_value_t value;
@@ -1220,12 +1244,9 @@ abolishProceduresModule(DECL_LD Module m, bool unpin)
     if ( isVolatileProcedure(proc) ||
 	 !acquireTableProcedure(m, (functor_t)name, proc) )
       continue;
-    if ( !(proc->definition->module == m &&
-	   ison(proc->definition, P_THREAD_LOCAL)) )
-    { if ( unpin )
-	unpinProcedure(proc, m);
-      abolishProcedure(proc, m);
-    }
+    if ( (how&AM_UNPIN) )
+      unpinProcedure(proc, m);
+    abolishModuleProcedure(proc, m, !!(how&AM_LOCAL));
     releaseProcedureRef(proc);
   }
   freeTableEnum(e);
@@ -1234,14 +1255,14 @@ abolishProceduresModule(DECL_LD Module m, bool unpin)
 
 #define MODULE_RESET_FLAGS (M_WAITED_FOR)
 
-#define abolishModule(m, unpin) LDFUNC(abolishModule, m, unpin)
+#define abolishModule(m, how) LDFUNC(abolishModule, m, how)
 static bool
-abolishModule(DECL_LD Module m, bool unpin)
+abolishModule(DECL_LD Module m, int how)
 { DEBUG(MSG_DESTROY_MODULE,
 	Sdprintf("Abolishing module %s at %p\n", PL_atom_chars(m->name), m));
 
   unlinkSourceFilesModule(m);		/* before procedure GC may */
-  abolishProceduresModule(m, unpin);	/* collect the procedures */
+  abolishProceduresModule(m, how);	/* collect the procedures */
   clearHTableWP(m->public);
   clearOperatorsModule(m);
 
@@ -2772,7 +2793,14 @@ hold a counted reference (see acquireClauseModule()).
 static bool
 destroyTemporaryModule(DECL_LD Module m)
 { bool soft = !!(LOAD_SEQ_CST(m->gc_flags)&MG_TEMPORARY);
-  bool rc = abolishModule(m, soft);
+  bool rc = abolishModule(m, soft ? AM_LOCAL|AM_UNPIN : AM_LOCAL);
+
+#ifdef O_ENGINES
+  if ( LD->clauses.local.stale &&	/* see abolishThreadLocalProcedure() */
+       ( !gcByGCThread() ||		/* as LDEF_DROP_NOW */
+	 LD->clauses.local.stale_pending >= LD->clauses.local.stale_threshold ) )
+    dropStaleLocalDefinitions();
+#endif
 
   if ( soft )
   { ATOMIC_AND(&m->gc_flags, ~(MG_PINNED|MG_TEMPORARY));
@@ -2843,7 +2871,7 @@ PRED_IMPL("$abolish_module", 1, abolish_module, 0)
 		    ERR_PERMISSION, ATOM_abolish, ATOM_module, A1);
   }
 
-  rc = abolishModule(m, false);
+  rc = abolishModule(m, 0);
   moduleGCCandidate(m);
   releaseModuleRef(ref);
 

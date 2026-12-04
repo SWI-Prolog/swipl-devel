@@ -65,6 +65,8 @@
 #define hasClausesDefinition(def)		LDFUNC(hasClausesDefinition, def)
 #define localClauseGC(_)			LDFUNC(localClauseGC, _)
 #define localClauseGCDue(_)			LDFUNC(localClauseGCDue, _)
+#define dropStaleLocalDefinitions(_)		LDFUNC(dropStaleLocalDefinitions, _)
+#define eraseStaleLocalClauses(_)		LDFUNC(eraseStaleLocalClauses, _)
 #define postponeLocalClauseGC(_)		LDFUNC(postponeLocalClauseGC, _)
 #endif /*USE_LD_MACROS*/
 
@@ -103,6 +105,8 @@ ClauseRef	assertProcedure(Procedure proc, Clause clause,
 ClauseRef	assertDynamicProcedure(Procedure proc, Clause clause,
 				ClauseRef where);
 bool		abolishProcedure(Procedure proc, Module module);
+void		abolishModuleProcedure(Procedure proc, Module module,
+				       bool local);
 void		unpinProcedure(Procedure proc, Module m);
 Procedure	allocProcedure(void);
 void		initProcedureGC(void);
@@ -157,6 +161,8 @@ Procedure	isStaticSystemProcedure(functor_t fd);
 foreign_t	pl_garbage_collect_clauses(void);
 size_t		localClauseGC(void);
 bool		localClauseGCDue(void);
+void		dropStaleLocalDefinitions(void);
+void		eraseStaleLocalClauses(void);
 void		postponeLocalClauseGC(void);
 bool		setDynamicDefinition(Definition def, bool isdyn);
 bool		implicitDynamicProcedure(Procedure proc);
@@ -196,6 +202,15 @@ hasImplDefinition(Definition def)
 	   || ison(def, P_THREAD_LOCAL)
 #endif
 	 );
+}
+
+/* True if `local` is a local definition of `def` that was created
+   before `def` was abolished.  See abolishThreadLocalProcedure().
+*/
+
+static inline bool
+isStaleLocalDefinition(Definition def, Definition local)
+{ return local->impl.local.epoch != LOAD_SEQ_CST(def->impl.local.local->epoch);
 }
 
 		 /*******************************

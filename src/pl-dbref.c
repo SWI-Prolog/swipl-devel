@@ -218,10 +218,11 @@ lookup_shared_clref(Clause clause)
  * Other threads that get hold of a reference to the clause get a
  * permission error.
  *
- * The local definition of the clause is destroyed if its thread ends.
- * The clause keeps the definition itself alive (CL_DEF_REF), but not
- * its module.  Such a clause is erased and is foreign to all threads.
- * Therefore we do not use the module to find the predicate.
+ * The local definition of the clause is destroyed if its thread ends or
+ * drops it (see dropStaleLocalDefinitions()).  The clause keeps the
+ * definition itself alive (CL_DEF_REF), but not its module.  Such a
+ * clause is erased and is foreign to all threads.  Therefore we do not
+ * use the module to find the predicate.
  */
 
 bool
@@ -234,6 +235,25 @@ foreignLocalClause(Clause cl)
   GET_LD
 
   return !isOwnLocalDefinition(def);
+}
+
+/* True if `cl` is a clause of a stale local definition of the calling
+ * thread: '$destroy_module'/1 abolished its predicate.  The owner
+ * erases such clauses later (see eraseStaleLocalClauses()).  Until
+ * then a reference to the clause acts as a reference to an erased
+ * clause.
+ */
+
+static bool
+staleLocalClause(Clause cl)
+{ Definition def = cl->predicate;
+
+  if ( likely(isoff(def, P_LOCALISED)) )
+    return false;
+
+  GET_LD
+
+  return isOwnLocalDefinition(def) && isStaleOwnLocalDefinition(def);
 }
 
 
@@ -322,6 +342,8 @@ PL_get_dbref(term_t t, db_ref_type *type_ptr)
       { foreign_local_clause_error(t);
 	return NULL;
       }
+      if ( staleLocalClause(cl) )
+	return NULL;
       *type_ptr = DB_REF_CLAUSE;
       return cl;
     }
@@ -361,6 +383,8 @@ PL_get_clref(term_t t, Clause *cl)
     return -1;
   if ( foreignLocalClause(clause) )
     return foreign_local_clause_error(t);
+  if ( staleLocalClause(clause) )
+    return -1;
 
   return true;
 }

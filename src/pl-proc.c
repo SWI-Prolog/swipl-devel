@@ -1010,7 +1010,8 @@ delayedDestroyDefinition(Definition def)
    is destroyed; the last of these frees it.
 
    The same applies to the clauses of a local definition of a
-   thread-local predicate, which is destroyed if its thread ends.
+   thread-local predicate, which is destroyed if its thread ends or
+   drops it (see dropStaleLocalDefinitions()).
 */
 
 void
@@ -1026,10 +1027,19 @@ releaseDefinitionClause(Definition def)
     unallocDefinition(def);
 }
 
+/* (*) A definition that is or was thread-local has a vector of local
+   definitions (see impl_local).  Procedure GC only collects a procedure
+   if no thread has a local definition.  At halt there may be some left.
+*/
+
 void
 unallocDefinition(Definition def)
 { Module m = ison(def, P_LOCALISED) ? NULL : def->module; /* see newDefinition() */
 
+#ifdef O_ENGINES
+  if ( isoff(def, P_LOCALISED) && def->impl.local.local ) /* see (*) */
+    destroyLocalDefinitions(def);
+#endif
   if ( def->tabling )
     tbl_free_table_props(def);
   if ( def->impl.any.args )
@@ -1173,13 +1183,16 @@ clause-list. Such predicates can't be active  and can't become active as
 that requires clauses which, even under  MT,   can  only  be added after
 locking the L_PREDICATE mutex.
 
-(*) A thread may be calling the listeners  of the predicate, which may be
-us if a listener abolishes the predicate.   So, we cannot destroy the
-event list here and can  only  remove   its  listeners.  This requires the
-lock of the list, which we cannot take while holding L_PREDICATE: a
-listener is called holding the lock of the list.  So, we return true and
-our caller calls clearEventsProcedure() after unlocking the definition.
-The list is freed with the definition.
+(*) A definition that is or was thread-local  has a vector for the local
+definitions of the threads (see  impl_local).   These  share  the tabling
+properties and the event list with `def`.  The tabling properties are
+reset in place.  We must keep the event  list as well and can only remove
+its listeners.  The same holds if  a   thread is calling the listeners,
+which may be us if a listener abolishes the predicate.  Removing the
+listeners requires the lock of the list, which we cannot take while
+holding L_PREDICATE: a listener is called holding the lock of the list.
+So, we return true and our caller calls clearEventsProcedure() after
+unlocking the definition.  The list is freed with the definition.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 static bool
@@ -2421,6 +2434,13 @@ clause would add it to a definition that is no longer used or, if `def`
 was fetched after the replacement, to the imported definition.  As if
 the import came first, we raise a permission error.  See autoImport().
 
+'$destroy_module'/1 abolishes a thread-local predicate, which makes our
+local definition stale (see abolishThreadLocalProcedure()).  If `def` is
+our local definition, we add the clause to it as if the assert came
+first.  The clause is no longer related to `proc`, which we thus leave
+volatile.  For this reason assert/1 adds the clause to the definition it
+was compiled for (see assertDynamicProcedure()).
+
 (******) The clauses of a thread-local predicate are in the local
 definitions of the threads.  The clause may have been created for the
 global definition, e.g., if it is loaded from a .qlf file.  We make it a
@@ -2429,11 +2449,21 @@ clause of our local definition.  See localiseClause().
 thread_local/1 may also have made the predicate thread-local since the
 clause was compiled or since the caller fetched `def`.  As if
 thread_local/1 came first, we add the clause to our local definition.
+If the predicate was abolished in the meanwhile,
+getLocalProcDefinition() returns the global definition and we must
+check again that it is not thread-local after locking it.
 
 (*******) The clauses of a local definition of a thread-local predicate
 keep it alive (CL_DEF_REF): the local definition is destroyed if its
-thread ends, while a clause reference may keep the clause.  See
-releaseDefinition().
+thread ends or drops it (see dropStaleLocalDefinitions()), while a
+clause reference may keep the clause.  See releaseDefinition().
+
+(********) Conversely, the clause may have been compiled for our local
+definition while the caller fetched `def` after the predicate was
+abolished, which gives the global definition.  The atoms of such a
+clause may be local atoms and clause->predicate must refer to the
+definition that lists the clause.  So we add it to the local definition
+it was compiled for, as if the assert came first.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #define AD_DYNAMIC 0x1			/* assert/1: make dynamic */
@@ -2481,6 +2511,12 @@ assertDefinition_(DECL_LD Definition def, Clause clause, ClauseRef where,
   ClauseRef cref;
   gen_t created;
 
+#ifdef O_ENGINES
+  if ( unlikely(clause->predicate != def) &&		/* See (********) */
+       ison(clause->predicate, P_LOCALISED) )
+    def = clause->predicate;
+#endif
+
   if ( !add_ssu_clause(def, clause) )
   { freeClause(clause);
     return NULL;
@@ -2505,7 +2541,7 @@ assertDefinition_(DECL_LD Definition def, Clause clause, ClauseRef where,
 
   LOCKDEF(def);
 #ifdef O_ENGINES
-  if ( unlikely(ison(def, P_THREAD_LOCAL)) )		/* See (******) */
+  while ( unlikely(ison(def, P_THREAD_LOCAL)) )		/* See (******) */
   { UNLOCKDEF(def);
     def = getLocalProcDefinition(def);
     if ( clause->predicate != def )
@@ -2534,7 +2570,9 @@ assertDefinition_(DECL_LD Definition def, Clause clause, ClauseRef where,
   if ( (flags&AD_DYNAMIC) && isoff(def, P_DYNAMIC) &&	/* See (****) */
        def->impl.clauses.number_of_clauses == 0 )
     setDynamicDefinition_unlocked(def, true);
-  if ( proc && unlikely(!(LOAD_SEQ_CST(proc->flags)&PROC_PINNED)) )
+  if ( proc && unlikely(!(LOAD_SEQ_CST(proc->flags)&PROC_PINNED)) &&
+       !( ison(def, P_LOCALISED) &&	/* stale: see (*****) */
+	  isoff(proc->definition, P_THREAD_LOCAL) ) )
     unvolatileProcedure(proc);
   acquire_def(def);
   waitIndexFills(def);
@@ -2627,13 +2665,17 @@ assertProcedure(DECL_LD Procedure proc, Clause clause, ClauseRef where)
   return assertDefinition_(def, clause, where, 0, proc);
 }
 
-/* As assertProcedure(), for assert/1: the predicate is dynamic */
+/* As assertProcedure(), for assert/1: the predicate is dynamic.  The
+   clause was just compiled for `proc`.  We add it to the definition it
+   was compiled for.  If the definition of `proc` was replaced or, for a
+   thread-local predicate, abolished since, fetching it again would add
+   the clause to a definition that clause->predicate does not refer to.
+   See (*****) above.
+*/
 
 ClauseRef
 assertDynamicProcedure(DECL_LD Procedure proc, Clause clause, ClauseRef where)
-{ Definition def = getProcDefinition(proc);
-
-  return assertDefinition_(def, clause, where, AD_DYNAMIC, proc);
+{ return assertDefinition_(clause->predicate, clause, where, AD_DYNAMIC, proc);
 }
 
 
@@ -2646,8 +2688,13 @@ assertDynamicProcedure(DECL_LD Procedure proc, Clause clause, ClauseRef where)
 
  ** Sun Apr 17 16:18:50 1988  jan@swivax.UUCP (Jan Wielemaker)  */
 
-bool
-abolishProcedure(Procedure proc, Module module)
+/* Returns false without changing anything if the predicate is
+   thread-local.  This is decided while holding the lock of the
+   definition, as thread_local/1 may run concurrently.
+*/
+
+static bool
+abolishProcedure_(Procedure proc, Module module)
 { Definition def = proc->definition;
   bool events = false;
 
@@ -2672,8 +2719,7 @@ abolishProcedure(Procedure proc, Module module)
     events = resetProcedure(proc, true);
   } else if ( ison(def, P_THREAD_LOCAL) )
   { UNLOCKDEF(def);
-    return PL_error(NULL, 0, NULL, ERR_PERMISSION_PROC,
-		    ATOM_modify, ATOM_thread_local_procedure, proc);
+    return false;
   } else				/* normal Prolog procedure */
   { removeClausesPredicate(def, 0, false);
     setDynamicDefinition_unlocked(def, false);
@@ -2691,6 +2737,97 @@ abolishProcedure(Procedure proc, Module module)
   }
 
   return true;
+}
+
+bool
+abolishProcedure(Procedure proc, Module module)
+{ if ( abolishProcedure_(proc, module) )
+    return true;
+
+  return PL_error(NULL, 0, NULL, ERR_PERMISSION_PROC,
+		  ATOM_modify, ATOM_thread_local_procedure, proc);
+}
+
+
+/* Called by '$destroy_module'/1 for a thread-local predicate of a
+   temporary module.  The clauses are in the local definitions of the
+   threads that used the predicate, and only its owner can destroy a
+   local definition.  So, we abolish the predicate in place: the
+   definition becomes a normal undefined predicate that keeps its
+   vector of local definitions.  Incrementing the epoch of the vector
+   makes these stale.  We ask their owners to drop them.  An owner that
+   uses the predicate again after it was made thread-local again finds
+   its local definition is stale and starts with an empty one.  See
+   "Stale local definitions" in pl-thread.c.
+
+   The procedure, if it is not pinned, is collected by procedure GC
+   after all threads dropped their local definition (see
+   collectVolatileProcedures()).
+
+   We reset the supervisor first.  A thread that is about to run the
+   old one (S_THREAD_LOCAL) then finds either the predicate is still
+   thread-local or the new supervisor.
+
+   The definition may be imported into other modules.  As for a normal
+   predicate, the predicate becomes undefined there.
+
+   (*) The clauses of the local definitions are no longer clauses of a
+   predicate.  We erase the clauses of our own local definition.  The
+   other threads do so for theirs if they renew or drop their local
+   definition and before they start a transaction (see
+   eraseStaleLocalClauses()).  In the meanwhile a reference to such a
+   clause acts as a reference to an erased clause (see
+   staleLocalClause()).
+*/
+
+static void
+abolishThreadLocalProcedure(Procedure proc, Module module)
+{
+#ifdef O_ENGINES
+  Definition def = proc->definition;
+  bool candidate = false;
+  bool abolished = false;
+  bool events = false;
+
+  LOCKDEF(def);
+  if ( proc->definition == def &&
+       def->module == module &&
+       ison(def, P_THREAD_LOCAL) )
+  { GET_LD
+    Definition local;
+
+    freeCodesDefinition(def, true);
+    events = resetProcedure(proc, true);	/* clears P_THREAD_LOCAL */
+    ATOMIC_INC(&def->impl.local.local->epoch);
+    candidate = abolishedProcedure(proc);	/* serialized by LOCKDEF() */
+    abolished = true;
+    if ( HAS_LD &&			/* see (*) */
+	 (local=getProcDefinitionForThread(def, LD->thread.info->pl_tid)) )
+      removeClausesPredicate(local, 0, false);
+  }
+  UNLOCKDEF(def);
+
+  if ( events )
+    clearEventsProcedure(def);
+  if ( abolished )
+    hasLocalDefinitions(def, gcByGCThread() ? LDEF_DROP : LDEF_DROP_NOW);
+  if ( candidate )
+  { GET_LD
+    considerProcedureGC();		/* may start the gc thread */
+  }
+#endif
+}
+
+
+/* abolishProcedure() for abolish_module/1 and '$destroy_module'/1.
+   abolish_module/1 does not abolish a thread-local predicate.  If
+   `local` is true, we are called by '$destroy_module'/1 and do so.
+*/
+
+void
+abolishModuleProcedure(Procedure proc, Module module, bool local)
+{ if ( !abolishProcedure_(proc, module) && local )
+    abolishThreadLocalProcedure(proc, module);
 }
 
 
@@ -2734,6 +2871,14 @@ to S_VIRGIN before the generation that erases them is published: a goal
 in that generation, which reads DEF->codes after reading the generation
 (see setGenerationFrame()), finds S_VIRGIN and creates a supervisor
 without them.
+
+(**) Only its owner removes clauses from the clause list of a local
+definition of a thread-local predicate, unless the definition is
+registered with the global clause GC (see localClauseGC()).  As we are
+the owner or the owner is gone, we need not announce that we walk it.
+We are called to renew or drop a stale local definition while our
+thread may be walking another predicate, which it can only announce by
+not announcing something else (see acquire_def()).
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 size_t
@@ -2743,6 +2888,7 @@ removeClausesPredicate(Definition def, size_t sfindex, int fromfile)
   size_t deleted = 0;
   size_t memory = 0;
   gen_t update;
+  bool local = ison(def, P_LOCALISED) && isoff(def, P_DIRTYREG); /* (**) */
 
   if ( ison(def, P_THREAD_LOCAL) )
     return 0;
@@ -2754,7 +2900,8 @@ removeClausesPredicate(Definition def, size_t sfindex, int fromfile)
   { waitIndexFills(def);
     PL_LOCK(L_GENERATION);
     update = global_generation()+1;
-    acquire_def(def);
+    if ( !local )			/* see (**) */
+      acquire_def(def);
     for(c = def->impl.clauses.first_clause; c; c = next)
     { Clause cl = c->value.clause;
 
@@ -2779,7 +2926,8 @@ removeClausesPredicate(Definition def, size_t sfindex, int fromfile)
 	registerRetracted(cl);
       }
     }
-    release_def(def);
+    if ( !local )
+      release_def(def);
     if ( deleted && isoff(def, P_DYNAMIC|P_LOCKED_SUPERVISOR) )
       freeCodesDefinition(def, true);	/* see (*) */
     MEMORY_RELEASE();
@@ -4003,8 +4151,9 @@ registerErasedClauses(DECL_LD Definition def, size_t n)
 
 bool
 localClauseGCDue(DECL_LD)
-{ return ( LD->clauses.local.threshold &&
-	   LD->clauses.local.erased >= LD->clauses.local.threshold );
+{ return ( ( LD->clauses.local.threshold &&
+	     LD->clauses.local.erased >= LD->clauses.local.threshold ) ||
+	   LD->clauses.local.stale );
 }
 
 
@@ -4056,6 +4205,131 @@ markLocalPredicateAccess(DECL_LD TablePP ddis)
 }
 
 
+/* Drop our stale local definitions (see abolishThreadLocalProcedure())
+ * that we do not use: none of our frames runs them and no C iteration
+ * walks them.  If we must keep some, we leave LD->clauses.local.stale
+ * set and try again in the next local clause GC.  As with reclaiming
+ * clauses, what is left of old frames may delay this.
+ *
+ * This walks all our local definitions and scans our stacks.  To keep
+ * the cost per stale definition bounded, '$destroy_module'/1 and
+ * hasLocalDefinitions() only ask for it after LDEF_DROP_MIN requests or
+ * a number of requests that is proportional to our number of local
+ * definitions.  The local clause GC and procedure GC do not wait for
+ * that.
+ */
+
+#define LDEF_DROP_MIN   16
+#define LDEF_DROP_RATIO 4
+
+/* Erase the clauses of our stale local definitions.  These are no
+ * longer clauses of a predicate.  Our frames that run them see them
+ * until they are done, as with retract/1.  We do this if we are asked
+ * to drop our stale local definitions and before we start a
+ * transaction.  The latter ensures that the transaction does not see
+ * these clauses if we renew the local definition in the transaction:
+ * a clause that is erased in a transaction remains visible in it if
+ * it is not erased using the transaction.
+ */
+
+void
+eraseStaleLocalClauses(DECL_LD)
+{ unsigned int tid = LD->thread.info->pl_tid;
+
+  LD->clauses.local.stale_clauses = false;	/* before we scan */
+  for(DefinitionChain ch = LD->thread.local_definitions; ch; ch = ch->next)
+  { Definition master = ch->definition;
+    Definition def;
+
+    if ( master &&
+	 (def=getProcDefinitionForThread(master, tid)) &&
+	 def->impl.clauses.number_of_clauses > 0 &&
+	 isStaleLocalDefinition(master, def) )
+    { LOCKDEF(def);
+      removeClausesPredicate(def, 0, false);
+      UNLOCKDEF(def);
+    }
+  }
+}
+
+void
+dropStaleLocalDefinitions(DECL_LD)
+{ if ( LD->transaction.generation || LD->clauses.local.active )
+    return;
+
+  if ( LD->clauses.local.stale_clauses )
+    eraseStaleLocalClauses();
+
+  TablePP ddis = newHTablePP(16);
+  Definition walking = LD->thread.info->access.predicate;
+  unsigned int tid = LD->thread.info->pl_tid;
+  bool left = false;
+  size_t visited = 0;
+
+  LD->clauses.local.stale = false;	/* before we scan */
+  LD->clauses.local.stale_pending = 0;
+  LD->clauses.local.active = true;
+  for(DefinitionChain ch = LD->thread.local_definitions; ch; ch = ch->next)
+  { Definition master = ch->definition;
+    Definition def;
+
+    visited++;
+
+    if ( master &&
+	 (def=getProcDefinitionForThread(master, tid)) &&
+	 isStaleLocalDefinition(master, def) )
+    { if ( def == walking )
+      { left = true;
+      } else
+      { DirtyDefInfo ddi = ddi_new(def);
+
+	ddi_reset(ddi);
+	addNewHTablePP(ddis, def, ddi);
+      }
+    }
+  }
+
+  if ( ddis->size > 0 )
+  { markLocalPredicateAccess(ddis);
+
+    DefinitionChain *chp = &LD->thread.local_definitions;
+    DefinitionChain ch;
+
+    while( (ch=*chp) )
+    { Definition master = ch->definition;
+      Definition def;
+      DirtyDefInfo ddi;
+
+      if ( master &&
+	   (def=getProcDefinitionForThread(master, tid)) &&
+	   (ddi=lookupHTablePP(ddis, def)) )
+      { if ( ddi->count == 0 )		/* not accessed */
+	{ dropLocalDefinition(chp);	/* unlinks `ch` */
+	  continue;
+	}
+	left = true;
+      }
+      chp = &ch->next;
+    }
+
+    FOR_TABLE(ddis, n, v)
+    { (void)n;
+      PL_free(val2ptr(v));
+    }
+  }
+  destroyHTablePP(ddis);
+  visited /= LDEF_DROP_RATIO;
+  if ( visited > UINT_MAX )
+    visited = UINT_MAX;
+  LD->clauses.local.stale_threshold = ( visited > LDEF_DROP_MIN
+					  ? (unsigned int)visited
+					  : LDEF_DROP_MIN );
+  LD->clauses.local.active = false;
+  if ( left )
+    LD->clauses.local.stale = true;
+}
+
+
 /* Reclaim the erased clauses of our thread-local predicates.  Returns
  * the number of clauses removed.
  */
@@ -4070,6 +4344,9 @@ localClauseGC(DECL_LD)
   { postponeLocalClauseGC();
     return 0;
   }
+
+  if ( LD->clauses.local.stale )
+    dropStaleLocalDefinitions();
 
   TablePP ddis = newHTablePP(16);
   Definition walking = LD->thread.info->access.predicate;
@@ -4148,6 +4425,18 @@ localClauseGC(DECL_LD)
    freed by clause GC, but clause GC no longer considers the definition
    after its clauses are gone.  As the collector verifies that no
    thread references the definition, unallocDefinition() may free it.
+
+   The definition of an abolished thread-local predicate has a vector
+   with the local definitions of the threads that did not yet drop
+   theirs and it may have an empty event list (see resetProcedure()).
+   A thread refers to the definition from its list of local definitions
+   and from there to the vector.  So, we keep the procedure as long as
+   there are local definitions.  A thread can only add one while it
+   protects the procedure, which the marking finds.  As it may drop
+   this protection after adding its local definition, we check for
+   local definitions again after marking.  If we are the gc thread we
+   ask the owners to drop their local definition.  Otherwise the thread
+   that abolished the predicate did so.
 */
 
 static bool
@@ -4158,6 +4447,16 @@ isPristineStub(Definition def)
 	   LOAD_SEQ_CST(def->clause_refs) <= 1 &&
 	   !(def->events && def->events->head) &&
 	   !def->tabling );
+}
+
+static inline bool
+usedLocalDefinitions(Definition def, bool drop)
+{
+#ifdef O_ENGINES
+  return hasLocalDefinitions(def, drop ? LDEF_DROP_NOW : LDEF_KEEP);
+#else
+  return false;
+#endif
 }
 
 /* `marking` maps both the definition and the procedure of candidates
@@ -4274,6 +4573,7 @@ collectVolatileProcedures(void)
 
   list = takeProcedureCandidates();
   TablePP marking = newHTablePP(64);
+  bool drop = gcByGCThread();
   for(c=list; c; c=next)
   { Procedure proc = c->procedure;
     unsigned int flags = LOAD_SEQ_CST(proc->flags);
@@ -4282,6 +4582,7 @@ collectVolatileProcedures(void)
     if ( (flags&PROC_VOLATILE) &&
 	 LOAD_SEQ_CST(proc->references) == 0 &&
 	 isPristineStub(proc->definition) &&
+	 !usedLocalDefinitions(proc->definition, drop) &&
 	 COMPARE_AND_SWAP_UINT(&proc->flags, flags, flags|PROC_DESTROY) &&
 	 !keepReferencedProcedure(proc) )
     { addNewHTablePP(marking, proc->definition, c);
@@ -4310,6 +4611,9 @@ collectVolatileProcedures(void)
     { Procedure proc = c->procedure;
 
       next = c->next;
+      if ( (LOAD_SEQ_CST(proc->flags)&PROC_DESTROY) &&
+	   usedLocalDefinitions(proc->definition, false) )
+	ATOMIC_AND(&proc->flags, ~PROC_DESTROY);
       if ( (LOAD_SEQ_CST(proc->flags)&PROC_DESTROY) )
       { if ( proc->source_no )		/* see destroyTemporaryModule() */
 	  addBuffer(&srcfiles, proc->source_no, size_t);
@@ -4407,7 +4711,7 @@ pl_garbage_collect_clauses(void)
   if ( gcCodeLevel() == GC_CODE_FALSE )	/* flag gc_code */
     return true;
 
-  if ( HAS_LD && LD->clauses.local.erased )
+  if ( HAS_LD && (LD->clauses.local.erased || LD->clauses.local.stale) )
     localClauseGC();
 
   if ( GD->procedures.dirty->size > 0 &&
@@ -4614,6 +4918,11 @@ Both happen under LOCKDEF() of its definition.  We therefore check that
 the procedure is still undefined while holding LOCKDEF() of the old
 definition.  If it was defined, we leave it alone.  See also
 assertDefinition_().  We do not call Prolog while holding the locks.
+
+(**) The old definition may be an abolished thread-local predicate for
+which threads still have a local definition.  These threads refer to it,
+so it must linger.  The local definitions keep the module (see
+localiseDefinition()).
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 Definition
@@ -4662,6 +4971,13 @@ found:
 
     if ( unshareDefinition(odef) == 0 )
     {
+#ifdef O_ENGINES
+      if ( hasLocalDefinitions(odef, LDEF_KEEP) ) /* See (**) */
+      { lingerDefinition(odef);
+	UNLOCKMODULE(m);
+	return def;
+      }
+#endif
 #ifdef O_PLMT
       PL_LOCK(L_THREAD);
       if ( (GD->statistics.threads_created -
@@ -5893,7 +6209,8 @@ setThreadLocalDefinition(Definition def, bool val)
       return PL_error(NULL, 0, NULL, ERR_MODIFY_STATIC_PREDICATE, def);
     }
 
-    def->impl.local.local = new_ldef_vector();
+    if ( !def->impl.local.local )	/* else it was thread-local before */
+      def->impl.local.local = new_ldef_vector();
     MEMORY_RELEASE();
     set(def, P_DYNAMIC|P_TRANSACT|P_VOLATILE|P_THREAD_LOCAL);
     def->codes = SUPERVISOR(thread_local);
@@ -6079,7 +6396,8 @@ PRED_IMPL("$get_clause_attribute", 3, get_clause_attribute, 0)
   } else if ( a == ATOM_erased )
   { atom_t erased;
 
-    if ( visibleClause(clause, generationFrame(environment_frame)) )
+    if ( rc > 0 &&			/* see staleLocalClause() */
+	 visibleClause(clause, generationFrame(environment_frame)) )
       erased = ATOM_false;
     else
       erased = ATOM_true;
@@ -6388,21 +6706,19 @@ PRED_IMPL("$local_definitions", 2, local_definitions, PL_FA_TRANSPARENT)
 
       for(tid=bs; tid<end; tid++)
       { if (  d0[tid] )
-	{ Definition ldef;
+	{ ssize_t cc;
 	  bool rc = true;
 
 	  PL_LOCK(L_THREAD);
-	  if ( (ldef = d0[tid]) )
-	  { int cc = ldef->impl.clauses.number_of_clauses;
-	    if ( cc && (rc=PL_unify_list(list, pair, list)) )
-	    { PL_thread_info_t *info = GD->thread.threads[tid];
+	  cc = localDefinitionClauseCount(def, tid);
+	  if ( cc > 0 && (rc=PL_unify_list(list, pair, list)) )
+	  { PL_thread_info_t *info = GD->thread.threads[tid];
 
-	      rc = ( PL_put_variable(tit) &&
-		     unify_thread_id(tit, info) &&
-		     PL_unify_term(pair, PL_FUNCTOR, FUNCTOR_minus2,
-                                             PL_TERM, tit,
-					     PL_INT, cc) );
-	    }
+	    rc = ( PL_put_variable(tit) &&
+		   unify_thread_id(tit, info) &&
+		   PL_unify_term(pair, PL_FUNCTOR, FUNCTOR_minus2,
+					   PL_TERM, tit,
+					   PL_INT64, (int64_t)cc) );
 	  }
 	  PL_UNLOCK(L_THREAD);
 	  if ( !rc )

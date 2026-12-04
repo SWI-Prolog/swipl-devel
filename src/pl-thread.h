@@ -548,7 +548,10 @@ static inline	PL_local_data_t *acquire_ldata(DECL_LD PL_thread_info_t *info);
 
 #if USE_LD_MACROS
 #define localiseDefinition(def)		LDFUNC(localiseDefinition, def)
+#define renewLocalDefinition(def, local) LDFUNC(renewLocalDefinition, def, local)
+#define dropLocalDefinition(chp)	LDFUNC(dropLocalDefinition, chp)
 #define isOwnLocalDefinition(def)	LDFUNC(isOwnLocalDefinition, def)
+#define isStaleOwnLocalDefinition(def)	LDFUNC(isStaleOwnLocalDefinition, def)
 #define unify_thread_id(id, info)	LDFUNC(unify_thread_id, id, info)
 #endif /*USE_LD_MACROS*/
 #define LDFUNC_DECLARATIONS
@@ -570,11 +573,19 @@ void		executeThreadSignals(int sig);
 foreign_t	pl_attach_xterm(term_t in, term_t out);
 bool		attachConsole(void);
 Definition	localiseDefinition(Definition def);
+bool		renewLocalDefinition(Definition def, Definition local);
 LocalDefinitions new_ldef_vector(void);
 void		free_ldef_vector(LocalDefinitions ldefs);
 void		cleanupLocalDefinitions(PL_local_data_t *ld);
 void		destroyLocalDefinitions(Definition def);
+bool		hasLocalDefinitions(Definition def, int drop);
+#define LDEF_KEEP	0		/* hasLocalDefinitions(): only test */
+#define LDEF_DROP	1		/* ask the owners to drop it */
+#define LDEF_DROP_NOW	2		/* same, without batching requests */
+void		dropLocalDefinition(DefinitionChain *chp);
 bool		isOwnLocalDefinition(Definition local);
+bool		isStaleOwnLocalDefinition(Definition local);
+ssize_t		localDefinitionClauseCount(Definition def, size_t tid);
 bool		PL_mutex_lock(struct pl_mutex *m) WUNUSED;
 bool		PL_mutex_unlock(struct pl_mutex *m);
 void		cleanupThreads(void);
