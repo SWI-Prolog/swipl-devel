@@ -367,6 +367,16 @@ cp_from(1).
 cp_from(2).
 cp_from(X) :- X > 2.
 
+:- dynamic
+	cp_rule/1, cp_rule_copy/1.
+
+cp_rule(X) :- X > 2, succ(X, _).
+
+set_break(Head, Ref, PC) :-
+	clause(Head, _, Ref),
+	once('$break_pc'(Ref, PC, _)),
+	'$break_at'(Ref, PC, true).
+
 %   Copies are accounted in the module and freed after they are
 %   retracted.
 
@@ -378,6 +388,12 @@ test(program_size, S1 == S0) :-
 	copy_predicate_clauses(cp_from(_), cp_to(_)),
 	retractall(cp_to(_)),
 	module_property(M, program_size(S1)).
+test(breakpoint,			% copy has no D_BREAK
+     [ setup(set_break(cp_rule(_), Ref, PC)),
+       cleanup('$break_at'(Ref, PC, false))
+     ]) :-
+	copy_predicate_clauses(cp_rule(_), cp_rule_copy(_)),
+	cp_rule_copy(3).
 test(free_copies,
      [ setup(stop_gc_thread(Old)),
        cleanup(set_prolog_gc_thread(Old)),

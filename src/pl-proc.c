@@ -6123,10 +6123,8 @@ PRED_IMPL("copy_predicate_clauses", 2, copy_predicate_clauses, PL_FA_TRANSPARENT
   { Clause cl = cref->value.clause;
 
     if ( visibleClause(cl, generation) )
-    { size_t size = sizeofClause(cl->code_size);
-      Clause copy = PL_malloc_atomic(size);
+    { Clause copy = dupClause(cl);
 
-      memcpy(copy, cl, size);
       copy->flags &= ~(CL_DEF_REF|CL_ERASED|DBREF_CLAUSE|DBREF_ERASED_CLAUSE);
       copy->references = 0;
       copy->tr_erased_no = 0;

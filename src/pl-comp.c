@@ -10157,6 +10157,32 @@ clearBreakPointsClause(Clause clause)
 }
 
 
+/* dupClause() returns a copy of `clause` without its breakpoints: the
+   copy has the instructions that the breakpoints replaced.  We hold
+   L_BREAK to stop breakpoints from being set or cleared while we copy.
+*/
+
+Clause
+dupClause(Clause clause)
+{ size_t size = sizeofClause(clause->code_size);
+  Clause copy = PL_malloc_atomic(size);
+
+  PL_LOCK(L_BREAK);
+  memcpy(copy, clause, size);
+  if ( breakTable && ison(clause, HAS_BREAKPOINTS) )
+  { FOR_TABLE(breakTable, name, value)
+    { BreakPoint bp = val2ptr(value);
+      if ( bp->clause == clause )
+	copy->codes[bp->offset] = bp->saved_instruction;
+    }
+    copy->flags &= ~HAS_BREAKPOINTS;
+  }
+  PL_UNLOCK(L_BREAK);
+
+  return copy;
+}
+
+
 code
 replacedBreakUnlocked(Code PC)
 { GET_LD
