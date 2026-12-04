@@ -1730,6 +1730,8 @@ destroyLocalDefinition(Definition def, size_t tid)
 
   local = v->blocks[idx][tid];
   v->blocks[idx][tid] = NULL;
+  local->tabling = NULL;		/* owned by `def` */
+  local->events  = NULL;		/* idem */
   destroyDefinition(local);
 }
 #endif
