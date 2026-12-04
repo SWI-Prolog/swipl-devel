@@ -52,7 +52,9 @@ test_trace_redo_abort :-
               ]).
 
 :- begin_tests(trace_redo_abort,
-               [ condition(current_prolog_flag(threads, true))
+               [ condition(current_prolog_flag(threads, true)),
+                 setup(add_trace_hook(Ref)),
+                 cleanup(erase(Ref))
                ]).
 
 test(retract, Status == exception(unwind(abort))) :-
@@ -97,10 +99,15 @@ goal(retract, X) :-
 goal(clause, X) :-
     clause(rap_fact(X), true).
 
-:- multifile
-    user:prolog_trace_interception/4.
+%   The hook is asserted for the duration of the tests, so it does not
+%   affect tests that run later in the same process.
 
-user:prolog_trace_interception(Port, Frame, _Choice, continue) :-
+add_trace_hook(Ref) :-
+    asserta((user:prolog_trace_interception(Port, Frame, Choice, Action) :-
+                 intercept(Port, Frame, Choice, Action)),
+            Ref).
+
+intercept(Port, Frame, _Choice, continue) :-
     nb_current(rap_stop, stop(Parent, Name, StopPort)),
     (   port_name(Port, StopPort),
         prolog_frame_attribute(Frame, goal, Goal),
