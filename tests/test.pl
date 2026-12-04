@@ -2138,17 +2138,18 @@ test_packages(Options) :-
     option(packages(true), Options),
     !,
     concurrent_forall(
-        find_package_test(Pkg, TestName, PkgScript, Goal, Options, PkgDir),
-        run_pkg_test(Pkg, TestName, PkgScript, Goal, Options, PkgDir),
+        find_package_test(Pkg, TestName, PkgScript, Goal, PkgOptions, PkgDir),
+        run_pkg_test(Pkg, TestName, PkgScript, Goal, PkgOptions, PkgDir),
         [ threads(8)
         ]).
 test_packages(Options) :-
     option(package(Pkg), Options),
     !,
     (   is_pkg(Pkg)
-    ->  forall(find_package_test(Pkg, TestName, PkgScript, Goal, Options,
+    ->  forall(find_package_test(Pkg, TestName, PkgScript, Goal, PkgOptions,
                                  PkgDir),
-               run_pkg_test(Pkg, TestName, PkgScript, Goal, Options, PkgDir))
+               run_pkg_test(Pkg, TestName, PkgScript, Goal, PkgOptions,
+                            PkgDir))
     ;   existence_error(package, Pkg)
     ).
 test_packages(_).
