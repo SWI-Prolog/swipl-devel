@@ -286,6 +286,56 @@ PRED_IMPL("prolog_listen", 3, prolog_listen, META)
 }
 
 
+static void
+free_event_callback(event_callback *cb)
+{ if ( !cb->function && cb->closure.term )
+    free_fastheap(cb->closure.term);
+  if ( cb->name )
+    PL_unregister_atom(cb->name);
+
+  PL_free(cb);
+}
+
+/* Remove `cb`, whose predecessor is `prev`, from `list`.  The caller
+   holds the lock of the list.  As this lock is recursive, we may be
+   called from one of the callbacks while call_event_list() walks the
+   list, e.g., if the callback calls prolog_unlisten/2 or abolishes
+   the predicate.  In that case the walk may be at `cb`, so we leave
+   it intact and call_event_list() frees it when it is done.
+*/
+
+static void
+remove_event_callback(event_list *list, event_callback *prev,
+		      event_callback *cb)
+{ if ( prev )
+    prev->next = cb->next;
+  else
+    list->head = cb->next;
+  if ( list->tail == cb )
+    list->tail = prev;
+
+  if ( list->calling )
+  { cb->flags |= EV_CALLBACK_REMOVED;
+    cb->removed = list->removed;
+    list->removed = cb;
+  } else
+  { free_event_callback(cb);
+  }
+}
+
+static void
+free_removed_callbacks(event_list *list)
+{ event_callback *cb, *next;
+
+  cb = list->removed;
+  list->removed = NULL;
+  for(; cb; cb = next)
+  { next = cb->removed;
+    free_event_callback(cb);
+  }
+}
+
+
 static
 PRED_IMPL("prolog_unlisten", 2, prolog_unlisten, 0)
 { PRED_LD
@@ -317,14 +367,7 @@ PRED_IMPL("prolog_unlisten", 2, prolog_unlisten, 0)
 	{ if ( proc )
 	  { if ( ev->procedure->definition == proc->definition )
 	    { delete:
-	      if ( prev )
-	      { prev->next = ev->next;
-	      } else
-	      { list->head = ev->next;
-		if ( !list->head )
-		  list->tail = NULL;
-	      }
-	      free_event_callback(ev);
+	      remove_event_callback(list, prev, ev);
 	      continue;
 	    }
 	  } else if ( ev->closure.term )
@@ -366,14 +409,21 @@ register_event_function(event_list **list, atom_t name,
 }
 
 
-static void
-free_event_callback(event_callback *cb)
-{ if ( !cb->function && cb->closure.term )
-    free_fastheap(cb->closure.term);
-  if ( cb->name )
-    PL_unregister_atom(cb->name);
+/* Remove all callbacks from `list`.  As prolog_unlisten/2, this waits
+   for other threads that are calling the callbacks.  So, the caller
+   cannot hold locks that a callback may need.
+*/
 
-  PL_free(cb);
+void
+clear_event_list(event_list *list)
+{ event_callback *cb, *next;
+
+  LOCK_LIST(list);
+  for(cb = list->head; cb; cb = next)
+  { next = cb->next;
+    remove_event_callback(list, NULL, cb);
+  }
+  UNLOCK_LIST(list);
 }
 
 void
@@ -388,6 +438,7 @@ destroy_event_list(event_list **listp)
     { next = cb->next;
       free_event_callback(cb);
     }
+    free_removed_callbacks(list);
     DELETE_LIST_LOCK(list);
     PL_free(list);
   }
@@ -416,8 +467,11 @@ call_event_list(DECL_LD event_list *list, int argc, term_t argv)
   { event_callback *ev;
 
     LOCK_LIST(list);
+    list->calling++;			/* see remove_event_callback() */
     for(ev = list->head; ev; ev = ev->next)
-    { if ( ev->function )
+    { if ( ison(ev, EV_CALLBACK_REMOVED) )
+	continue;
+      if ( ev->function )
       { if ( ison(ev, EV_CALLBACK_VOID) )
 	{ assert(argc >= ev->argc);
 	  switch(ev->argc)
@@ -465,6 +519,8 @@ call_event_list(DECL_LD event_list *list, int argc, term_t argv)
       if ( !rc && PL_exception(0) )
 	break;
     }
+    if ( --list->calling == 0 && list->removed )
+      free_removed_callbacks(list);
     UNLOCK_LIST(list);
   }
 

@@ -78,7 +78,7 @@ finding source files, etc.
 
 #define LDFUNC_DECLARATIONS
 
-static void	resetProcedure(Procedure proc, bool isnew);
+static bool	resetProcedure(Procedure proc, bool isnew);
 static bool	abolishedProcedure(Procedure proc);
 static void	unvolatileProcedure(Procedure proc);
 static void	freeOrphanProcedure(Procedure proc);
@@ -1158,11 +1158,20 @@ unreferenced dynamic predicate and if this is   a  predicate that has no
 clause-list. Such predicates can't be active  and can't become active as
 that requires clauses which, even under  MT,   can  only  be added after
 locking the L_PREDICATE mutex.
+
+(*) A thread may be calling the listeners  of the predicate, which may be
+us if a listener abolishes the predicate.   So, we cannot destroy the
+event list here and can  only  remove   its  listeners.  This requires the
+lock of the list, which we cannot take while holding L_PREDICATE: a
+listener is called holding the lock of the list.  So, we return true and
+our caller calls clearEventsProcedure() after unlocking the definition.
+The list is freed with the definition.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-static void
+static bool
 resetProcedure(Procedure proc, bool isnew)
 { Definition def = proc->definition;
+  bool events = false;
 
   if ( (ison(def, P_DYNAMIC) /*&& def->references == 0*/) ||
        !def->impl.any.defined )
@@ -1181,13 +1190,27 @@ resetProcedure(Procedure proc, bool isnew)
   } while(!COMPARE_AND_SWAP_UINT64(&def->flags, flags0, flags));
 
   def->impl.clauses.number_of_clauses = 0;
-  if ( def->events )
-    destroy_event_list(&def->events);
+  if ( def->events )			/* see (*) */
+    events = true;
   if ( def->tabling )
     tbl_reset_tabling_attributes(def);
 
   deleteIndexes(def, &def->impl.clauses, isnew);
   freeCodesDefinition(def, !isnew);
+
+  return events;
+}
+
+/* Remove the listeners of `def` that resetProcedure() left.  Called
+   after unlocking `def`.
+*/
+
+static void
+clearEventsProcedure(Definition def)
+{ event_list *list;
+
+  if ( (list=def->events) )
+    clear_event_list(list);
 }
 
 
@@ -2549,6 +2572,7 @@ assertDynamicProcedure(DECL_LD Procedure proc, Clause clause, ClauseRef where)
 bool
 abolishProcedure(Procedure proc, Module module)
 { Definition def = proc->definition;
+  bool events = false;
 
   DEBUG(MSG_PROC, Sdprintf("abolishProcedure(%s)\n", predicateName(def)));
 
@@ -2568,7 +2592,7 @@ abolishProcedure(Procedure proc, Module module)
       lingerDefinition(odef);
   } else if ( ison(def, P_FOREIGN) )	/* foreign: make normal */
   { def->impl.clauses.first_clause = def->impl.clauses.last_clause = NULL;
-    resetProcedure(proc, true);
+    events = resetProcedure(proc, true);
   } else if ( ison(def, P_THREAD_LOCAL) )
   { UNLOCKDEF(def);
     return PL_error(NULL, 0, NULL, ERR_PERMISSION_PROC,
@@ -2576,12 +2600,14 @@ abolishProcedure(Procedure proc, Module module)
   } else				/* normal Prolog procedure */
   { removeClausesPredicate(def, 0, false);
     setDynamicDefinition_unlocked(def, false);
-    resetProcedure(proc, false);
+    events = resetProcedure(proc, false);
   }
 
   bool candidate = abolishedProcedure(proc); /* serialized by LOCKDEF() */
   DEBUG(CHK_SECURE, checkDefinition(def));
   UNLOCKDEF(def);
+  if ( events )
+    clearEventsProcedure(def);
   if ( candidate )
   { GET_LD
     considerProcedureGC();		/* may start the gc thread */
@@ -4022,7 +4048,7 @@ isPristineStub(Definition def)
 	   (def->flags&~TRACE_ME) == 0 &&
 	   def->shared == 1 &&
 	   LOAD_SEQ_CST(def->clause_refs) <= 1 &&
-	   !def->events &&
+	   !(def->events && def->events->head) &&
 	   !def->tabling );
 }
 
