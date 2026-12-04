@@ -65,6 +65,7 @@ finding source files, etc.
 #if USE_LD_MACROS
 #define	visibleProcedure(f, m)		LDFUNC(visibleProcedure, f, m)
 #define	registerDirtyDefinition(def)	LDFUNC(registerDirtyDefinition, def)
+#define	markDirtyDefinition(def)	LDFUNC(markDirtyDefinition, def)
 #define pinProcedure(m, f, p, c)	LDFUNC(pinProcedure, m, f, p, c)
 #define lookupProcTable(m, f)		LDFUNC(lookupProcTable, m, f)
 #define visibleProcedureNoPin(f, m)	LDFUNC(visibleProcedureNoPin, f, m)
@@ -87,6 +88,7 @@ static Procedure visibleProcedure(functor_t f, Module m);
 static int	isDefinedOrAutoloadProcedure(Procedure proc);
 static bool	setDynamicDefinition_unlocked(Definition def, bool isdyn);
 static void	registerDirtyDefinition(Definition def);
+static void	markDirtyDefinition(Definition def);
 #define registerErasedClauses(def, n) LDFUNC(registerErasedClauses, def, n)
 static void	registerErasedClauses(Definition def, size_t n);
 static void	unregisterDirtyDefinition(Definition def);
@@ -2676,6 +2678,20 @@ represent tries.
 concurrent abolish/1, it is already invisible.  Moving its erased
 generation to the next generation would make it visible again until we
 update the global generation.
+
+(**) A predicate that has an erased clause in its clause list must be
+registered as dirty.  Goals skip the generation tests for a static
+predicate that is not registered (see is_clean_definition()), and clause
+GC only protects what is visible at the generations it marks.  So, we
+register the predicate while we hold the predicate lock.  If we would do
+so after releasing the lock, abolish/1, which erases no clauses if we
+erased the last one and therefore does not register the predicate, can
+make the predicate static in between.  A goal that started before, e.g.,
+retract/1, then gets our clause without a generation test and uses it
+while clause GC, which does not find it visible in any generation it
+marked, reclaims it.  The clauses of a local definition of a thread-local
+predicate are reclaimed by their owner (see registerErasedClauses()) and
+a local definition is always dynamic.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 bool
@@ -2715,6 +2731,8 @@ retract_clause(DECL_LD Clause clause, gen_t generation)
 
   DEBUG(CHK_SECURE, checkDefinition(def));
   waitIndexFills(def);
+  if ( isoff(def, P_LOCALISED) )	/* see (**) */
+    markDirtyDefinition(def);
   set(clause, CL_ERASED);
   setLastErased(def, clause->generation.erased);
   deleteActiveClauseFromIndexes(def, clause); /* just updates "dirtyness" */
@@ -3699,8 +3717,13 @@ that if a predicate is  registered   dirty  before clause-gc starts, the
 oldest generation is 0 and thus no clause reference will be collected.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
+/* Add `def` to the dirty predicates.  This is the part of
+   registerDirtyDefinition() that may be called holding the predicate
+   lock.
+*/
+
 static void
-registerDirtyDefinition(DECL_LD Definition def)
+markDirtyDefinition(DECL_LD Definition def)
 { if ( unlikely(GD->halt.cleaning == CLN_DATA) )
     return;
 
@@ -3714,6 +3737,14 @@ registerDirtyDefinition(DECL_LD Definition def)
     { PL_free(ddi);			/* someone else did this */
     }
   }
+}
+
+static void
+registerDirtyDefinition(DECL_LD Definition def)
+{ if ( unlikely(GD->halt.cleaning == CLN_DATA) )
+    return;
+
+  markDirtyDefinition(def);
   if ( !isSignalledGCThread(SIG_CLAUSE_GC) &&	/* already asked for */
        !GD->clauses.cgc_active &&	/* currently running */
        considerClauseGC() )
