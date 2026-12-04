@@ -177,6 +177,19 @@ test(abolish_dynamic) :-
            )),
     collect(P1),
     assertion(P1 < P0+100).
+test(unlisten_erase) :-                 % an empty erase hook list
+    prolog_listen(erase, pgc_erased),
+    prolog_unlisten(erase, pgc_erased),
+    collect(P0),
+    forall(between(1, 5000, I),
+           ( atom_concat(pgc_ule_, I, N),
+             G =.. [N, I],
+             assertz(pgc_ab:G),
+             retract(pgc_ab:G),
+             abolish(pgc_ab:N/1)
+           )),
+    collect(P1),
+    assertion(P1 < P0+100).
 test(abolish_reassert, X == 2) :-
     assertz(pgc_ab:pgc_abr(1)),
     abolish(pgc_ab:pgc_abr/1),
@@ -227,6 +240,8 @@ test(abolish_threads, [true, condition(current_prolog_flag(threads, true))]) :-
 
 in_module(M:G) :-
     call(M:G).
+
+pgc_erased(_).
 
 collect(Predicates) :-
     garbage_collect_clauses,

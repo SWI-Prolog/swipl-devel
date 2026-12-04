@@ -604,9 +604,7 @@ sendDelayedEvents(bool noerror)
 
 bool
 PL_call_event_hook(pl_event_type ev, ...)
-{ event_list **listp = event_list_location(ev);
-
-  if ( *listp && GD->halt.cleaning != CLN_DATA )
+{ if ( hasEventHook(ev) && GD->halt.cleaning != CLN_DATA )
   { va_list args;
     bool rc;
 
