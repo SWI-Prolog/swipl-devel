@@ -2417,6 +2417,10 @@ the import came first, we raise a permission error.  See autoImport().
 definitions of the threads.  The clause may have been created for the
 global definition, e.g., if it is loaded from a .qlf file.  We make it a
 clause of our local definition.  See localiseClause().
+
+thread_local/1 may also have made the predicate thread-local since the
+clause was compiled or since the caller fetched `def`.  As if
+thread_local/1 came first, we add the clause to our local definition.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #define AD_DYNAMIC 0x1			/* assert/1: make dynamic */
@@ -2486,6 +2490,18 @@ assertDefinition_(DECL_LD Definition def, Clause clause, ClauseRef where,
 #endif
 
   LOCKDEF(def);
+#ifdef O_ENGINES
+  if ( unlikely(ison(def, P_THREAD_LOCAL)) )		/* See (******) */
+  { UNLOCKDEF(def);
+    def = getLocalProcDefinition(def);
+    if ( clause->predicate != def )
+      localiseClause(clause, def);
+    argKey(clause->codes, def->impl.clauses.primary_index, &key);
+    cref->d.key = key;
+    clause->generation.created = max_generation(def);
+    LOCKDEF(def);
+  }
+#endif
   if ( proc && unlikely(def != proc->definition) &&	/* See (*****) */
        isoff(def, P_LOCALISED) )
   { UNLOCKDEF(def);
@@ -5826,6 +5842,19 @@ setDynamicDefinition(Definition def, bool isdyn)
 
   return rc;
 }
+
+/* thread_local/1.  We change the definition in place.  Other threads
+   may be using `def` as a normal predicate, e.g., they are about to
+   walk its clause list, add a clause to it or create its supervisor:
+
+     - The clause list remains valid and empty.  The vector of local
+       definitions is not part of it (see impl_local).
+     - A thread that adds a clause does so holding LOCKDEF().  If it
+       comes first we raise an error, as we do if `def` already has
+       clauses.  Else it adds the clause to its local definition.  See
+       assertDefinition_().
+     - See createSupervisor().
+*/
 
 bool
 setThreadLocalDefinition(Definition def, bool val)

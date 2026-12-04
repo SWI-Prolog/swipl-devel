@@ -184,6 +184,20 @@ isVolatileProcedure(Procedure proc)
 { return (LOAD_SEQ_CST(proc->flags)&(PROC_VOLATILE|PROC_DESTROY)) != 0;
 }
 
+/* True if `def` has clauses or a foreign function or is the global
+   definition of a thread-local predicate, whose clauses are in the
+   local definitions (see impl_local).
+*/
+
+static inline bool
+hasImplDefinition(Definition def)
+{ return ( def->impl.any.defined
+#ifdef O_ENGINES
+	   || ison(def, P_THREAD_LOCAL)
+#endif
+	 );
+}
+
 		 /*******************************
 		 *	INLINE DEFINITIONS	*
 		 *******************************/

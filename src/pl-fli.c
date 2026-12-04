@@ -5347,7 +5347,7 @@ bindForeign(Module m, const char *name, int arity, Func f, int flags)
     return NULL;
   }
   def = proc->definition;
-  if ( def->module != m || def->impl.any.defined )
+  if ( def->module != m || hasImplDefinition(def) )
   { DEBUG(MSG_PROC, Sdprintf("Abolish %s from %s\n",
 			     procedureName(proc), PL_atom_chars(m->name)));
     abolishProcedure(proc, m);

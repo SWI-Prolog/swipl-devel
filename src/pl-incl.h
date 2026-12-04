@@ -1614,11 +1614,6 @@ typedef struct impl_wrapped
   Code		supervisor;		/* Supervisor to use */
 } impl_wrapped, *ImplWrapped;
 
-typedef struct impl_local
-{ arg_info     *args;			/* Meta and indexing info */
-  LocalDefinitions local;		/* P_THREAD_LOCAL predicates */
-} impl_local, *ImplLocal;
-
 typedef struct clause_list
 { arg_info     *args;			/* Meta and indexing info */
   ClauseRef	first_clause;		/* clause list of procedure */
@@ -1633,6 +1628,19 @@ typedef struct clause_list
   iarg_t	jiti_tried;		/* number of times we tried to find */
   iarg_t	primary_index;		/* Index used to link clauses */
 } clause_list, *ClauseList;
+
+/* The global definition of a thread-local predicate.  The clauses are
+   in the local definitions of the threads.  The vector of local
+   definitions does not share memory with the clause list or any other
+   implementation.  This way, a definition can be made thread-local
+   (thread_local/1) in place: a thread that got the definition before
+   it was made thread-local finds an empty clause list.
+*/
+
+typedef struct impl_local
+{ clause_list	clauses;		/* Always empty */
+  LocalDefinitions local;		/* Vector of local definitions */
+} impl_local, *ImplLocal;
 
 typedef struct clause_ref
 { ClauseRef	next;			/* Next in list */

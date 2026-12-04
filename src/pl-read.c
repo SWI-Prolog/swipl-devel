@@ -7017,7 +7017,7 @@ read_clause(DECL_LD IOSTREAM *s, term_t term, term_t options)
 
   comment_hook = _PL_predicate("comment_hook", 4, "prolog",
 			       &GD->procedures.comment_hook4);
-  process_comment = (comment_hook->definition->impl.any.defined != NULL);
+  process_comment = hasImplDefinition(comment_hook->definition);
 
   if ( !(fid=PL_open_foreign_frame()) )
     return false;

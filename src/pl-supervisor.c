@@ -448,6 +448,10 @@ createUndefSupervisor(Definition def)
    supervisor of the local definition.  We get here if the supervisor
    was reset (see freeCodesDefinition()) and S_VIRGIN did not localise
    the definition, which it only does in the multi-threaded version.
+   We also get here if thread_local/1, which changes a definition in
+   place, made the predicate thread-local after a thread got the
+   definition and before it asks for the supervisor, e.g., from
+   S_VIRGIN.
 */
 
 Code

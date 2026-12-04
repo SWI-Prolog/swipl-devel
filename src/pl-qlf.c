@@ -1454,7 +1454,7 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 
   def = proc->definition;
   if ( !skip && state->currentSource )
-  { if ( def->impl.any.defined )
+  { if ( hasImplDefinition(def) )
     { if ( !redefineProcedure(proc, state->currentSource, DISCONTIGUOUS_STYLE) )
       { bool rc = printMessage(ATOM_error, exception_term);
 	(void)rc;

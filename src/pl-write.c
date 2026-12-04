@@ -45,6 +45,7 @@
 #include "pl-wam.h"
 #include "pl-prims.h"
 #include "pl-modul.h"
+#include "pl-proc.h"
 #include "pl-setup.h"
 #include "pl-nt.h"
 #include <wchar.h>
@@ -2006,7 +2007,7 @@ callPortray(term_t arg, int prec, write_options *options)
   { pred = _PL_predicate("call", 3, "user", &GD->procedures.call3);
   } else
   { pred = _PL_predicate("portray", 1, "user", &GD->procedures.portray);
-    if ( !pred->definition->impl.any.defined )
+    if ( !hasImplDefinition(pred->definition) )
       return false;
   }
 

@@ -2100,7 +2100,7 @@ find_modules_with_defs(DECL_LD Module m, int count, defm_target targets[],
   { Procedure proc;
 
     if ( (proc = isCurrentProcedure(targets[i].functor, m)) &&
-	 proc->definition->impl.any.defined )
+	 hasImplDefinition(proc->definition) )
     { if ( !found )
       { found = true;
 	PL_put_variable(plist);
