@@ -972,6 +972,7 @@ static void
 delayedDestroyDefinition(Definition def)
 { DEBUG(MSG_PRED_COUNT, Sdprintf("Delayed unalloc %s at %p\n",
 				 predicateName(def), def));
+  MEMORY_ACQUIRE();			/* sync with destroyDefinition() */
   assert(def->module == NULL);
   if ( def->impl.clauses.first_clause == NULL ||
        GD->halt.cleaning == CLN_DATA )
