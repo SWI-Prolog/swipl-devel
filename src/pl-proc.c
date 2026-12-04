@@ -2412,6 +2412,11 @@ fetched `def`, e.g., by autoImport() importing the predicate.  Adding the
 clause would add it to a definition that is no longer used or, if `def`
 was fetched after the replacement, to the imported definition.  As if
 the import came first, we raise a permission error.  See autoImport().
+
+(******) The clauses of a thread-local predicate are in the local
+definitions of the threads.  The clause may have been created for the
+global definition, e.g., if it is loaded from a .qlf file.  We make it a
+clause of our local definition.  See localiseClause().
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #define AD_DYNAMIC 0x1			/* assert/1: make dynamic */
@@ -2426,6 +2431,25 @@ ClauseRef
 assertDefinition(DECL_LD Definition def, Clause clause, ClauseRef where)
 { return assertDefinition_(def, clause, where, 0, NULL);
 }
+
+#ifdef O_ENGINES
+/* Make `clause`, which is not yet part of a predicate and was created
+   for the global definition of a thread-local predicate, a clause of
+   our local definition `local`.  The clauses of a local definition do
+   not keep it alive.
+*/
+
+static void
+localiseClause(Clause clause, Definition local)
+{ Definition odef = clause->predicate;
+
+  clause->predicate = local;
+  if ( ison(clause, CL_DEF_REF) )
+  { clear(clause, CL_DEF_REF);
+    releaseDefinitionClause(odef);
+  }
+}
+#endif
 
 /* If `proc` is given and not pinned, it is no longer volatile after
    adding the clause.  We change this while holding the lock, which
@@ -2454,6 +2478,12 @@ assertDefinition_(DECL_LD Definition def, Clause clause, ClauseRef where,
 
   clause->generation.created = max_generation(def);
   clause->generation.erased  = 1;
+
+#ifdef O_ENGINES
+  if ( unlikely(clause->predicate != def) &&		/* See (******) */
+       ison(def, P_LOCALISED) )
+    localiseClause(clause, def);
+#endif
 
   LOCKDEF(def);
   if ( proc && unlikely(def != proc->definition) &&	/* See (*****) */
