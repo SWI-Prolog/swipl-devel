@@ -1078,7 +1078,7 @@ first_clause_search(DECL_LD Word argv, LocalFrame fr, Definition def,
 
   if ( ison(def, P_DYNAMIC) )
     MEMORY_ACQUIRE();			/* sync with retract_clause() */
-  acquire_def(def);
+  acquire_def_lookup(def);
   cref = first_clause_guarded(argv,
 			      def->functor->arity,
 			      &def->impl.clauses,
@@ -1102,7 +1102,7 @@ next_clause_search(DECL_LD const ClauseChoice chp, const Word argv,
   (void)argv;				/* we want to use these later */
 
   MEMORY_ACQUIRE();
-  acquire_def(def);
+  acquire_def_lookup(def);
   index_context ctx;
   ctx.chp = chp;
   ctx.predicate = def;

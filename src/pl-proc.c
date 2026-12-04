@@ -2186,6 +2186,71 @@ lingerClauseRef(ClauseRef cref)
 
 static bool activePredicate(const Definition *defs, const Definition def);
 
+/* gcClauseRefs() frees the unlinked clause references whose predicate
+   is not announced by a thread that walks its clauses (acquire_def()).
+   The others remain lingering.
+
+   (*) The clause lookup of the VM announces the predicate using a plain
+   store (acquire_def_lookup()).  A lookup that started before a clause
+   reference was unlinked may reach this reference.  If we scan the
+   announcements immediately after unlinking we may miss the
+   announcement of such a lookup: it may not yet be visible to us.
+   Making it visible before the lookup reads the clause list requires
+   a full memory barrier in each clause lookup, which is too costly.
+   Instead, clause GC calls clauseGCGrace() after it unlinked clause
+   references and before it calls us.  This waits for a period that is
+   several orders of magnitude longer than the time a processor may
+   keep a store to itself.  A lookup that starts after the reference
+   was unlinked cannot reach it.
+
+   Called from clause GC, i.e., holding GD->clauses.cgc_active, and from
+   cleanupProcedures(), where no thread walks clauses.
+*/
+
+#define CGC_GRACE_NS 50000		/* 50 usec */
+
+#ifdef O_PLMT
+static int64_t
+cgc_mono_ns(void)
+{
+#ifdef __WINDOWS__
+  static LARGE_INTEGER freq;
+  LARGE_INTEGER now;
+
+  if ( !freq.QuadPart )
+    QueryPerformanceFrequency(&freq);
+  QueryPerformanceCounter(&now);
+
+  return (int64_t)((double)now.QuadPart*(1e9/(double)freq.QuadPart));
+#elif defined(HAVE_CLOCK_GETTIME)
+  struct timespec ts;
+
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (int64_t)ts.tv_sec*1000000000 + ts.tv_nsec;
+#else
+  return (int64_t)(WallTime()*1e9);
+#endif
+}
+#endif
+
+static void
+clauseGCGrace(void)			/* see (*) */
+{
+#ifdef O_PLMT
+  if ( GD->halt.cleaning == CLN_DATA ||
+       GD->statistics.threads_created - GD->statistics.threads_finished <= 1 )
+    return;				/* nobody else walks clauses */
+
+  int64_t start = cgc_mono_ns();
+  int64_t now;
+
+  do
+  { MEMORY_BARRIER();
+    now = cgc_mono_ns();
+  } while ( now >= start && now - start < CGC_GRACE_NS );
+#endif
+}
+
 static void
 gcClauseRefs(void)
 { ClauseRef cref;
@@ -4300,6 +4365,8 @@ pl_garbage_collect_clauses(void)
     }
 
     discardBuffer(&tr_starts);
+    if ( removed > 0 )
+      clauseGCGrace();			/* see gcClauseRefs() */
     gcClauseRefs();
     GD->clauses.cgc_count++;
     GD->clauses.cgc_reclaimed	+= removed;

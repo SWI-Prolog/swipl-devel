@@ -208,7 +208,7 @@ first_clause_static(DECL_LD Word argv, Definition def,
   bool rc = false;
   word pkey;
 
-  acquire_def(def);
+  acquire_def_lookup(def);
   if ( is_clean_definition(def) &&
        static_clause_key(clist, def->functor->arity, argv, &pkey) )
   { ClauseRef cref;
@@ -248,7 +248,7 @@ next_clause_static(DECL_LD const ClauseChoice chp, Definition def,
 #if O_INDEX_STATIC
   if ( is_clean_definition(def) )
   { MEMORY_ACQUIRE();
-    acquire_def(def);
+    acquire_def_lookup(def);
     if ( !chp->key )			/* not indexed */
     { if ( (*crefp = chp->cref) )
 	chp->cref = (*crefp)->next;
