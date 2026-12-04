@@ -54,11 +54,11 @@ test_settings :-
 
 %%	reset
 %
-%	Hack to cleanup the setting defaults and values of this module.
+%	Restore the default and value of the setting `test`.
 
 reset :-
-	retractall(settings:st_default(_,test_settings,_)),
-	retractall(settings:st_value(_,test_settings,_)).
+	set_setting_default(test, hello),
+	restore_setting(test).
 
 %================================================================
 

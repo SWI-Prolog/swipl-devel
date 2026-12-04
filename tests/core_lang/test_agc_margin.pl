@@ -36,6 +36,7 @@
           [ test_agc_margin/0
           ]).
 :- use_module(library(plunit)).
+:- use_module(library(gensym)).
 
 /** <module> Test the per blob type atom-GC budget
 
@@ -61,6 +62,9 @@ test_agc_margin :-
 atom_of(Bytes, Seq, Atom) :-
     filler(Bytes, Base),
     atom_concat(Base, Seq, Atom).
+
+:- dynamic
+    space_probe/1.
 
 :- dynamic
     filler_cache/2.
@@ -122,8 +126,16 @@ cleanup_agc(state(Margin)) :-
 
 :- begin_tests(agc_margin_api).
 
+%  The blob types of the core have no margin by default.  Extensions may
+%  set one, e.g., xpce for its `pce` blobs.
+
 test(default_is_zero) :-
-    forall(blob_type_property(_, gc_margin(Margin)),
+    forall(( blob_type_property(Type, gc_margin(Margin)),
+             memberchk(Type, [ mutex, message_queue, thread, text,
+                               reserved_symbol, ucs_text, record, clause,
+                               trie, zipper, undo, closure, stream, locale
+                             ])
+           ),
            assertion(Margin == 0)).
 
 test(round_trip, [cleanup(set_blob_type(text, gc_margin(0)))]) :-
@@ -155,11 +167,13 @@ test(live_agrees_with_a_scan) :-
     blob_type_property(clause, live(Counted)),
     assertion(Counted =:= Scanned).
 
-test(space_is_the_text_size) :-
+test(space_is_the_text_size, [cleanup(retractall(space_probe(_)))]) :-
+    filler(100 000, _),                 % create the shared part first
+    gensym(space_probe_, Seq),          % a new atom when run again
     blob_type_property(text, space(Before)),
-    atom_of(100 000, space_probe, A),
-    atom_length(A, _),
-    blob_type_property(text, space(After)),
+    atom_of(100 000, Seq, A),
+    assertz(space_probe(A)),            % make A global: space/1 does
+    blob_type_property(text, space(After)),  % not count local atoms
     assertion(After - Before >= 100 000).
 
 test(unknown_type, [throws(error(existence_error(blob_type, _), _))]) :-

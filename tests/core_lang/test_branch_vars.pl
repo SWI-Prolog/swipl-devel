@@ -109,7 +109,8 @@ test(qlf, Sols == [x(1),x(2),y(a),y(b),last]) :-
 	      forall(member(C, Clauses), variant_clause(branch_vars_qlf, C)),
 	      findall(R, branch_vars_qlf:b(6, R), Sols)
 	    ),
-	    ( delete_file(File),
+	    ( abolish_module(branch_vars_qlf),
+	      delete_file(File),
 	      delete_file(QlfFile)
 	    )).
 

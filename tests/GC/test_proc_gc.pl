@@ -38,6 +38,7 @@
 :- use_module(library(plunit)).
 :- use_module(library(debug)).
 :- use_module(library(lists)).
+:- use_module(library(gensym)).
 :- use_module(library(apply)).
 :- if(exists_source(library(thread))).
 :- use_module(library(thread)).
@@ -296,17 +297,20 @@ gc_loop_ :-
     garbage_collect_clauses,
     gc_loop_.
 
-:- set_prolog_flag(pgc_fail:unknown, fail).
-:- set_prolog_flag(pgc_abt:unknown, fail).
-
 %   Procedure and module GC require the flag gc_code to be `module`.
+%   The cleanup removes the modules the tests create, so that the tests
+%   can run again.  The setup therefore sets their `unknown` flag.
 
 gc_setup(GCThread-GCCode) :-
     current_prolog_flag(gc_thread, GCThread),
     current_prolog_flag(gc_code, GCCode),
     set_prolog_gc_thread(false),
-    set_prolog_flag(gc_code, module).
+    set_prolog_flag(gc_code, module),
+    set_prolog_flag(pgc_fail:unknown, fail),
+    set_prolog_flag(pgc_abt:unknown, fail).
 
 gc_cleanup(GCThread-GCCode) :-
+    forall(member(M, [pgc_fail, pgc_ab, pgc_abt]),
+           abolish_module(M)),
     set_prolog_flag(gc_code, GCCode),
     set_prolog_gc_thread(GCThread).

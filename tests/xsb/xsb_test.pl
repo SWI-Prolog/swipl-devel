@@ -54,13 +54,66 @@ xsb_test(SubDir,Base,Goal) :-
 
 xsb_test_id(Base, TestFile, Goal) :-
     atom_concat('xsb_', Base, Module),
-    debug(xsb(test), 'Loading ~p into ~p', [TestFile, Module]),
-    load_files(Module:TestFile, [if(changed), dialect(xsb)]),
+    findall(Flag-Value, current_prolog_flag(Flag, Value), Flags),
+    call_cleanup(xsb_test_id(Base, TestFile, Module, Goal),
+                 restore_flags(Flags)).
+
+xsb_test_id(_Base, TestFile, Module, Goal) :-
+    fresh_load(Module, TestFile),
     abolish_all_tables,
     with_output_to(string(New),
                    ignore(@(Module:Goal, Module))),
     atom_concat(TestFile, '_old', GoldFile),
     xsb_cmp_results(GoldFile, New).
+
+%   fresh_load(+Module, +TestFile)
+%
+%   Load TestFile into Module.  If an earlier run of the test suite
+%   loaded it, unload it first and remove the clauses that the earlier
+%   run asserted, so that the test starts from the data in the file.
+%   Module is used for this test only.
+
+fresh_load(Module, TestFile) :-
+    debug(xsb(test), 'Loading ~p into ~p', [TestFile, Module]),
+    absolute_file_name(TestFile, Path,
+                       [ file_type(prolog),
+                         access(read)
+                       ]),
+    (   source_file(Path)
+    ->  unload_file(Path),
+        forall(( current_predicate(_, Module:Head),
+                 \+ predicate_property(Module:Head, imported_from(_)),
+                 predicate_property(Module:Head, dynamic)
+               ),
+               retractall(Module:Head))
+    ;   true
+    ),
+    load_files(Module:Path, [dialect(xsb)]).
+
+%   restore_flags(+Flags)
+%
+%   Restore the Prolog flags the test changed, e.g., by a directive
+%   that sets max_table_subgoal_size.  The tabling limits do not exist
+%   as a flag while they are not set; setting them to `infinite`
+%   removes them again.
+
+restore_flags(Flags) :-
+    forall(( member(Flag-Value, Flags),
+             current_prolog_flag(Flag, Now),
+             Now \== Value
+           ),
+           catch(set_prolog_flag(Flag, Value), _, true)),
+    forall(( tabling_limit(Flag),
+             current_prolog_flag(Flag, _),
+             \+ memberchk(Flag-_, Flags)
+           ),
+           set_prolog_flag(Flag, infinite)).
+
+tabling_limit(max_table_subgoal_size).
+tabling_limit(max_table_answer_size).
+tabling_limit(max_answers_for_subgoal).
+tabling_limit(max_incomplete_subgoals).
+tabling_limit(max_scc_subgoals).
 
 %!  xsb_cmp_results(TestFile:atom, New:string)
 %
