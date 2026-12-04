@@ -1203,6 +1203,11 @@ resetProcedure(Procedure proc, bool isnew)
       flags |= TRACE_ME;
   } while(!COMPARE_AND_SWAP_UINT64(&def->flags, flags0, flags));
 
+  if ( (flags0&P_META) && def->impl.any.args ) /* see mode_arg_is_unbound() */
+  { for(size_t i=0; i<def->functor->arity; i++)
+      def->impl.any.args[i].meta = 0;
+  }
+
   def->impl.clauses.number_of_clauses = 0;
   if ( def->events )			/* see (*) */
     events = true;
