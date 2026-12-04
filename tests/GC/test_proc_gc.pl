@@ -261,6 +261,18 @@ test(abolish_threads, [true, condition(current_prolog_flag(threads, true))]) :-
              assertion(var(X))
            )).
 
+test(temporary_module_clause_ref,	% clause outlives the module
+     H-B == (pgc_tm:pgc_tmp(1))-true) :-
+    set_module(pgc_tm:class(temporary)),
+    dynamic(pgc_tm:pgc_tmp/1),
+    ignore(nth_clause(pgc_tm:pgc_tmp(_), 1, _)), % pins pgc_tmp/1
+    assertz(pgc_tm:pgc_tmp(1), Ref),
+    erase(Ref),
+    collect(_),
+    '$destroy_module'(pgc_tm),
+    collect(_),
+    '$clause'(H, B, Ref, _).
+
 :- end_tests(proc_gc).
 
 in_module(M:G) :-
