@@ -465,7 +465,7 @@ htable_iter(Table ht, KVS kvs, size_t *index, table_key_t *name, table_value_t *
     }
   }
 
-  if ( (n == HTABLE_SENTINEL) || (v == HTABLE_TOMBSTONE) )
+  if ( !n || (n == HTABLE_SENTINEL) || (v == HTABLE_TOMBSTONE) )
   { n = NULL_KEY;
     v = NULL_VALUE;
   }
