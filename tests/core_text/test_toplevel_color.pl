@@ -62,6 +62,29 @@ set_color_term(Old, New) :-
     current_prolog_flag(color_term, Old),
     set_prolog_flag(color_term, New).
 
+%!  theme_setup(-Old) is det.
+%!  theme_cleanup(+Old) is det.
+%
+%   An earlier test may have loaded xpce, for example by switching off
+%   autoloading, which loads the libraries of autoload/2 declarations.
+%   The theme hook of xpce raises an existence error for the themes
+%   used here.  While testing, the hook only runs the clauses that are
+%   not from xpce.  Their cuts become local to the clause.
+
+theme_setup(Old) :-
+    current_prolog_flag(theme, Old),
+    wrap_predicate(prolog:theme_hook(T), test_no_xpce, _Wrapped,
+                   theme_hook_without_xpce(T)).
+
+theme_cleanup(Old) :-
+    set_prolog_flag(theme, Old),
+    unwrap_predicate(prolog:theme_hook(_), test_no_xpce).
+
+theme_hook_without_xpce(Theme) :-
+    clause(prolog:theme_hook(Theme), Body, Ref),
+    \+ clause_property(Ref, module(pce_theme)),
+    call(Body).
+
 %!  rgb_close(+RGB1, +RGB2) is semidet.
 %
 %   True when two colours are the same but for rounding.  The components
@@ -158,9 +181,13 @@ test(sgr_bold, Seq == "\e[1m") :-
 
 test(sgr_empty_class, Seq == "") :-
     setup_call_cleanup(
-        set_color_term(Old, true),
-        ansi_sgr(input, Seq),          % default theme: []
-        set_prolog_flag(color_term, Old)).
+        ( set_color_term(Old, true),
+          assertz(user:message_property(test_class, color([])), Ref)
+        ),
+        ansi_sgr(test_class, Seq),
+        ( erase(Ref),
+          set_prolog_flag(color_term, Old)
+        )).
 
 test(sgr_multi_code, Seq == "\e[1;48;5;235m") :-
     setup_call_cleanup(
@@ -284,8 +311,8 @@ remove_theme_file_dir(Dir-Ref) :-
     delete_directory_and_contents(Dir).
 
 :- begin_tests(console_theme,
-               [ setup(current_prolog_flag(theme, Old)),
-                 cleanup(set_prolog_flag(theme, Old))
+               [ setup(theme_setup(Old)),
+                 cleanup(theme_cleanup(Old))
                ]).
 
 test(follows_flag, [One-Two == [bold]-[underline]]) :-
@@ -323,7 +350,9 @@ test(in_memory_not_loaded, [ setup(( theme_file_dir(Dir),
     set_prolog_flag(theme, test_ct_mem),
     ansi_term:class_attrs(test_ct_class, Attrs).
 test(file_loaded, [ setup(theme_file_dir(Dir)),
-                    cleanup(remove_theme_file_dir(Dir)),
+                    cleanup(( abolish_module(test_ct_mem_theme),
+                              remove_theme_file_dir(Dir)
+                            )),
                     Attrs == [faint]
                   ]) :-
     set_prolog_flag(theme, test_ct_one),

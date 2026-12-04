@@ -375,7 +375,10 @@ test(subsumptive) :-
     assertion(su(2)),
     assertion(\+ su(4)).
 test(retable,
-     [ cleanup(abolish_all_tables)
+     [ cleanup(( abolish_all_tables,
+                 untable(test_tabled_supervisor:rt/2),
+                 abolish(test_tabled_supervisor:rt/2)   % static after
+               ))                                       % compile_predicates/1
      ]) :-
     M = test_tabled_supervisor,
     retractall(M:rt(_,_)),

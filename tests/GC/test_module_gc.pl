@@ -42,6 +42,7 @@
 :- use_module(library(thread)).
 :- endif.
 :- use_module(library(yall)).
+:- use_module(library(gensym)).
 
 /** <module> Test garbage collection of modules
 
@@ -115,7 +116,7 @@ test(pinned) :-
     other_meta_call,
     collect(_),
     current_module(M).
-test(compiled_ref, true) :-
+test(compiled_ref, [cleanup(retractall(mgc_cr_caller))]) :-
     assertz(mgc_cr_caller :- mgc_cr:p),
     assertz(mgc_cr:p),
     abolish_module(mgc_cr),
@@ -177,7 +178,8 @@ loop(Prefix, Goal) :-
 %   source are pinned by goal expansion.
 
 fresh(Prefix, Module) :-
-    atom_concat(Prefix, '_', Module).
+    atom_concat(Prefix, '_', Base),
+    gensym(Base, Module).               % new when the tests run again
 
 collect(Modules) :-
     garbage_collect_clauses,

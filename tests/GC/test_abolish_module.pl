@@ -55,6 +55,14 @@ test_abolish_module :-
     run_tests([ abolish_module
               ]).
 
+am_file(File) :-
+    tmp_file_stream(text, File, Out),
+    format(Out, ':- module(am_file, [f/1]).~n', []),
+    format(Out, 'f(X) :- g(X).~n', []),
+    format(Out, 'g(42).~n', []),
+    format(Out, 'user:am_file_hook.~n', []),
+    close(Out).
+
 :- begin_tests(abolish_module,
                [ setup(gc_setup(Old)),
                  cleanup(gc_cleanup(Old))
@@ -114,13 +122,12 @@ test(user, error(permission_error(abolish, module, user), _)) :-
     abolish_module(user).
 test(system, error(permission_error(abolish, module, system), _)) :-
     abolish_module(system).
-test(file, X == 42) :-
-    tmp_file_stream(text, File, Out),
-    format(Out, ':- module(am_file, [f/1]).~n', []),
-    format(Out, 'f(X) :- g(X).~n', []),
-    format(Out, 'g(42).~n', []),
-    format(Out, 'user:am_file_hook.~n', []),
-    close(Out),
+test(file, [ setup(am_file(File)),
+             cleanup(( abolish_module(am_file),
+                       delete_file(File)
+                     )),
+             X == 42
+           ]) :-
     am_load:use_module(File),
     am_load:f(_),
     abolish_module(am_file),
@@ -128,8 +135,7 @@ test(file, X == 42) :-
     assertion(\+ catch(user:am_file_hook, _, fail)),
     catch(am_load:f(_), error(existence_error(procedure, _), _), true),
     am_load:use_module(File),
-    am_load:f(X),
-    delete_file(File).
+    am_load:f(X).
 test(threads, condition(current_prolog_flag(threads, true))) :-
     numlist(1, 20, L),
     maplist([I,M]>>atom_concat(am_t_, I, M), L, Pool),

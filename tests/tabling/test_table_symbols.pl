@@ -95,7 +95,7 @@ test(no_atoms_for_dynamic, [condition(threads), true(Atoms < 1500)]) :-
 test(lazy_symbol, [Status == dynamic]) :-
     abolish_all_tables,
     call_p(3),
-    dyn_entry(d(2), Trie),
+    once(dyn_entry(d(2), Trie)),
     is_trie(Trie),
     '$tbl_table_status'(Trie, Status).
 test(update_after_lazy_symbol, [L1-L2 == [p(1)]-[p(1),p(2)]]) :-

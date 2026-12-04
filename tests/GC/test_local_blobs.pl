@@ -146,7 +146,20 @@ in_thread(Goal) :-                      % single threaded: use an engine
     engine_create(Goal, Goal, E),
     call_cleanup(engine_next(E, Goal), engine_destroy(E)).
 
-:- begin_tests(local_blobs, [cleanup(retractall(kept(_)))]).
+:- begin_tests(local_blobs, [cleanup(local_blobs_cleanup)]).
+
+local_blobs_cleanup :-
+    retractall(kept(_)),
+    nb_setval(test_local_blobs_done, true).
+
+%   first_run
+%
+%   The chunk tests depend on the chunks that earlier tests left.  When
+%   the test suite runs again in the same process, the sweep keeps more
+%   sparse chunks than they allow, so we only run them the first time.
+
+first_run :-
+    \+ nb_current(test_local_blobs_done, true).
 
 test(reclaim, [true(Collected > 15_000), true(Live < 2_048)]) :-
     in_thread(( reclaimed(20_000, Collected), % fresh sweep threshold
@@ -185,14 +198,17 @@ test(global_agc_skips, true(Collected > 400)) :-
 %   chunks as such.  If there are more chunks, Result reports how many
 %   slots they have.
 
-test(empty_chunks_returned, [true(Held > 300), true(Result == ok)]) :-
+test(empty_chunks_returned, [ condition(first_run),
+                              true(Held > 300), true(Result == ok)
+                            ]) :-
     held_chunks(20_000, Held),		% about 313 chunks
     garbage_collect,			% remove the list from the stack
     garbage_collect_atoms,
     chunks_kept(Result).
 %   Chunks lose the slots of promoted atoms.  The sweep must keep the
 %   new chunks rather than these sparse ones.
-test(sparse_chunks_returned, [ cleanup(retractall(kept(_))),
+test(sparse_chunks_returned, [ condition(first_run),
+                               cleanup(retractall(kept(_))),
                                true(Result == ok)
                              ]) :-
     sparse_chunks(200),

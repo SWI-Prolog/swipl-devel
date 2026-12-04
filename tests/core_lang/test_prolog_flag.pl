@@ -342,12 +342,32 @@ theme_setup(Old) :-
     ;   create_prolog_flag(theme, default, [type(atom), shared(true)]),
         Old = default
     ),
+    hide_xpce_theme_hook,
     assertz(hook_active).
 
 theme_cleanup(Old) :-
     retractall(hook_active),
     set_prolog_flag(theme, Old),
+    unhide_xpce_theme_hook,
     retractall(hook_called(_,_)).
+
+%   An earlier test may have loaded xpce, for example by switching off
+%   autoloading, which loads the libraries of autoload/2 declarations.
+%   The theme hook of xpce raises an existence error for the themes
+%   used here.  While testing, the hook only runs the clauses that are
+%   not from xpce.  Their cuts become local to the clause.
+
+hide_xpce_theme_hook :-
+    wrap_predicate(prolog:theme_hook(Theme), test_no_xpce, _Wrapped,
+                   theme_hook_without_xpce(Theme)).
+
+unhide_xpce_theme_hook :-
+    unwrap_predicate(prolog:theme_hook(_), test_no_xpce).
+
+theme_hook_without_xpce(Theme) :-
+    clause(prolog:theme_hook(Theme), Body, Ref),
+    \+ clause_property(Ref, module(pce_theme)),
+    call(Body).
 
 hook_calls(Calls) :-
     findall(T-W, retract(hook_called(T, W)), Calls).
