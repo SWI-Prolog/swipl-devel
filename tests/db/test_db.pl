@@ -50,7 +50,8 @@ test_db :-
 		    retractall,
 		    dynamic,
 		    protect,
-		    res_compiler
+		    res_compiler,
+		    copy_predicate_clauses
 		  ]).
 
 :- begin_tests(assert).
@@ -349,3 +350,43 @@ test(big_clause,
 	test_big_clause(60000).
 
 :- end_tests(res_compiler).
+
+%   Tests that need clause GC to complete stop the gc thread
+
+stop_gc_thread(Old) :-
+	current_prolog_flag(gc_thread, Old),
+	set_prolog_gc_thread(false).
+
+:- begin_tests(copy_predicate_clauses).
+
+:- dynamic
+	cp_from/1, cp_to/1.
+
+cp_from(1).
+cp_from(2).
+cp_from(X) :- X > 2.
+
+%   Copies are accounted in the module and freed after they are
+%   retracted.
+
+test(program_size, S1 == S0) :-
+	context_module(M),
+	copy_predicate_clauses(cp_from(_), cp_to(_)), % one-time allocations
+	retractall(cp_to(_)),
+	module_property(M, program_size(S0)),
+	copy_predicate_clauses(cp_from(_), cp_to(_)),
+	retractall(cp_to(_)),
+	module_property(M, program_size(S1)).
+test(free_copies,
+     [ setup(stop_gc_thread(Old)),
+       cleanup(set_prolog_gc_thread(Old)),
+       C1 == C0
+     ]) :-
+	garbage_collect_clauses,
+	statistics(clauses, C0),
+	copy_predicate_clauses(cp_from(_), cp_to(_)),
+	retractall(cp_to(_)),
+	garbage_collect_clauses,
+	statistics(clauses, C1).
+
+:- end_tests(copy_predicate_clauses).
