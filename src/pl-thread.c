@@ -1506,6 +1506,10 @@ fully reclaimed, we have several situations:
   - The engine is still running.  Detach it, such that it will be
     reclaimed silently when done.
   - The engine has completed.  Join it.
+  - (*) The engine is detached.  It reclaims itself, also if it has
+    completed and is not yet reclaimed.  A detached thread registers its
+    handle, but thread_property/2 may create the handle while the thread
+    is being detached, after which atom-GC may reclaim it.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 static thread_handle *gced_threads = NULL;
@@ -1553,15 +1557,12 @@ discard_thread(thread_handle *h)
   }
   PL_UNLOCK(L_THREAD);
 
-  if ( !alive )
+  if ( join )				/* see (*) */
   { double delay = 0.0001;
+    void *r;
 
-    if ( join )
-    { void *r;
-
-      while( pthread_join(info->tid, &r) == EINTR )
-	;
-    }
+    while( pthread_join(info->tid, &r) == EINTR )
+      ;
 
     while ( info->thread_data )
     { Pause(delay);
