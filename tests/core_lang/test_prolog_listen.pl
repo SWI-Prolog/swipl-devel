@@ -112,6 +112,56 @@ test(update, [ cleanup(prolog_unlisten(p/1, send_event(Me))),
     retractall(p(_)),
     get_events(Me, Events).
 
+test(unlisten_tail,                     % unlisten updates the tail
+     [ cleanup(unlisten_all(lt/1, Me, [l1,l3])),
+       Events == [l1,l3]
+     ]) :-
+    queue(Me),
+    prolog_listen(lt/1, note(Me, l1), [as(last)]),
+    prolog_listen(lt/1, note(Me, l2), [as(last)]),
+    prolog_unlisten(lt/1, note(Me, l2)),
+    prolog_listen(lt/1, note(Me, l3), [as(last)]),
+    assertz(lt(a)),
+    get_events(Me, Events).
+test(unlisten_self,                     % listener removes itself
+     [ cleanup(unlisten_all(ls/1, Me, [l2])),
+       Events == [l1,l2,l2]
+     ]) :-
+    queue(Me),
+    prolog_listen(ls/1, unlisten_self(Me, l1), [as(last)]),
+    prolog_listen(ls/1, note(Me, l2), [as(last)]),
+    assertz(ls(a)),
+    assertz(ls(b)),
+    get_events(Me, Events).
+test(abolish_in_listener,               % abolish removes all listeners
+     [ cleanup(unlisten_all(la/1, Me, [l2])),
+       Events == [abolish]
+     ]) :-
+    queue(Me),
+    prolog_listen(la/1, abolish_pred(Me), [as(last)]),
+    prolog_listen(la/1, note(Me, l2), [as(last)]),
+    assertz(la(a)),
+    dynamic(la/1),
+    assertz(la(b)),
+    get_events(Me, Events).
+
+:- dynamic lt/1, ls/1, la/1.
+
+note(Queue, Tag, _Action, _Context) :-
+    thread_send_message(Queue, Tag).
+
+unlisten_self(Queue, Tag, Action, Context) :-
+    note(Queue, Tag, Action, Context),
+    prolog_unlisten(ls/1, unlisten_self(Queue, Tag)).
+
+abolish_pred(Queue, _Action, _Context) :-
+    thread_send_message(Queue, abolish),
+    abolish(la/1).
+
+unlisten_all(PI, Queue, Tags) :-
+    forall(member(Tag, Tags),
+           prolog_unlisten(PI, note(Queue, Tag))).
+
 queue(Me) :-
     thread_self(Me),
     repeat,
