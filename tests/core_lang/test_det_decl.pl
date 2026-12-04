@@ -99,6 +99,17 @@ test(fail_2, error(determinism_error(_:np2/1,det,fail,property))) :-
 test(fail_3, error(determinism_error(_:np/1,det,fail,property))) :-
     with_debug(np(3)).
 
+% det/1 resets the supervisor of a thread-local predicate.  The
+% single-threaded version then ran the (empty) global definition.
+:- thread_local tl_det/1.
+:- det(tl_det/1).
+
+test(thread_local, X == 1) :-
+    setup_call_cleanup(
+        assertz(tl_det(1)),
+        tl_det(X),
+        retractall(tl_det(_))).
+
 :- end_tests(det_decl).
 
 :- begin_tests(det_guard).
