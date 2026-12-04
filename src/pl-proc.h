@@ -144,6 +144,7 @@ void		releaseProcedureRef(Procedure proc);
 size_t		collectVolatileProcedures(void);
 void		purgeProcedureCandidates(Module m);
 void		disableProcedureGC(void);
+void		enableProcedureGC(void);
 COLD Definition	trapUndefined(Definition undef);
 foreign_t	pl_abolish(term_t atom, term_t arity);
 foreign_t	pl_abolish1(term_t pred);

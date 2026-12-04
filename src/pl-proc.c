@@ -313,7 +313,7 @@ cleanupProcedureGC(void)
 }
 
 /* Procedure GC is enabled if the flag gc_code is `procedure` or
-   `module` and the profiler did not disable it (disableProcedureGC()).
+   `module` and no profile data disables it (disableProcedureGC()).
    If it is disabled, procedures are created pinned and abolishing a
    procedure does not make it volatile, i.e., procedures are never
    collected.
@@ -4439,17 +4439,22 @@ purgeProcedureCandidates(Module m)
   simpleMutexUnlock(&GD->procedures.gc.mutex);
 }
 
-/* The profiler keeps references to definitions.  As we cannot see
-   these, we stop collecting procedures after profiling once.
+/* The profile data of a thread refers to definitions.  As we cannot
+   see these, procedure GC is disabled while any thread has profile
+   data.  Procedures created or abolished meanwhile are pinned and are
+   never collected.
 */
 
 void
 disableProcedureGC(void)
-{ if ( !LOAD_SEQ_CST(GD->procedures.gc.disabled) )
-  { simpleMutexLock(&GD->procedures.gc.mutex);  /* wait for running GC */
-    STORE_SEQ_CST(GD->procedures.gc.disabled, true);
-    simpleMutexUnlock(&GD->procedures.gc.mutex);
-  }
+{ simpleMutexLock(&GD->procedures.gc.mutex);	/* wait for running GC */
+  ATOMIC_INC(&GD->procedures.gc.disabled);
+  simpleMutexUnlock(&GD->procedures.gc.mutex);
+}
+
+void
+enableProcedureGC(void)
+{ ATOMIC_DEC(&GD->procedures.gc.disabled);
 }
 
 

@@ -206,7 +206,6 @@ typedef struct call_node
 
 #define LDFUNC_DECLARATIONS
 
-static void	freeProfileData(void);
 static void	collectSiblingsTime(void);
 
 #undef LDFUNC_DECLARATIONS
@@ -599,8 +598,11 @@ activateProfiler(DECL_LD prof_status active)
     return PL_error(NULL, 0, why, ERR_NOT_IMPLEMENTED,
 		    "exact_cputime");
 
-  if ( active )
-    disableProcedureGC();		/* we keep Definition pointers */
+  bool gc_disabled = false;		/* nodes hold Definition pointers */
+  if ( active && !LD->profile.gc_disabled )
+  { LD->profile.gc_disabled = gc_disabled = true;
+    disableProcedureGC();		/* until freeProfileData() */
+  }
 
   PL_LOCK(L_THREAD);
 
@@ -613,6 +615,10 @@ activateProfiler(DECL_LD prof_status active)
 	     profiling->thread.info->pl_tid);
 
     PL_UNLOCK(L_THREAD);
+    if ( gc_disabled )
+    { LD->profile.gc_disabled = false;
+      enableProcedureGC();
+    }
 
     return PL_error(NULL, 0, msg, ERR_PERMISSION,
 		    ATOM_profile, ATOM_thread, tid);
@@ -2224,10 +2230,13 @@ freeProfileNode(DECL_LD call_node *node)
 }
 
 
-static void
-freeProfileData(void)
-{ GET_LD
-  call_node *n, *next;
+/* Free the call tree of this thread.  The nodes refer to definitions,
+   so procedure GC is disabled from activateProfiler() until here.
+*/
+
+void
+freeProfileData(DECL_LD)
+{ call_node *n, *next;
 
   n = LD->profile.roots;
   LD->profile.roots = NULL;
@@ -2241,6 +2250,11 @@ freeProfileData(void)
   }
 
   assert(LD->profile.nodes == 0);
+
+  if ( LD->profile.gc_disabled )
+  { LD->profile.gc_disabled = false;
+    enableProcedureGC();
+  }
 }
 
 #else /* !O_PROFILE */
