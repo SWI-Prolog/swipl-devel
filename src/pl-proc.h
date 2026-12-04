@@ -109,6 +109,7 @@ void		initProcedureGC(void);
 bool		retract_clause(Clause clause, gen_t gen);
 bool		retractClauseDefinition(Definition def, Clause clause,
 					int notify);
+void		countNewClause(Clause c);
 void		unallocClause(Clause c);
 void		freeClause(Clause c);
 void		lingerClauseRef(ClauseRef c);

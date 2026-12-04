@@ -2812,6 +2812,22 @@ retractClauseDefinition(Definition def, Clause clause, int notify)
 }
 
 
+/* countNewClause() accounts for a new clause that is not created by
+   the compiler: the counterpart of unallocClause().  The caller must
+   have set c->source_no and c->owner_no.
+*/
+
+void
+countNewClause(Clause c)
+{ ATOMIC_ADD(&GD->statistics.codes, c->code_size);
+  ATOMIC_INC(&GD->statistics.clauses);
+  if ( c->source_no )
+  { acquireSourceFileNo(c->source_no);
+    if ( c->owner_no != c->source_no )
+      acquireSourceFileNo(c->owner_no);
+  }
+}
+
 void
 unallocClause(Clause c)
 { if ( ison(c, CL_DEF_REF) )
@@ -6067,6 +6083,7 @@ PRED_IMPL("copy_predicate_clauses", 2, copy_predicate_clauses, PL_FA_TRANSPARENT
   Definition def, copy_def;
   ClauseRef cref;
   gen_t generation;
+  tmp_buffer copies;
 
   if ( !get_procedure(A1, &from, 0, GP_NAMEARITY|GP_RESOLVE) )
     fail;
@@ -6092,6 +6109,14 @@ PRED_IMPL("copy_predicate_clauses", 2, copy_predicate_clauses, PL_FA_TRANSPARENT
       fail;
   }
 
+  /* (*) We must not add the copy while we walk the clauses of `def`:
+     assertDefinition_() announces that it accesses the target
+     predicate, after which we no longer announce `def`.  So we first
+     copy the clauses and add the copies after we are done with `def`.
+     A copy is not (yet) erased, referenced or counted in its predicate.
+  */
+
+  initBuffer(&copies);
   enterDefinition(def);
   acquire_def(def);
   for( cref = def->impl.clauses.first_clause; cref; cref = cref->next )
@@ -6102,7 +6127,10 @@ PRED_IMPL("copy_predicate_clauses", 2, copy_predicate_clauses, PL_FA_TRANSPARENT
       Clause copy = PL_malloc_atomic(size);
 
       memcpy(copy, cl, size);
-      clear(copy, CL_DEF_REF);		/* `to` is pinned */
+      copy->flags &= ~(CL_DEF_REF|CL_ERASED|DBREF_CLAUSE|DBREF_ERASED_CLAUSE);
+      copy->references = 0;
+      copy->tr_erased_no = 0;
+      countNewClause(copy);
       copy->predicate = copy_def;
       if ( def->module != copy_def->module )
 	remoduleClause(copy, def->module, copy_def->module);
@@ -6112,13 +6140,30 @@ PRED_IMPL("copy_predicate_clauses", 2, copy_predicate_clauses, PL_FA_TRANSPARENT
 					: register_atom_clause,
 				  NULL, acquireFunctor, acquireProcedureRef,
 				  acquireModulePtr);
-      assertProcedure(to, copy, CL_END);
+      addBuffer(&copies, copy, Clause);	/* see (*) */
     }
   }
   release_def(def);
   leaveDefinition(def);
 
-  return true;
+  Clause *cp = baseBuffer(&copies, Clause);
+  Clause *ep = topBuffer(&copies, Clause);
+  bool rc = true;
+
+  for( ; cp < ep; cp++ )
+  { if ( rc )
+    { Clause copy = *cp;
+					/* see retract_clause() */
+      ATOMIC_ADD(&copy_def->module->code_size,
+		 sizeofClause(copy->code_size) + SIZEOF_CREF_CLAUSE);
+      rc = !!assertProcedure(to, copy, CL_END);
+    } else
+    { freeClause(*cp);
+    }
+  }
+  discardBuffer(&copies);
+
+  return rc;
 }
 
 /** '$foreign_predicate_source'(:Pred, -Description:string) is semidet.
