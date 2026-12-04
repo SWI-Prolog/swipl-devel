@@ -65,6 +65,33 @@ menu to open the definition or select one of the callers.
 source files of CHAT80}
 
 
+\paragraph{Call graph}
+
+The menu of a file offers \textsf{Show file call graph}, which opens a
+workspace that shows the predicates of the file and the calls between
+them. The same view is available without the cross-referencer using
+call_graph_view/1,2 from \pllib{swi/pce_call_graph}. A file with many
+predicates is first shown as a \emph{summary}: a predicate that can only
+be reached through another one is part of the \emph{group} of that
+predicate, shown with the number of hidden predicates (e.g.,
+\texttt{+3}). Clicking a group shows its predicates in a frame and
+clicking the label or frame hides them again. Clicking a predicate shows
+the graph around it, with its callers above and its callees below.
+Backspace or Alt-Left goes back to the previous view as it was left.
+
+The colours and shapes of the nodes and edges tell whether a predicate
+is exported, a hook, not called, dynamic, foreign or tabled, whether it
+is part of recursion and whether a call is left recursive or can be
+pruned by a cut. Hovering over a node or edge explains what it shows.
+\emph{Utilities} are leaf predicates called from many places. Their
+calls are left out to keep the graph readable. The background menu
+includes them in the graph and the menu of a leaf predicate extracts it
+as a utility. The background, nodes and the labels of edges have a
+menu. The background menu also provides \textsf{Legend and help}, which
+shows a sample graph with all styles and a summary of the mouse and key
+bindings.  The mouse wheel or a pinch gesture zooms, dragging moves the
+graph and Home fits it in the window again.
+
 \paragraph{Module and non-module files}
 
 The cross-referencer threads module and non-module project files
