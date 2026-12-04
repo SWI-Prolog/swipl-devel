@@ -1138,21 +1138,31 @@ safe_output(current_error).
 
 %!  format_calls(+Format, +FormatArgs, -Calls)
 %
-%   Find ~@ calls from Format and Args.
+%   Find ~@ calls from Format and Args.  If Args is not sufficiently
+%   instantiated (e.g., during the static analysis of a predicate that
+%   passes the arguments as a variable), this is only safe if Format
+%   does not call goals.
 
 :- public format_calls/3,                       % used in pengines_io
           write_options_calls/2.
 
 format_calls(Format, Args, Calls) :-
-    is_list(Args),
-    !,
     format_types(Format, Types),
-    (   format_callables(Types, Args, Calls)
+    (   is_list(Args)
+    ->  (   format_callables(Types, Args, Calls)
+        ->  true
+        ;   throw(error(format_error(Format, Types, Args), _))
+        )
+    ;   '$skip_list'(_, Args, Tail),
+        var(Tail)
+    ->  (   ( memberchk(callable, Types) ; memberchk(list, Types) )
+        ->  instantiation_error(Args)
+        ;   Calls = []
+        )
+    ;   format_callables(Types, [Args], Calls)
     ->  true
-    ;   throw(error(format_error(Format, Types, Args), _))
+    ;   throw(error(format_error(Format, Types, [Args]), _))
     ).
-format_calls(Format, Arg, Calls) :-
-    format_calls(Format, [Arg], Calls).
 
 format_callables([], [], []).
 format_callables([callable|TT], [G|TA], [G|TG]) :-
