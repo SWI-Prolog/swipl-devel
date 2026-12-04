@@ -3349,7 +3349,21 @@ by pushVolatileAtom() and will  be  unified   before  anything  else  in
 
 
 #define AT_ABSTRACT		0x0020	/* subgoal_abstract(N) tabling */
+#define AT_NOFRESH		0x0040	/* A fresh table does not exist */
 #define AT_SCOPE_MASK (AT_SHARED|AT_PRIVATE)
+
+/* A table that has no answers and nobody is filling.  Abolishing a
+   shared table resets it to this state rather than deleting it.
+*/
+
+static bool
+table_is_fresh(const trie *atrie)
+{ worklist *wl = atrie->data.worklist;
+
+  return ( isoff(atrie, TRIE_COMPLETE) &&
+	   !WL_IS_WORKLIST(wl) &&
+	   wl != WL_DYNAMIC );
+}
 
 #define pred_max_table_subgoal_size(def) LDFUNC(pred_max_table_subgoal_size, def)
 static inline size_t
@@ -3693,6 +3707,11 @@ retry:
 	TRIE_COUNT_INC(variants, value_count);
       }
     } else
+    { discardBuffer(&vars);
+      return NULL;
+    }
+
+    if ( (flags&AT_NOFRESH) && table_is_fresh(atrie) )
     { discardBuffer(&vars);
       return NULL;
     }
@@ -6629,7 +6648,7 @@ PRED_IMPL("$tbl_existing_variant_table", 5, tbl_existing_variant_table, 0)
 
   get_closure_predicate(A1, &def);
 
-  if ( (trie=get_answer_table(def, A2, A5, &clref, false)) )
+  if ( (trie=get_answer_table(def, A2, A5, &clref, AT_NOFRESH)) )
   { return ( PL_unify_atomic(A3, trie_symbol(trie)) &&
 	     unify_table_status(A4, trie, def, true) );
   }

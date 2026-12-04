@@ -193,6 +193,36 @@ test(abandoned, [Specific, General] == [true, exception(died)]) :-
     message_queue_destroy(ToMain),
     message_queue_destroy(Q).
 
+%   Abolishing a shared table resets it to `fresh`, but keeps it.  Such
+%   a fresh variant table of gen(a,_) must not stop the call gen(a,Y)
+%   from waiting for gen(_,_) that another thread is completing.  If the
+%   call does not wait, it evaluates gen(a,_) and sends `started`.
+
+test(fresh_variant, Waited == true) :-
+    abolish_all_tables,
+    message_queue_create(ToMain),
+    message_queue_create(Q),
+    asserta(gen_queue(ToMain, Q), Ref),
+    thread_create(findall(Y, gen(a, Y), _), C, []),
+    thread_get_message(ToMain, started, [timeout(10)]),
+    thread_send_message(Q, go),
+    thread_join(C),
+    abolish_all_tables,                 % gen(a,_) is now fresh
+    thread_create(findall(X-Y, gen(X, Y), _), A, []),
+    thread_get_message(ToMain, started, [timeout(10)]),
+    thread_create(findall(Y, gen(a, Y), _), B, []),
+    (   thread_get_message(ToMain, started, [timeout(0.5)])
+    ->  Waited = false,
+        thread_send_message(Q, go)
+    ;   Waited = true
+    ),
+    thread_send_message(Q, go),
+    thread_join(A),
+    thread_join(B),
+    erase(Ref),
+    message_queue_destroy(ToMain),
+    message_queue_destroy(Q).
+
 :- end_tests(shared_subsumptive).
 
 :- else.                                % no library(time) or no threads.
