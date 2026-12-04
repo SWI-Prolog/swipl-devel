@@ -5288,15 +5288,16 @@ PRED_IMPL("retractall", 1, retractall, PL_FA_NONDETERMINISTIC|PL_FA_ISO)
       rc = true;
     }
   }
-  popPredicateAccess(def);
-  leaveDefinition(def);
   DEBUG(CHK_SECURE,
 	LOCKDEF(def);
 	checkDefinition(def);
 	UNLOCKDEF(def));
 
-  if ( rc )
+  if ( rc )				/* before we release `def` */
     rc = retractall_event(def, thehead, FUNCTOR_end1);
+
+  popPredicateAccess(def);
+  leaveDefinition(def);
 
   return rc;
 }
