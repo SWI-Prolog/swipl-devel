@@ -305,6 +305,37 @@ with `ARGP` back in the frame: GC's `setStartOfVMI()` and
 `walk_and_mark()`, the decompiler and `indexableCompound()`; all are
 fixed in the B commit.
 
+### D, step 1: perfect-hash selection table (87cc62a21)
+
+Measured 2026-12-01 against master 8cb8a02a8 (core-only builds of both,
+`perf stat -r 5`, alternating, pinned; `tmp/vm-sel/ab.sh`).  A clean
+static predicate with at most `MIN_CLAUSES_FOR_INDEX` clauses, called
+with its primary argument bound, used `matching_clause()`: a walk of
+the linked clause list to the first match and a lookahead for an
+alternative.  A lazily built table now maps each key through a perfect
+hash to its first clause and exact first alternative.
+
+| programs | instructions | cycles |
+|---|---:|---:|
+| derive, log10, times10, divide10, ops8 (`d/3` with a catch-all) | −9…10% | −10…14% |
+| prover, poly_10, meta_qsort | −2…3% | ±3% |
+| whole suite (geo mean) | −1.8% | −1.5% |
+
+`S_STATIC` in derive went from 142 to 85 instructions per LI.  Programs
+with unchanged instruction counts vary ±5% in cycles (det +16%):
+placement.
+
+What is left of the clause-selection cost (`doc/vm/jit.md` §1: 24% of
+all instructions) is spread thin: creating a choicepoint and its mark
+(~17 instructions), moving the choicepoint on retry when the next
+clause has another number of variables (~13% of `shallow_backtrack`),
+undoing the trail (~13%) and the lookahead on retry (~8%).  `tak`'s 58
+instructions per call for two unindexable clauses have no hotspot.
+
+Removed again (2026-12-04): head selection (`headsel.md`) covers the
+same predicates, and with it switched on the table gained nothing
+(suite instructions ±0.1%; `headsel.md` §15).
+
 ### A: one space check per clause head — not done
 
 The estimate in §6 was wrong.  A check per head or per goal's argument
