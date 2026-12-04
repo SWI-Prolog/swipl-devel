@@ -63,7 +63,7 @@ The PROF_WALL_EXACT mode reads a clock each time the current node of the
 call tree changes.  prof_clock() is the cheapest monotonic counter we can
 find: the invariant TSC on x86, the virtual counter on ARM64 or the OS
 monotonic clock.  Its unit is unknown.  We calibrate against the OS
-monotonic clock (prof_mono_ns()) over the profiled interval and convert
+monotonic clock (MonotonicTimeNS()) over the profiled interval and convert
 the counts to nanoseconds when the profiler is stopped.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
@@ -81,28 +81,6 @@ the counts to nanoseconds when the profiler is stopped.
 #include <intrin.h>
 #define PROF_CLOCK_CNTVCT 1
 #endif
-
-static int64_t
-prof_mono_ns(void)
-{
-#ifdef __WINDOWS__
-  static LARGE_INTEGER freq;
-  LARGE_INTEGER now;
-
-  if ( !freq.QuadPart )
-    QueryPerformanceFrequency(&freq);
-  QueryPerformanceCounter(&now);
-
-  return (int64_t)((double)now.QuadPart*(1e9/(double)freq.QuadPart));
-#elif defined(HAVE_CLOCK_GETTIME)
-  struct timespec ts;
-
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  return (int64_t)ts.tv_sec*1000000000 + ts.tv_nsec;
-#else
-  return llround(WallTime()*1e9);
-#endif
-}
 
 #ifdef PROF_CLOCK_TSC
 static int tsc_ok = -1;			/* -1: unknown */
@@ -149,7 +127,7 @@ prof_clock(void)
   return v;
 #endif
 #endif
-  return (uint64_t)prof_mono_ns();
+  return (uint64_t)MonotonicTimeNS();
 }
 
 
@@ -270,9 +248,9 @@ check_thread_cycles(void)
 
     if ( !QueryThreadCycleTime(me, &c0) )
       break;
-    ns0 = prof_mono_ns();
+    ns0 = MonotonicTimeNS();
     do
-    { ns1 = prof_mono_ns();
+    { ns1 = MonotonicTimeNS();
     } while ( ns1 - ns0 < 1000000 );	/* 1 ms */
     QueryThreadCycleTime(me, &c1);
     if ( c1 > c0 )
@@ -325,9 +303,9 @@ precise_thread_cpu_clock(DECL_LD const char **why)
 #ifdef __WINDOWS__
     check_thread_cycles();
 #endif
-    start = prof_mono_ns();		/* after check_thread_cycles() */
+    start = MonotonicTimeNS();		/* after check_thread_cycles() */
     t0 = prof_thread_cpu_ns();
-    while ( changes < 2 && prof_mono_ns() - start < 3000000 )
+    while ( changes < 2 && MonotonicTimeNS() - start < 3000000 )
     { if ( (t=prof_thread_cpu_ns()) != t0 )
       { step = t - t0;
 	t0 = t;
@@ -376,12 +354,12 @@ prof_clock_cost_ns(void)
     invariant_tsc();
 #endif
     for(int run=0; run<3; run++)	/* min of 3 to avoid preemption */
-    { int64_t t0 = prof_mono_ns();
+    { int64_t t0 = MonotonicTimeNS();
       double c;
 
       for(int i=0; i<1000; i++)
 	sink += prof_clock();
-      c = (double)(prof_mono_ns()-t0)/1000.0;
+      c = (double)(MonotonicTimeNS()-t0)/1000.0;
       if ( cost < 0.0 || c < cost )
 	cost = c;
     }
@@ -400,11 +378,11 @@ prof_clock_per_ns(void)
 { static double per_ns = 0.0;
 
   if ( per_ns == 0.0 )
-  { int64_t  ns0 = prof_mono_ns(), ns1;
+  { int64_t  ns0 = MonotonicTimeNS(), ns1;
     uint64_t r0  = prof_clock(),   r1;
 
     do
-    { ns1 = prof_mono_ns();
+    { ns1 = MonotonicTimeNS();
       r1  = prof_clock();
     } while ( ns1 - ns0 < 1000000 );	/* 1 ms */
 
@@ -578,13 +556,13 @@ prof_accounting_end(DECL_LD)
 }
 
 /* Convert the prof_clock() counts collected since activation to nsec,
-   calibrating prof_clock() against prof_mono_ns() over the interval.
+   calibrating prof_clock() against MonotonicTimeNS() over the interval.
 */
 
 #define prof_convert_clock(_) LDFUNC(prof_convert_clock, _)
 static void
 prof_convert_clock(DECL_LD)
-{ int64_t  ns  = prof_mono_ns() - LD->profile.clock.start_ns;
+{ int64_t  ns  = MonotonicTimeNS() - LD->profile.clock.start_ns;
   uint64_t raw = LD->profile.clock.last - LD->profile.clock.start;
   double scale = raw ? (double)ns/(double)raw : 0.0;
   call_node *n = LD->profile.roots;
@@ -673,7 +651,7 @@ activateProfiler(DECL_LD prof_status active)
 						(double)period*1000.0);
       LD->profile.clock.long_interval = (uint64_t)(prof_clock_per_ns() *
 						   PROF_LONG_INTERVAL_NS);
-      LD->profile.clock.start_ns       = prof_mono_ns();
+      LD->profile.clock.start_ns       = MonotonicTimeNS();
       LD->profile.clock.win_cpu        = prof_thread_cpu_ns();
       LD->profile.clock.start          = prof_clock();
       LD->profile.clock.last           = LD->profile.clock.start;

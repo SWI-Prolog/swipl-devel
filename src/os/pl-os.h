@@ -115,6 +115,7 @@ typedef enum
 
 double		CpuTime(cputime_kind);
 double		WallTime(void);
+int64_t		MonotonicTimeNS(void);
 struct tm *	PL_localtime_r(const time_t *t, struct tm *r);
 char *		PL_asctime_r(const struct tm *tm, char *buf);
 

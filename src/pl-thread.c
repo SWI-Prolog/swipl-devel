@@ -9000,6 +9000,7 @@ predicates_in_use(void)
 
     Definition *buckets = allocHeapOrHalt(sz * sizeof(Definition));
     memset(buckets, 0, sz * sizeof(Definition*));
+    MEMORY_BARRIER();			/* see PUBLISH_HAZARD() */
 
     for(i=1; i<=GD->thread.highest_id; i++)
     { PL_thread_info_t *info = GD->thread.threads[i];

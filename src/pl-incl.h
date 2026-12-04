@@ -1959,8 +1959,41 @@ struct clause_choice
   word		key;			/* Search key */
 };
 
+/* acquire_def() announces that this thread walks the clause references
+   of `def`.  Clause GC does not free the clause references it unlinked
+   from a predicate that some thread announced (see gcClauseRefs()).
+   The announcement is a hazard pointer: it must be visible to clause GC
+   before we read the clause list.  Otherwise clause GC may unlink the
+   clause reference we just read and scan the announcements before ours
+   is visible, after which it frees clause references we still walk.
+
+   We read the clause list using plain loads.  So, we need a full memory
+   barrier between the store and these loads (ANNOUNCE_DEF()).  Note
+   that a seq_cst store (PUBLISH_HAZARD()) is not enough: that is only
+   ordered with respect to seq_cst loads (LOAD_SEQ_CST()), which makes
+   it a full barrier on x86, but not on processors with weak memory
+   ordering such as ARM.
+
+   acquire_def_lookup() is for the clause lookup of the VM
+   (firstClause() and nextClause()).  It announces `def` using a plain
+   store because the memory barrier is too costly there.  So, clause GC
+   may miss the announcement if it scans within the time the processor
+   needs to make the store visible.  Therefore clause GC waits before it
+   scans the announcements (see gcClauseRefs()).  These walks are short
+   and call no functions.  Do not use it for anything else.
+*/
+
 #ifdef O_PLMT
+#define ANNOUNCE_DEF(def) \
+	do { LD->thread.info->access.predicate = (def); \
+	     MEMORY_BARRIER(); \
+	   } while(0)
+
 #define acquire_def(def) \
+	do { DEBUG(CHK_SECURE, assert(!LD->thread.info->access.predicate)); \
+	     ANNOUNCE_DEF(def); \
+	   } while(0)
+#define acquire_def_lookup(def) \
 	do { DEBUG(CHK_SECURE, assert(!LD->thread.info->access.predicate)); \
 	     LD->thread.info->access.predicate = def; } while(0)
 #define release_def(def) \
@@ -1968,12 +2001,14 @@ struct clause_choice
 #define acquire_def2(def, store) \
 	do { store = LD->thread.info->access.predicate; \
 	     DEBUG(CHK_SECURE, assert(!store || store == def)); \
-	     LD->thread.info->access.predicate = def; } while(0)
+	     ANNOUNCE_DEF(def); \
+	   } while(0)
 #define release_def2(def, store) \
 	do { LD->thread.info->access.predicate = store; } while(0)
 
 #else
 #define acquire_def(def) (void)0
+#define acquire_def_lookup(def) (void)0
 #define release_def(def) (void)0
 #define acquire_def2(def,store) (void)store
 #define release_def2(def,store) (void)store
