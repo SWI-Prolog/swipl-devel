@@ -49,10 +49,14 @@ hold regardless of the machine load:  sleeping   takes  wall time but no
 CPU time.
 */
 
+%   The profile data disables procedure GC until it is freed, so we
+%   reset the profiler for the tests that run later in the same process.
+
 test_profile :-
-    run_tests([ profile_report, profile_default, profile_exact,
-                profile_memory, profile_data
-              ]).
+    call_cleanup(run_tests([ profile_report, profile_default,
+                             profile_exact, profile_memory, profile_data
+                           ]),
+                 reset_profiler).
 
 :- begin_tests(profile_report).
 
