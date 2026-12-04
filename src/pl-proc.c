@@ -2941,6 +2941,14 @@ The `ddi->oldest_generation` contains the latest  marked generation that
 was found or GEN_MAX  if  the  predicate   is  not  active.  The `start`
 generation contains the generation when pl_garbage_collect_clauses() was
 started.
+
+(*) A clause that is removed from its  definition may exist longer than
+the definition: it lingers  and  a   clause  reference  keeps  it  (see
+freeClause()). The clauses of a  pinned   procedure  do  not keep their
+definition alive. If the procedure is  unpinned later, unpinProcedure()
+only finds the clauses that are  still   listed.  Therefore a clause we
+remove keeps its definition alive from   now (CL_DEF_REF). We hold the
+lock of the definition, as unpinProcedure() does.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 static bool	mustCleanDefinition(const Definition def);
@@ -3013,6 +3021,13 @@ cleanDefinition(Definition def, DirtyDefInfo ddi, gen_t start,
 	}
 	removed++;
 	def->impl.clauses.erased_clauses--;
+	if ( isoff(cl, CL_DEF_REF) &&	/* see (*) */
+	     cl->predicate == def &&
+	     isoff(def, P_LOCALISED) &&
+	     LOAD_SEQ_CST(def->clause_refs) > 0 )
+	{ ATOMIC_INC(&def->clause_refs);
+	  set(cl, CL_DEF_REF);
+	}
 	UNLOCKDEF(def);
 
 	lingerClauseRef(cref);
