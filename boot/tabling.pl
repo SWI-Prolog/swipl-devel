@@ -2143,8 +2143,9 @@ reeval_node(ATrie) :-
 reeval_monotonic_node(ATrie, Size) :-
     setup_call_cleanup(
         '$tbl_propagate_start'(Old),
-        reeval_monotonic_node(ATrie, Size, Deps),
+        reeval_monotonic_node(ATrie, Size, Deps0),
         '$tbl_propagate_end'(Old)),
+    self_dependency(Deps0, ATrie, Deps),
     (   Deps == []
     ->  tdebug(reeval, 'Re-evaluation for ~p complete', [ATrie])
     ;   Deps == false
@@ -2155,6 +2156,22 @@ reeval_monotonic_node(ATrie, Size) :-
         reeval_nodes(Deps),
         reeval_node(ATrie)
     ).
+
+%   A table depending on itself (e.g., path/2 calling path/2) finds
+%   itself among its invalid dependencies when its own answers were
+%   queued for itself.  Re-evaluating "the dependency" re-evaluates the
+%   same table, which finds itself again, without end.  Its own queued
+%   answers are pulled in by evaluating it again, as for new answers.
+
+self_dependency(Deps0, ATrie, Deps) :-
+    is_list(Deps0),
+    '$select'(ATrie, Deps0, Rest),
+    !,
+    (   Rest == []
+    ->  Deps = false
+    ;   Deps = Rest
+    ).
+self_dependency(Deps, _, Deps).
 
 %!  reeval_nodes(+Nodes:list(trie)) is det.
 %

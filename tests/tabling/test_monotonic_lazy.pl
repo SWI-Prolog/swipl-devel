@@ -62,7 +62,8 @@ test_monotonic_lazy :-
                 tabling_monotonic_lazy_13,
                 tabling_monotonic_lazy_14,
                 tabling_monotonic_lazy_15,
-                tabling_monotonic_lazy_16
+                tabling_monotonic_lazy_16,
+                tabling_monotonic_lazy_17
               ]).
 
 :- meta_predicate
@@ -576,6 +577,35 @@ test(reeval) :-
     expect(X, p(X), [1]).
 
 :- end_tests(tabling_monotonic_lazy_16).
+
+:- begin_tests(tabling_monotonic_lazy_17).
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Problem:
+
+  - A lazy table that calls itself finds itself among its own invalid
+    dependencies after pulling in new answers.  Re-evaluating that
+    dependency re-evaluated the same table, which found itself again,
+    without end (stack overflow in reeval_monotonic_node/2).
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+:- table (edge/2, path/2) as (monotonic,lazy).
+:- dynamic e/2 as (incremental,monotonic).
+
+edge(A, B) :- e(A, B).
+path(A, B) :- edge(A, B).
+path(A, B) :- path(A, X), path(X, B).
+
+test(self_dependency) :-
+    cleanup([e/2]),
+    assertz(e(n3, n9)),
+    assertz(e(n9, n10)),
+    init(path(_,_)),
+    assertz(e(n10, n8)),
+    expect(A-B, path(A,B),
+           [n3-n9, n3-n10, n3-n8, n9-n10, n9-n8, n10-n8]).
+
+:- end_tests(tabling_monotonic_lazy_17).
+
 
 
 
