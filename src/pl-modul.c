@@ -780,6 +780,13 @@ unallocList(ListCell c)
 }
 
 
+/* A lingering definition may still be referenced from clauses that are
+   kept by a clause reference (see releaseDefinition()).  Module GC does
+   not collect the module in that case, so we only get here with such a
+   definition while cleaning up at halt.  We detach it from the module
+   and leave it to the last of these clauses to free it.
+*/
+
 static void
 freeLingeringDefinitions(ListCell c)
 { ListCell n;
@@ -788,11 +795,35 @@ freeLingeringDefinitions(ListCell c)
   { Definition def = c->value;
 
     n = c->next;
-    if ( isoff(def, P_LOCALISED) && def->module )
-      ATOMIC_INC(&def->module->definitions); /* see lingerDefinition() */
-    unallocDefinition(def);
+    if ( LOAD_SEQ_CST(def->clause_refs) > 1 )
+    { def->module = NULL;		/* not counted; see lingerDefinition() */
+      releaseDefinition(def);
+    } else
+    { if ( isoff(def, P_LOCALISED) && def->module )
+	ATOMIC_INC(&def->module->definitions); /* see lingerDefinition() */
+      unallocDefinition(def);
+    }
     freeHeap(c, sizeof(*c));
   }
+}
+
+/* True if a clause that is kept by a clause reference points at a
+   lingering definition of `m`.  The clause is used to find its
+   predicate and module, so we must keep both.  The module remains a
+   candidate for module GC, which collects it after the last of these
+   clauses is freed.
+*/
+
+static bool
+hasReferencedLingeringDefinition(const Module m)
+{ for(ListCell l = m->lingering; l; l = l->next)
+  { Definition def = l->value;
+
+    if ( LOAD_SEQ_CST(def->clause_refs) > 1 )
+      return true;
+  }
+
+  return false;
 }
 
 
@@ -951,12 +982,15 @@ destroyVolatileModule(DECL_LD Module m)
 
 /* After setting MG_DESTROY, check that no counted reference exists.
    This pairs with protectModule(), which increments the references
-   before checking MG_DESTROY.  If we keep it, clear MG_DESTROY.
+   before checking MG_DESTROY.  We also keep the module if a clause
+   still uses one of its lingering definitions.  If we keep it, clear
+   MG_DESTROY.
 */
 
 static bool
 keepReferencedModule(Module m)
-{ if ( LOAD_SEQ_CST(m->gc_references) > 0 )
+{ if ( LOAD_SEQ_CST(m->gc_references) > 0 ||
+       hasReferencedLingeringDefinition(m) )
   { ATOMIC_AND(&m->gc_flags, ~MG_DESTROY);
     return true;
   }
@@ -974,7 +1008,8 @@ keepReferencedModule(Module m)
    checked, that thread saw MG_CANDIDATE, so we re-add the module.
    Candidates that are not empty for other reasons can only become
    empty using abolish_module/1, which makes them a candidate again.
-   Candidates that are referenced are kept.
+   Candidates that are referenced are kept, and so are candidates with a
+   lingering definition that is still used by a clause.
 
    (**) A thread may have added a procedure or definition to the module
    after we tested isEmptyModule() and before we set MG_DESTROY, while
