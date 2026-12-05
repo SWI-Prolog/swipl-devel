@@ -355,10 +355,10 @@ PL_error(const char *pred, size_t arity, const char *msg, PL_error_code id, ...)
       break;
   }
     case ERR_MODIFY_THREAD_LOCAL_PROC:
-    { Procedure proc = va_arg(args, Procedure);
+    { Definition def = va_arg(args, Definition);
       term_t pred = PL_new_term_ref();
 
-      rc = (unify_definition(MODULE_user, pred, proc->definition, 0,
+      rc = (unify_definition(MODULE_user, pred, def, 0,
 			     GP_NAMEARITY|GP_HIDESYSTEM) &&
 	    PL_unify_term(formal,
 			  PL_FUNCTOR, FUNCTOR_permission_error3,
@@ -380,6 +380,21 @@ PL_error(const char *pred, size_t arity, const char *msg, PL_error_code id, ...)
 			  PL_FUNCTOR, FUNCTOR_existence_error2,
 			    PL_ATOM, ATOM_procedure,
 			    PL_TERM, pred));
+      break;
+    }
+    case ERR_PERMISSION_DEF:
+    { atom_t op = va_arg(args, atom_t);
+      atom_t type = va_arg(args, atom_t);
+      Definition def = va_arg(args, Definition);
+      term_t pi = PL_new_term_ref();
+
+      rc = ( unify_definition(MODULE_user, pi, def, 0,
+			      GP_NAMEARITY|GP_HIDESYSTEM) &&
+	     PL_unify_term(formal,
+			   PL_FUNCTOR, FUNCTOR_permission_error3,
+			     PL_ATOM, op,
+			     PL_ATOM, type,
+			     PL_TERM, pi));
       break;
     }
     case ERR_PERMISSION_PROC:

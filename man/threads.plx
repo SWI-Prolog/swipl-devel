@@ -1038,6 +1038,14 @@ implies the properties \jargon{dynamic} and \jargon{volatile}.
 Thread-local dynamic predicates are intended for maintaining
 thread-specific state or intermediate results of a computation.
 
+A predicate must be declared thread-local before it is used.
+thread_local/1 raises a permission error if the predicate has clauses
+or has been called.  Declaring a predicate dynamic before declaring it
+thread-local is allowed, as in \exam{:- dynamic p/1 as local}.  If a
+thread adds a clause to a predicate that another thread makes
+thread-local at the same moment, either thread_local/1 or the assert
+raises a permission error.
+
 The clauses of a thread-local predicate can only be accessed by the
 thread that owns them.  If another thread gets hold of a clause
 reference to such a clause, e.g., because it was sent in a message,

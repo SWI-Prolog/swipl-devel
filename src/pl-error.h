@@ -85,13 +85,14 @@ typedef enum
   ERR_FAILED,			/* predicate_t proc */
   ERR_MODIFY_STATIC_PROC,	/* Procedure proc */
   ERR_MODIFY_STATIC_PREDICATE,	/* Definition def */
-  ERR_MODIFY_THREAD_LOCAL_PROC,	/* Procedure proc */
+  ERR_MODIFY_THREAD_LOCAL_PROC,	/* Definition def */
   ERR_NOT_EVALUABLE,		/* functor_t func */
   ERR_NOT_IMPLEMENTED_PROC,	/* name, arity */
   ERR_IMPORT_PROC,		/* proc, dest, [already-from] */
   ERR_OCCURS_CHECK,		/* Word, Word */
   ERR_INCOMPARABLE,		/* Word, Word */
-  ERR_PERMISSION_PROC,		/* op, type, Definition */
+  ERR_PERMISSION_PROC,		/* op, type, predicate_t */
+  ERR_PERMISSION_DEF,		/* op, type, Definition */
   ERR_PERMISSION_VMI,		/* vmi */
   ERR_SHARED_OBJECT_OP,		/* op, error */
   ERR_SIGNALLED,		/* int sig, char *name */
