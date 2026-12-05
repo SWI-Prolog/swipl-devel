@@ -83,6 +83,28 @@
 #undef HAVE_PTHREAD_SETNAME_NP		/* in configure.ac */
 #endif
 
+/* The highest thread id, for code that reads the table of threads
+ * without holding L_THREAD.  alloc_thread() enlarges the table before it
+ * raises the highest id.  If we read the address of the table first and
+ * the highest id later, we may combine a new id with an old table that
+ * is too small.  The compiler may reorder two plain reads, so this is an
+ * acquire load, the counterpart of STORE_RELEASE() in alloc_thread().
+ * GD->thread.threads must be read after calling this.
+ */
+
+static inline int
+highest_thread_id(void)
+{
+#ifdef __GNUC__
+  return __atomic_load_n(&GD->thread.highest_id, __ATOMIC_ACQUIRE);
+#else
+  int high = GD->thread.highest_id;
+
+  MEMORY_ACQUIRE();
+  return high;
+#endif
+}
+
 #ifdef O_PLMT
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -469,7 +491,7 @@ ldata_in_use(PL_local_data_t *ld)
 { int i;
 
   MEMORY_BARRIER();			/* see PUBLISH_HAZARD() */
-  for(i=1; i<=GD->thread.highest_id; i++)
+  for(i=1; i<=highest_thread_id(); i++)
   { PL_thread_info_t *info = GD->thread.threads[i];
     if ( info && info->access.ldata == ld )
     { return true;
@@ -1201,7 +1223,7 @@ exitPrologThreads(void)
 
   sem_init(sem_canceled_ptr, USYNC_THREAD, 0);
 
-  for(i=1; i<= GD->thread.highest_id; i++)
+  for(i=1; i<= highest_thread_id(); i++)
   { PL_thread_info_t *info = GD->thread.threads[i];
 
     if ( info && info->thread_data && i != me )
@@ -1273,7 +1295,7 @@ exitPrologThreads(void)
       for(;;)
       { int i, running = 0;
 
-	for(i=1; i<=GD->thread.highest_id; i++)
+	for(i=1; i<=highest_thread_id(); i++)
 	{ PL_thread_info_t *info = GD->thread.threads[i];
 
 	  if ( info && info->thread_data && i != me &&
@@ -1383,7 +1405,7 @@ exitPrologThreads(void)
       int found = 0;
 
       rc = true;
-      for(i = 1; i <= GD->thread.highest_id; i++)
+      for(i = 1; i <= highest_thread_id(); i++)
       { PL_thread_info_t *info = GD->thread.threads[i];
 
 	if ( info && info->thread_data && i != me )
@@ -1483,7 +1505,7 @@ PL_get_thread_alias(int tid, atom_t *alias)
 
   if ( tid == 0 )
     tid = PL_thread_self();
-  if ( tid < 1 || tid > GD->thread.highest_id )
+  if ( tid < 1 || tid > highest_thread_id() )
     return false;
 
   info = GD->thread.threads[tid];
@@ -1758,10 +1780,12 @@ resizeThreadMax(void)
 /* MT: thread-safe
 
    We store the new entry in GD->thread.threads before we raise
-   GD->thread.highest_id.  Code that reads these without holding
-   L_THREAD does not synchronise with us and may see the new highest_id
-   while it still reads NULL for the entry.  Such a thread is not yet
-   there.
+   GD->thread.highest_id, which we do using STORE_RELEASE().  Code that
+   reads these without holding L_THREAD must read the highest id first,
+   using highest_thread_id().  The table it reads after that is large
+   enough for this id.  Code that reads the two in another way does not
+   synchronise with us and may see the new highest_id while it still
+   reads NULL for the entry.  Such a thread is not yet there.
 */
 
 static PL_thread_info_t *
@@ -1803,7 +1827,7 @@ alloc_thread(void)
   info->debug = true;
 
   if ( info->pl_tid > GD->thread.highest_id )
-    GD->thread.highest_id = info->pl_tid;
+    STORE_RELEASE(GD->thread.highest_id, info->pl_tid);
   PL_UNLOCK(L_THREAD);
 
   ld->thread.seq_id = ATOMIC_INC(&GD->statistics.threads_created);
@@ -1830,7 +1854,7 @@ PL_unify_thread_id(term_t t, int i)
 { GET_LD
 
   if ( i < 1 ||
-       i > GD->thread.highest_id ||
+       i > highest_thread_id() ||
        GD->thread.threads[i]->status == PL_THREAD_UNUSED ||
        GD->thread.threads[i]->status == PL_THREAD_RESERVED )
     return -1;				/* error */
@@ -1976,7 +2000,7 @@ better though.
 
 bool
 PL_thread_raise(int tid, int sig)
-{ if ( tid >= 1 && tid <= GD->thread.highest_id )
+{ if ( tid >= 1 && tid <= highest_thread_id() )
   { PL_thread_info_t *info = GD->thread.threads[tid];
 
     if ( info &&
@@ -2738,7 +2762,7 @@ get_thread(term_t t, PL_thread_info_t **info, bool warn)
   }
 
   if ( i < 1 ||
-       i > GD->thread.highest_id ||
+       i > highest_thread_id() ||
        !(ti=GD->thread.threads[i]) ||	/* see alloc_thread() */
        THREAD_STATUS_INVALID(ti->status) )
   { goto no_thread;
@@ -3326,7 +3350,7 @@ PRED_IMPL("$debug_thread_class", 4, debug_thread_class, 0)
 		   (table_value_t)(dbg ? ATOM_true : ATOM_false));
 
 
-      for(int i=1; i<=GD->thread.highest_id; i++ )
+      for(int i=1; i<=highest_thread_id(); i++ )
       { PL_thread_info_t *info = GD->thread.threads[i];
 	if ( info && info->class == class &&
 	     info->thread_data &&
@@ -3616,7 +3640,7 @@ advance_state(tprop_enum *state)
 
     do
     { state->tid++;
-      if ( state->tid > GD->thread.highest_id )
+      if ( state->tid > highest_thread_id() )
 	fail;
     } while ( !(info=GD->thread.threads[state->tid]) ||
 	      info->status == PL_THREAD_UNUSED ||
@@ -5938,7 +5962,7 @@ get_message_queue_unlocked(DECL_LD term_t t, message_queue **queue)
 
   if ( tid > 0 )
   { have_tid:
-    if ( tid >= 1 && tid <= GD->thread.highest_id )
+    if ( tid >= 1 && tid <= highest_thread_id() )
     { PL_thread_info_t *info = GD->thread.threads[tid];
 
       if ( info->status == PL_THREAD_UNUSED ||
@@ -8308,7 +8332,7 @@ forThreadLocalDataUnsuspended(void (*func)(PL_local_data_t *, void* ctx),
   int me = PL_thread_self();
   int i;
 
-  for( i=1; i<=GD->thread.highest_id; i++ )
+  for( i=1; i<=highest_thread_id(); i++ )
   { if ( i != me )
     { PL_thread_info_t *info = GD->thread.threads[i];
 
@@ -8874,7 +8898,7 @@ bool
 cgc_thread_stats(DECL_LD cgc_stats *stats)
 {
 #ifdef O_PLMT
-  for(int i=1; i<=GD->thread.highest_id; i++)
+  for(int i=1; i<=highest_thread_id(); i++)
   { PL_thread_info_t *info = GD->thread.threads[i];
     PL_local_data_t *ld;
 
@@ -8910,7 +8934,7 @@ bool
 pl_kvs_in_use(KVS kvs)
 {
 #ifdef O_PLMT
-  for(int i=1; i<=GD->thread.highest_id; i++)
+  for(int i=1; i<=highest_thread_id(); i++)
   { PL_thread_info_t *info = GD->thread.threads[i];
     if ( info && info->access.kvs == kvs )
     { return true;
@@ -8933,7 +8957,7 @@ pl_atom_table_in_use(AtomTable atom_table)
   int i;
 
   MEMORY_BARRIER();			/* see PUBLISH_HAZARD() */
-  for(i=1; i<=GD->thread.highest_id; i++)
+  for(i=1; i<=highest_thread_id(); i++)
   { PL_thread_info_t *info = GD->thread.threads[i];
     if ( info && info->access.atom_table == atom_table )
     { return true;
@@ -8951,7 +8975,7 @@ pl_atom_bucket_in_use(Atom *bucket)
 #ifdef O_PLMT
   int i;
 
-  for(i=1; i<=GD->thread.highest_id; i++)
+  for(i=1; i<=highest_thread_id(); i++)
   { PL_thread_info_t *info = GD->thread.threads[i];
     if ( info && info->access.atom_bucket == bucket )
     { return true;
@@ -8974,7 +8998,7 @@ pl_atom_buckets_in_use(void)
   memset(buckets, 0, sz * sizeof(Atom*));
   MEMORY_BARRIER();			/* see PUBLISH_HAZARD() */
 
-  for(i=1; i<=GD->thread.highest_id; i++)
+  for(i=1; i<=highest_thread_id(); i++)
   { PL_thread_info_t *info = GD->thread.threads[i];
     if ( info && info->access.atom_bucket )
     { if ( index >= sz-1 )
@@ -9014,7 +9038,7 @@ predicates_in_use(void)
     memset(buckets, 0, sz * sizeof(Definition*));
     MEMORY_BARRIER();			/* see PUBLISH_HAZARD() */
 
-    for(i=1; i<=GD->thread.highest_id; i++)
+    for(i=1; i<=highest_thread_id(); i++)
     { PL_thread_info_t *info = GD->thread.threads[i];
       if ( info && info->access.predicate )
       { if ( index >= sz-1 )
@@ -9055,7 +9079,7 @@ pl_functor_table_in_use(FunctorTable functor_table)
   int i;
 
   MEMORY_BARRIER();			/* see PUBLISH_HAZARD() */
-  for(i=1; i<=GD->thread.highest_id; i++)
+  for(i=1; i<=highest_thread_id(); i++)
   { PL_thread_info_t *info = GD->thread.threads[i];
     if ( i != me && info && info->access.functor_table == functor_table )
     { return true;
