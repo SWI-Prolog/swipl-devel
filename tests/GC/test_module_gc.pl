@@ -124,6 +124,18 @@ test(compiled_ref, [cleanup(retractall(mgc_cr_caller))]) :-
     collect(_),
     assertz(mgc_cr:p),
     mgc_cr_caller.
+test(replaced_clause_ref, P == M:mgc_imp/1) :-
+    replaced_clause_ref(M, Ref),
+    other_meta_call,
+    collect(_),
+    clause_property(Ref, predicate(P)).
+test(replaced_clause_ref_collected, fail) :-
+    replaced_clause_ref(M, _),
+    other_meta_call,
+    garbage_collect,
+    garbage_collect_atoms,
+    collect(_),
+    current_module(M).
 test(running, X == done) :-
     assertz(mgc_run:(r(X) :-
                        abolish_module(mgc_run),
@@ -180,6 +192,22 @@ loop(Prefix, Goal) :-
 fresh(Prefix, Module) :-
     atom_concat(Prefix, '_', Base),
     gensym(Base, Module).               % new when the tests run again
+
+%   replaced_clause_ref(-Module, -Ref)
+%
+%   Ref is a reference to a clause of a predicate in the temporary
+%   module Module.  The predicate is abolished and replaced by an import
+%   before Module is destroyed.  The clause keeps pointing at the
+%   replaced predicate.
+
+mgc_imp(imported).
+
+replaced_clause_ref(M, Ref) :-
+    in_temporary_module(M, true,
+                        ( assertz(M:mgc_imp(1), Ref),
+                          abolish(M:mgc_imp/1),
+                          @(import(test_module_gc:mgc_imp/1), M)
+                        )).
 
 collect(Modules) :-
     garbage_collect_clauses,
