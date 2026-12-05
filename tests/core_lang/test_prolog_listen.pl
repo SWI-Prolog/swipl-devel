@@ -47,7 +47,7 @@ test_prolog_listen :-
                [ condition(current_prolog_flag(threads, true))
                ]).
 
-:- dynamic p/1.
+:- dynamic p/1, le/2.
 
 test(at_exit_option) :-
     queue(Me),
@@ -110,6 +110,28 @@ test(update, [ cleanup(prolog_unlisten(p/1, send_event(Me))),
     assert(p(b), PB),
     retract(p(b)),
     retractall(p(_)),
+    get_events(Me, Events).
+test(retractall_end,                    % end if arguments are bound
+     [ cleanup(( prolog_unlisten(le/2, send_event(Me)),
+                 retractall(le(_,_))
+               )),
+       Events =@=
+       [ done(retractall,start(M:le(a,_))),
+         done(retract,R1),
+         done(retract,R2),
+         done(retractall,end(M:le(a,_))),
+         done(retractall,start(M:le(c,_))),
+         done(retractall,end(M:le(c,_)))
+       ]
+     ]) :-
+    context_module(M),
+    queue(Me),
+    assertz(le(a,1), R1),
+    assertz(le(a,2), R2),
+    assertz(le(b,1)),
+    prolog_listen(le/2, send_event(Me)),
+    retractall(le(a,_)),
+    retractall(le(c,_)),
     get_events(Me, Events).
 
 test(unlisten_tail,                     % unlisten updates the tail
