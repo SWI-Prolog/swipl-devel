@@ -94,6 +94,8 @@ test(recorded_vt, [true([K1,K2] == [test_1,test_2]), nondet]) :-
 
 :- dynamic
 	fact/1.
+:- thread_local
+	tl_fact/1.
 
 test(clause_unique, [R1 == R2, Type == clause]) :-
 	assertz(fact(u), R1),
@@ -145,6 +147,20 @@ test(shared_identity, [condition(threads), Same-Local == true-false]) :-
 	same(R, R3, Same),
 	local_flag(R, Local),
 	erase(R).
+% The local definition of a thread-local predicate is destroyed when
+% its thread ends.  A reference to one of its clauses must keep the
+% definition alive and act as a reference to an erased clause.
+test(ended_thread_local, [condition(threads), true]) :-
+	thread_self(Me),
+	thread_create(( assertz(tl_fact(1), R),
+			thread_send_message(Me, ref(R))
+		      ), Id),
+	thread_get_message(ref(Ref)),
+	thread_join(Id),
+	garbage_collect_clauses,
+	\+ clause_property(Ref, predicate(_)),
+	\+ clause_property(Ref, module(_)),
+	\+ clause(_, _, Ref).
 test(local_reclaimed, [ true(Collected > 15_000), true(Live < 5_000),
 			true(Grown < 100), Same == true ]) :-
 	retractall(fact(_)),
