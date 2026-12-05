@@ -388,7 +388,8 @@ promoting_ref(unsigned int ref, const PL_blob_t *type)
   return ref;
 }
 
-static void	promoted_atom(Atom a, unsigned int nref);
+static void	promoted_atom(atom_t atom, PL_blob_t *type, size_t length,
+			      unsigned int nref);
 
 static inline bool
 bump_atom_references(Atom a, unsigned int ref, const PL_blob_t *type)
@@ -400,7 +401,8 @@ bump_atom_references(Atom a, unsigned int ref, const PL_blob_t *type)
 
     if ( COMPARE_AND_SWAP_UINT(&a->references, ref, nref) )
     { if ( unlikely(ATOM_IS_LOCAL(ref)) )
-      { promoted_atom(a, nref);
+      { add_type_live(a);		/* we hold a reference */
+	promoted_atom(a->atom, a->type, a->length, nref);
       } else if ( ATOM_REF_COUNT(ref) == 0 )
       { ATOMIC_DEC(&GD->atoms.unregistered);
 	del_type_units(a);
@@ -2592,22 +2594,52 @@ which updates the object, only runs in the owner's local sweep.
  * longer counts as live: atoms that are created locally and promoted
  * soon, such as the atoms read by load_files/2, would otherwise trigger
  * sweeps that reclaim nothing.  The sweep recomputes `live`.
+ *
+ * The atom may be gone by now (see promote_local_atom()), so we get
+ * what we need from the caller, who also counts the atom for its type.
  */
 
 static void
-promoted_atom(Atom a, unsigned int nref)
+promoted_atom(atom_t atom, PL_blob_t *type, size_t length, unsigned int nref)
 { GET_LD
 
-  if ( HAS_LD && LD->atoms.local.live && localAtomOwner(a->atom) == LD )
+  if ( HAS_LD && LD->atoms.local.live && localAtomOwner(atom) == LD )
     LD->atoms.local.live--;
   ATOMIC_INC(&GD->statistics.atoms);
-  if ( ison(a->type, PL_BLOB_UNIQUE) )
+  if ( ison(type, PL_BLOB_UNIQUE) )
     ATOMIC_DEC(&GD->atoms.local_unique);
-  add_type_live(a);
   if ( ATOM_REF_COUNT(nref) == 0 )
   { ATOMIC_INC(&GD->atoms.unregistered);
-    add_type_units(a);
+    if ( type->gc_margin )
+      ATOMIC_ADD(&type->unregistered, length);
   }
+}
+
+/* Promote the local atom `a` of `type` that has references `ref`.
+ * Fails if the references changed.  The caller need not hold a
+ * reference to `a`.  As soon as `a` is an ordinary atom, another thread
+ * may drop its last reference and global AGC may reclaim it (see
+ * unregister_atom()).  So, we cannot access `a` after the CAS.  We
+ * count the atom for its type before the CAS, as global AGC must not
+ * subtract it before we added it.
+ */
+
+static bool
+promote_local_atom(Atom a, unsigned int ref, PL_blob_t *type)
+{ unsigned int nref = promoting_ref(ref, type);
+  atom_t atom = a->atom;
+  size_t length = a->length;
+
+  ATOMIC_INC(&type->live);
+  ATOMIC_ADD(&type->space, length);
+  if ( COMPARE_AND_SWAP_UINT(&a->references, ref, nref) )
+  { promoted_atom(atom, type, length, nref);
+    return true;
+  }
+  ATOMIC_DEC(&type->live);
+  sub_size(&type->space, length);
+
+  return false;
 }
 
 /* Promote a local atom.  Returns false if it was not local. */
@@ -2616,15 +2648,11 @@ bool
 promoteLocalAtom(Atom a)
 { for(;;)
   { unsigned int ref = a->references;
-    unsigned int nref;
 
     if ( !ATOM_IS_LOCAL(ref) )
       return false;
-    nref = promoting_ref(ref, a->type);
-    if ( COMPARE_AND_SWAP_UINT(&a->references, ref, nref) )
-    { promoted_atom(a, nref);
+    if ( promote_local_atom(a, ref, a->type) )
       return true;
-    }
   }
 }
 
@@ -2649,11 +2677,8 @@ shareLocalBlob(atom_t a, PL_blob_t *type, const void *data)
     if ( !ATOM_IS_LOCAL(ref) )
       return true;
 
-    unsigned int nref = promoting_ref(ref, type);
-    if ( COMPARE_AND_SWAP_UINT(&p->references, ref, nref) )
-    { promoted_atom(p, nref);
+    if ( promote_local_atom(p, ref, type) )
       return true;
-    }
   }
 }
 
@@ -2818,7 +2843,9 @@ register_atom(volatile Atom p, bool promote)
     { if ( COMPARE_AND_SWAP_UINT(&p->references, ref, nref) )
       { if ( unlikely(ATOM_IS_LOCAL(ref)) )
 	{ if ( promote )
-	    promoted_atom(p, nref);
+	  { add_type_live(p);		/* we hold a reference */
+	    promoted_atom(p->atom, p->type, p->length, nref);
+	  }
 	} else if ( ATOM_REF_COUNT(nref) == 1 )
 	{ ATOMIC_DEC(&GD->atoms.unregistered);
 	  del_type_units(p);
