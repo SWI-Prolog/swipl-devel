@@ -119,6 +119,41 @@ test(overrule_import, L == [1]) :-
     other_meta_call,
     collect(_, _),
     lists:subtract([1,2], [2], L).
+% Destroying the module abolishes a thread-local predicate that no
+% other thread uses.
+test(thread_local, error(existence_error(procedure, _))) :-
+    fresh(tmg_tl, M),
+    in_temporary_module(M, thread_local(M:t/1), assertz(M:t(1))),
+    call(M:t(_)).
+test(thread_local_gc) :-
+    loop(2000, [M]>>thread_local(M:t/1),
+         [M]>>(assertz(M:t(1)), call(M:t(_)))).
+test(thread_local_clause_ref, true) :-
+    fresh(tmg_tl_cref, M),
+    in_temporary_module(M, thread_local(M:t/1), assertz(M:t(1), Ref)),
+    other_meta_call,
+    collect(_, _),
+    assertion(clause_property(Ref, erased)),
+    assertion(\+ clause(_, _, Ref)).
+% If another thread has clauses for the predicate, it is not abolished.
+test(thread_local_other, [ condition(current_prolog_flag(threads, true)),
+                           Mine-Other == []-[1] ]) :-
+    fresh(tmg_tl_other, M),
+    thread_self(Me),
+    in_temporary_module(
+        M, thread_local(M:t/1),
+        ( thread_create(( assertz(M:t(1)),
+                          thread_send_message(Me, asserted),
+                          thread_get_message(go),
+                          findall(X, M:t(X), L),
+                          thread_send_message(Me, other(L))
+                        ), Id),
+          thread_get_message(asserted)
+        )),
+    findall(X, M:t(X), Mine),
+    thread_send_message(Id, go),
+    thread_get_message(other(Other)),
+    thread_join(Id).
 test(threads, [M1-P1 == ok-ok, condition(current_prolog_flag(threads, true))]) :-
     program(Text),
     collect(M0, P0),

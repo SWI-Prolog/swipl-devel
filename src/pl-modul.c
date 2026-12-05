@@ -1202,14 +1202,24 @@ the state of a new module:
 The module keeps its identity.  This is safe while code of the module
 is running and if clauses of other modules refer to its predicates.
 
-If `unpin` is true, we are called by '$destroy_module'/1 for a temporary
-module and also drop the pins of its procedures (see unpinProcedure()).
+Thread-local predicates are not abolished (see below).
+
+'$destroy_module'/1 for a temporary module passes `how`:
+
+  - AM_LOCAL
+    Also abolish thread-local predicates that no other thread or engine
+    uses (see abolishThreadLocalProcedure()).
+  - AM_UNPIN
+    Also drop the pins of the procedures (see unpinProcedure()).
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-#define abolishProceduresModule(m, unpin) \
-	LDFUNC(abolishProceduresModule, m, unpin)
+#define AM_LOCAL 0x1			/* abolish thread-local predicates */
+#define AM_UNPIN 0x2			/* unpin the procedures */
+
+#define abolishProceduresModule(m, how) \
+	LDFUNC(abolishProceduresModule, m, how)
 static void
-abolishProceduresModule(DECL_LD Module m, bool unpin)
+abolishProceduresModule(DECL_LD Module m, int how)
 { TableEnum e = newTableEnumWP(m->procedures);
   table_key_t name;
   table_value_t value;
@@ -1222,9 +1232,11 @@ abolishProceduresModule(DECL_LD Module m, bool unpin)
       continue;
     if ( !(proc->definition->module == m &&
 	   ison(proc->definition, P_THREAD_LOCAL)) )
-    { if ( unpin )
+    { if ( (how&AM_UNPIN) )
 	unpinProcedure(proc, m);
       abolishProcedure(proc, m);
+    } else if ( (how&AM_LOCAL) )
+    { abolishThreadLocalProcedure(proc, m, !!(how&AM_UNPIN));
     }
     releaseProcedureRef(proc);
   }
@@ -1234,14 +1246,14 @@ abolishProceduresModule(DECL_LD Module m, bool unpin)
 
 #define MODULE_RESET_FLAGS (M_WAITED_FOR)
 
-#define abolishModule(m, unpin) LDFUNC(abolishModule, m, unpin)
+#define abolishModule(m, how) LDFUNC(abolishModule, m, how)
 static bool
-abolishModule(DECL_LD Module m, bool unpin)
+abolishModule(DECL_LD Module m, int how)
 { DEBUG(MSG_DESTROY_MODULE,
 	Sdprintf("Abolishing module %s at %p\n", PL_atom_chars(m->name), m));
 
   unlinkSourceFilesModule(m);		/* before procedure GC may */
-  abolishProceduresModule(m, unpin);	/* collect the procedures */
+  abolishProceduresModule(m, how);	/* collect the procedures */
   clearHTableWP(m->public);
   clearOperatorsModule(m);
 
@@ -2772,7 +2784,7 @@ hold a counted reference (see acquireClauseModule()).
 static bool
 destroyTemporaryModule(DECL_LD Module m)
 { bool soft = !!(LOAD_SEQ_CST(m->gc_flags)&MG_TEMPORARY);
-  bool rc = abolishModule(m, soft);
+  bool rc = abolishModule(m, soft ? AM_LOCAL|AM_UNPIN : AM_LOCAL);
 
   if ( soft )
   { ATOMIC_AND(&m->gc_flags, ~(MG_PINNED|MG_TEMPORARY));
@@ -2843,7 +2855,7 @@ PRED_IMPL("$abolish_module", 1, abolish_module, 0)
 		    ERR_PERMISSION, ATOM_abolish, ATOM_module, A1);
   }
 
-  rc = abolishModule(m, false);
+  rc = abolishModule(m, 0);
   moduleGCCandidate(m);
   releaseModuleRef(ref);
 

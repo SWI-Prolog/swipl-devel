@@ -75,6 +75,12 @@
 %   and its undefined predicates remain.  Applications that create many
 %   temporary modules should set `gc_code` to `module`.
 %
+%   A thread-local predicate (see thread_local/1) is only abolished if
+%   no other thread or engine that is still alive has used it.
+%   Otherwise the predicate, and thus the module, remain.
+%   The clauses of the calling thread are removed, and a clause
+%   reference to one of them acts as a reference to an erased clause.
+%
 %   *Discussion* This predicate is intended to   load programs in an
 %   isolated   environment   and   reclaim   all   resources.   This
 %   unfortunately is incomplete:

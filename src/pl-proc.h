@@ -45,6 +45,8 @@
 		 *******************************/
 
 #if USE_LD_MACROS
+#define abolishThreadLocalProcedure(proc, module, unpin) \
+	LDFUNC(abolishThreadLocalProcedure, proc, module, unpin)
 #define	isCurrentProcedure(f, m)		LDFUNC(isCurrentProcedure, f, m)
 #define	pinCurrentProcedure(f, m)		LDFUNC(pinCurrentProcedure, f, m)
 #define	get_head_functor(head, fdef, flags)	LDFUNC(get_head_functor, head, fdef, flags)
@@ -103,6 +105,8 @@ ClauseRef	assertProcedure(Procedure proc, Clause clause,
 ClauseRef	assertDynamicProcedure(Procedure proc, Clause clause,
 				ClauseRef where);
 bool		abolishProcedure(Procedure proc, Module module);
+bool		abolishThreadLocalProcedure(Procedure proc, Module module,
+					    bool unpin);
 void		unpinProcedure(Procedure proc, Module m);
 Procedure	allocProcedure(void);
 void		initProcedureGC(void);
