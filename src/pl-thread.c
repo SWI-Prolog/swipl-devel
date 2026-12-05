@@ -1877,14 +1877,16 @@ PL_thread_self(void)
 int
 PL_unify_thread_id(term_t t, int i)
 { GET_LD
+  PL_thread_info_t *info;
 
   if ( i < 1 ||
        i > highest_thread_id() ||
-       GD->thread.threads[i]->status == PL_THREAD_UNUSED ||
-       GD->thread.threads[i]->status == PL_THREAD_RESERVED )
+       !(info=GD->thread.threads[i]) ||	/* see alloc_thread() */
+       info->status == PL_THREAD_UNUSED ||
+       info->status == PL_THREAD_RESERVED )
     return -1;				/* error */
 
-  return unify_thread_id(t, GD->thread.threads[i]);
+  return unify_thread_id(t, info);
 }
 
 
@@ -5989,7 +5991,8 @@ get_message_queue_unlocked(DECL_LD term_t t, message_queue **queue)
     if ( tid >= 1 && tid <= highest_thread_id() )
     { PL_thread_info_t *info = GD->thread.threads[tid];
 
-      if ( info->status == PL_THREAD_UNUSED ||
+      if ( !info ||				/* see alloc_thread() */
+	   info->status == PL_THREAD_UNUSED ||
 	   info->status == PL_THREAD_RESERVED ||
 	   !info->thread_data )
 	return PL_existence_error("thread", t);
