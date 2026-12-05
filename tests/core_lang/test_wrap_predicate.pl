@@ -240,4 +240,21 @@ test(signal_pending, Xs == [a]) :-
         ),
         unwrap_predicate(wtl(_), sig)).
 
+% A thread's copy of a thread-local definition must not free what it
+% shares with the global definition: its supervisor (here the wrapper),
+% lingering list, table properties and event listeners.  Clause garbage
+% collection frees the copy of a thread that has exited.
+
+test(thread_exit, Xs == [b]) :-
+    setup_call_cleanup(
+        wrap_predicate(wtl(X), exit, W, W),
+        ( thread_create(( assertz(wtl(a)), forall(wtl(_), true) ), T),
+          thread_join(T, true),
+          garbage_collect_clauses,
+          retractall(wtl(_)),
+          assertz(wtl(b)),
+          findall(X, wtl(X), Xs)
+        ),
+        unwrap_predicate(wtl(_), exit)).
+
 :- end_tests(wrap_thread_local).

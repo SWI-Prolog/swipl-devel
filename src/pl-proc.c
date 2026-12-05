@@ -1015,13 +1015,15 @@ void
 unallocDefinition(Definition def)
 { Module m = ison(def, P_LOCALISED) ? NULL : def->module; /* see newDefinition() */
 
-  if ( def->tabling )
+  bool owner = isoff(def, P_LOCALISED);	/* a thread's copy shares its */
+					/* tabling and events with the global */
+  if ( def->tabling && owner )
     tbl_free_table_props(def);
   if ( def->impl.any.args )
     freeHeap(def->impl.any.args, sizeof(arg_info)*def->functor->arity);
   if ( def->erased_args )
     freeHeap(def->erased_args, sizeof(arg_info)*def->functor->arity);
-  if ( def->events )
+  if ( def->events && owner )
     destroy_event_list(&def->events);
   freeCodesDefinition(def, false);
   free_lingering(&def->lingering, GEN_MAX);
