@@ -9010,6 +9010,13 @@ For monotonic tabling we need to store   the continuation along with the
 edge. This is passed as  a  Prolog   term  in  the `dep` parameter. This
 causes the link from the child to   the parent (child->affected) to be a
 pointer to an `mdep` structure. See new_mdep().
+
+(*) An invalid child, or a child that is being re-evaluated, decrements
+the falsecount of all nodes it affects when it becomes valid without
+changes.  A new edge from such a child to a complete parent that is not
+being re-evaluated must thus count, or the parent becomes valid while
+another of its dependencies is still invalid.  This happens if
+monotonic propagation into the parent calls an invalid table.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #define idg_add_child(parent, child, dep, flags) LDFUNC(idg_add_child, parent, child, dep, flags)
@@ -9063,6 +9070,9 @@ idg_add_child(DECL_LD idg_node *parent, idg_node *child, term_t dep, int flags)
 		     idg_pool(child));
     return false;
   }
+  if ( added && (child->falsecount > 0 || child->reevaluating) && /* (*) */
+       !parent->reevaluating && !table_is_incomplete(parent->atrie) )
+    ATOMIC_INC(&parent->falsecount);
 
   if ( dep )
   { idg_mdep *mdep0 = idg_mdeps(child, parent); /* chain old dependency */

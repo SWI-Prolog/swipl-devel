@@ -64,7 +64,8 @@ test_monotonic_lazy :-
                 tabling_monotonic_lazy_15,
                 tabling_monotonic_lazy_16,
                 tabling_monotonic_lazy_17,
-                tabling_monotonic_lazy_forced
+                tabling_monotonic_lazy_forced,
+                tabling_monotonic_lazy_retract
               ]).
 
 :- meta_predicate
@@ -638,6 +639,52 @@ test(forced_dependent) :-
     expect(A-B, p(A,B), [n1-n0, n0-n0, n2-n1]).
 
 :- end_tests(tabling_monotonic_lazy_forced).
+
+:- begin_tests(tabling_monotonic_lazy_retract).
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Problem:
+
+  - Monotonic propagation into q/2 calls p/2 for a new binding.  If this
+    table is invalid, it is re-evaluated and the new edge p -> q did not
+    count in the falsecount of q/2.  p/2 completing without changes made
+    q/2 valid while r/2 was still invalid: q(n3,n3) or q(n4,n4) was
+    missing.
+  - Propagating a new answer did not set the current IDG node, so calls
+    from the continuation were recorded as dependencies of the wrong
+    table.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+:- table (edge/2, r/2, p/2, q/2) as (monotonic,lazy).
+:- dynamic e/2 as (incremental,monotonic).
+
+edge(A, B) :- e(A, B).
+r(A, B) :- edge(A, B).
+r(A, B) :- r(A, X), edge(X, B).
+p(A, B) :- edge(A, B).
+q(A, B) :- r(A, B), p(B, _).
+
+test(new_edge) :-
+    cleanup([e/2]),
+    assertz(e(n0,n1)),
+    init(q(_,_)),
+    retract(e(n0,n1)),
+    init(q(_,_)),
+    assertz(e(n1,n1)),
+    assertz(e(n3,n3)),
+    expect(A-B, q(A,B), [n1-n1, n3-n3]).
+test(reevaluated_dependency) :-
+    cleanup([e/2]),
+    assertz(e(n0,n2)),
+    init(q(_,_)),
+    retract(e(n0,n2)),
+    init(q(_,_)),
+    assertz(e(n2,n0)),
+    init(q(_,_)),
+    assertz(e(n4,n2)),
+    assertz(e(n4,n4)),
+    expect(A-B, q(A,B), [n4-n2, n4-n4]).
+
+:- end_tests(tabling_monotonic_lazy_retract).
 
 
 
