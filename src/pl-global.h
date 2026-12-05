@@ -817,6 +817,10 @@ struct PL_local_data
     term_t delay_list;			/* Global delay list */
     term_t idg_current;			/* Current node in IDG (trie symbol) */
     struct
+    { int walks;			/* Walks that may resume from an mdep */
+      struct idg_mdep *dead;		/* Freed while walks > 0 */
+    } mdeps;
+    struct
     { void *list[4];			/* Freed objects (TBL_FREE_*) */
       unsigned short count[4];		/* Length of list[] */
       bool closed;			/* Thread is terminating */

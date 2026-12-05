@@ -65,7 +65,8 @@ test_monotonic_lazy :-
                 tabling_monotonic_lazy_16,
                 tabling_monotonic_lazy_17,
                 tabling_monotonic_lazy_forced,
-                tabling_monotonic_lazy_retract
+                tabling_monotonic_lazy_retract,
+                tabling_monotonic_lazy_random
               ]).
 
 :- meta_predicate
@@ -685,6 +686,105 @@ test(reevaluated_dependency) :-
     expect(A-B, q(A,B), [n4-n2, n4-n4]).
 
 :- end_tests(tabling_monotonic_lazy_retract).
+
+:- begin_tests(tabling_monotonic_lazy_random).
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Random asserts, retracts and queries on lazy tables of several shapes,
+compared with closures computed without tabling.
+
+Problem:
+
+  - Walking the lazy dependencies of a table resumed from a dependency
+    record that a nested re-evaluation had freed (shows under ASAN).
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+:- table (edge/2, r/2, p/2, path/2, q/2) as (monotonic,lazy).
+:- dynamic e/2 as (incremental,monotonic).
+
+edge(A, B) :- e(A, B).
+r(A, B) :- edge(A, B).
+r(A, B) :- r(A, X), edge(X, B).
+p(A, B) :- edge(A, B).
+path(A, B) :- edge(A, B).
+path(A, B) :- path(A, X), path(X, B).
+q(A, B) :- r(A, B), p(B, _).
+
+test(random, Wrong == []) :-
+    setup_call_cleanup(
+        set_random(seed(42)),
+        findall(T, ( between(1, 100, _),
+                     trial(T)
+                   ), Wrong),
+        cleanup([e/2])).
+
+trial(Wrong) :-
+    cleanup([e/2]),
+    steps(12, Wrong).
+
+steps(0, _) :- !, fail.
+steps(N, Wrong) :-
+    (   random(F), F < 0.25, e(_,_)
+    ->  findall(A-B, e(A,B), Es),
+        random_member(A-B, Es),
+        retract(e(A,B))
+    ;   node(A), node(B),
+        (   e(A,B)
+        ->  true
+        ;   assertz(e(A,B))
+        )
+    ),
+    random_permutation([edge,p,r,path,q], Ts),
+    random_between(0, 5, K),
+    length(Q, K),
+    append(Q, _, Ts),
+    (   member(T, Q),
+        expected(T, X),
+        actual(T, Y),
+        X \== Y
+    ->  Wrong = T
+    ;   N1 is N-1,
+        steps(N1, Wrong)
+    ).
+
+node(N) :-
+    random_between(0, 4, I),
+    atom_concat(n, I, N).
+
+closure(Pairs) :-
+    findall(A-B, e(A,B), E0),
+    sort(E0, E),
+    fix(E, E, Pairs).
+
+fix(C0, E, C) :-
+    findall(A-B, (member(A-X, C0), member(X-B, E)), New0),
+    append(C0, New0, C1),
+    sort(C1, C2),
+    (   C2 == C0
+    ->  C = C0
+    ;   fix(C2, E, C)
+    ).
+
+expected(edge, L) :-
+    findall(A-B, e(A,B), L0),
+    sort(L0, L).
+expected(p, L) :-
+    expected(edge, L).
+expected(r, L) :-
+    closure(L).
+expected(path, L) :-
+    closure(L).
+expected(q, L) :-
+    closure(C),
+    expected(edge, E),
+    findall(A-B, (member(A-B, C), memberchk(B-_, E)), L0),
+    sort(L0, L).
+
+actual(T, L) :-
+    G =.. [T,A,B],
+    findall(A-B, G, L0),
+    sort(L0, L).
+
+:- end_tests(tabling_monotonic_lazy_random).
 
 
 

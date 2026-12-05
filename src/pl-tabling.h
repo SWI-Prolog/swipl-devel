@@ -206,6 +206,7 @@ typedef struct delay_info
 
 #define IDG_NODE_MAGIC 0x347e54d2
 #define IDG_MDEP_MAGIC 0x745af3b0
+#define IDG_MDEP_DEAD  0x745af3b1	/* freed; see free_mdep() */
 
 /* The edges child->parent are in child->affected and parent->dependent.
    For a monotonic dependency, child->mono->deps maps the parent to the
@@ -273,7 +274,10 @@ typedef struct idg_mdep
     void *any;
   } next;
   Buffer	 queue;			/* Unprocessed answers */
-  trie_node     *index_node;		/* Leaf in the child's mono_index */
+  union
+  { trie_node     *index_node;		/* Leaf in the child's mono_index */
+    struct idg_mdep *next_dead;		/* IDG_MDEP_DEAD: see free_mdep() */
+  };
   struct idg_mdep *same_key;		/* Next dependency on index_node */
 } idg_mdep;
 
