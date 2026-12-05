@@ -143,6 +143,8 @@ unify_closure(term_t t, Definition def, Code supervisor)
   c.def.impl.wrapped.predicate  = def;
   c.def.impl.wrapped.supervisor = supervisor;
   c.def.codes = SUPERVISOR(wrapper);
+					/* impl is not impl.local: S_WRAP */
+  clear(&c.def, P_THREAD_LOCAL);	/* gets the thread's copy through def */
 
   return PL_unify_blob(t, &c, sizeof(c), &_PL_closure_blob);
 }
