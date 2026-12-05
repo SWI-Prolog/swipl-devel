@@ -2433,6 +2433,10 @@ clause of our local definition.  See localiseClause().
 keep it alive (CL_DEF_REF): the local definition is destroyed if its
 thread ends, while a clause reference may keep the clause.  See
 releaseDefinition().
+
+(********) We got `def` before thread_local/1 made it thread-local (see
+setThreadLocalDefinition()).  Its clause list is no longer valid.  As
+thread_local/1 raises an error if the predicate is in use, so do we.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #define AD_DYNAMIC 0x1			/* assert/1: make dynamic */
@@ -2508,6 +2512,16 @@ assertDefinition_(DECL_LD Definition def, Clause clause, ClauseRef where,
 #endif
 
   LOCKDEF(def);
+#ifdef O_ENGINES
+  if ( unlikely(ison(def, P_THREAD_LOCAL)) )		/* See (********) */
+  { UNLOCKDEF(def);
+    freeHeap(cref, SIZEOF_CREF_CLAUSE);
+    freeClause(clause);
+    PL_error(NULL, 0, "predicate became thread-local",
+	     ERR_MODIFY_THREAD_LOCAL_PROC, def);
+    return NULL;
+  }
+#endif
   if ( proc && unlikely(def != proc->definition) &&	/* See (*****) */
        isoff(def, P_LOCALISED) )
   { UNLOCKDEF(def);
@@ -5922,6 +5936,29 @@ setDynamicDefinition(Definition def, bool isdyn)
   return rc;
 }
 
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+setThreadLocalDefinition() implements thread_local/1.  It changes `def`
+in place.  The vector of local definitions (impl.local.local) is stored
+where a normal predicate keeps its first clause.  So, no thread may use
+`def` as a normal predicate at this moment:
+
+  - (*) If `def` has a supervisor, it was called and other threads may
+    be running it or walking its clauses.  We raise a permission error.
+    Declaring a predicate dynamic resets its supervisor to S_VIRGIN.
+  - (**) If `def` only has erased clauses, e.g., after abolish/1, these
+    may still be running and clause GC unlinks them from the clause
+    list.  This is the same situation, so we raise the same error until
+    clause GC has reclaimed them.
+  - A thread that got `def` before we made it thread-local and adds a
+    clause finds P_THREAD_LOCAL holding LOCKDEF() and raises a
+    permission error (see assertDefinition_()).
+  - A thread that calls `def` for the first time runs S_VIRGIN.  If it
+    finds `def` defined, but not (yet) P_THREAD_LOCAL, it continues in
+    setDefaultSupervisor(), which creates the supervisor holding the
+    lock we hold here.  createSupervisor() then finds P_THREAD_LOCAL.
+    Otherwise it runs `def->codes`, which is S_VIRGIN or S_THREAD_LOCAL.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
 bool
 setThreadLocalDefinition(Definition def, bool val)
 {
@@ -5934,9 +5971,16 @@ setThreadLocalDefinition(Definition def, bool val)
   }
 
   if ( val )				/* static --> local */
-  { if ( def->impl.clauses.first_clause )
+  { if ( def->impl.clauses.first_clause &&
+	 def->impl.clauses.number_of_clauses > 0 )
     { UNLOCKDEF(def);
       return PL_error(NULL, 0, NULL, ERR_MODIFY_STATIC_PREDICATE, def);
+    }
+    if ( def->impl.clauses.first_clause ||	/* see (**) */
+	 def->codes != SUPERVISOR(virgin) )	/* see (*) */
+    { UNLOCKDEF(def);
+      return PL_error(NULL, 0, "predicate is in use",
+		      ERR_PERMISSION_DEF, ATOM_modify, ATOM_procedure, def);
     }
 
     def->impl.local.local = new_ldef_vector();
@@ -6193,7 +6237,7 @@ redefineProcedure(Procedure proc, SourceFile sf, unsigned int suppress)
       }
     } else if ( !hasProcedureSourceFile(sf, proc) )
     { if ( ison(def, P_THREAD_LOCAL) )
-	return PL_error(NULL, 0, NULL, ERR_MODIFY_THREAD_LOCAL_PROC, proc);
+	return PL_error(NULL, 0, NULL, ERR_MODIFY_THREAD_LOCAL_PROC, def);
 
       if ( first )
       { if ( !printMessage(ATOM_warning,
