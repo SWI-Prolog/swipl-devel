@@ -1834,6 +1834,7 @@ incr_propagate_assert(Head) :-
 propagate_answer(SrcTrie, SrcSkel) :-
     (   monotonic_affects(SrcTrie, SrcSkel, true, Cont, Skel, ATrie),
         tdebug(monotonic, 'Propagating tab ~p to ~p', [SrcTrie, ATrie]),
+        '$idg_set_current'(_, ATrie),
         pdelim(Cont, Skel, ATrie),
         fail
     ;   true
