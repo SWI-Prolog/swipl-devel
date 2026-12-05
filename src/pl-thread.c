@@ -1736,7 +1736,9 @@ static PL_blob_t thread_blob =
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 Resizing max-threads. Note that we do *not* deallocate the old structure
 to ensure we can  access  GD->thread.threads[i]   at  any  time  without
-locking.
+locking. For the same reason we must   store the address of the new one
+with STORE_RELEASE(): otherwise  another  thread  may  see  the  address
+before it sees what we copied into the new structure.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 static void
@@ -1749,7 +1751,7 @@ resizeThreadMax(void)
   newinfo = PL_malloc(newmax * sizeof(*GD->thread.threads));
   memset(addPointer(newinfo,dsize), 0, dsize);
   memcpy(newinfo, oldinfo, dsize);
-  GD->thread.threads = newinfo;
+  STORE_RELEASE(GD->thread.threads, newinfo);
   GD->thread.thread_max = newmax;
   linger(&GD->thread.lingering, PL_free, oldinfo);
 }
