@@ -8409,6 +8409,9 @@ localiseDefinition(Definition def)
     This function is called from getProcDefinition() if the procedure is
     not yet `localised'.  Calling this function must be guarded by the
     L_PREDICATE mutex.
+
+    The clauses of a local definition keep it alive after its thread
+    ended.  See releaseDefinition().
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #define registerLocalDefinition(def) LDFUNC(registerLocalDefinition, def)
@@ -8503,6 +8506,17 @@ destroyLocalDefinitions(Definition def)
 }
 
 
+/* True if `local` is a local definition of the calling thread.
+   destroyLocalDefinition() clears the owner, so a new thread that gets
+   the thread id of the owner does not match.
+*/
+
+bool
+isOwnLocalDefinition(DECL_LD Definition local)
+{ return local->local_tid == LD->thread.info->pl_tid;
+}
+
+
 void
 free_ldef_vector(LocalDefinitions ldefs)
 { int i;
@@ -8531,6 +8545,8 @@ localiseDefinition(DECL_LD Definition def)
   }
   clear(local, P_THREAD_LOCAL|P_DIRTYREG);	/* remains P_DYNAMIC */
   set(local, P_LOCALISED);
+  local->local_tid = LD->thread.info->pl_tid; /* see isOwnLocalDefinition() */
+  local->clause_refs = 1;		/* see releaseDefinition() */
   local->impl.clauses.first_clause = NULL;
   local->impl.clauses.clause_indexes = NULL;
   local->filling = 0;

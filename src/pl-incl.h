@@ -1873,7 +1873,10 @@ struct definition
     impl_local   local;			/* P_THREAD_LOCAL predicates */
   } impl;
   uint64_t	flags;			/* booleans (P_*) */
-  unsigned int  shared;			/* #procedures sharing this def */
+  union
+  { unsigned int shared;		/* #procedures sharing this def */
+    unsigned int local_tid;		/* P_LOCALISED: owning thread or 0 */
+  };
   unsigned int  clause_refs;		/* 1 + #CL_DEF_REF clauses */
   bool		functor_ref;		/* Holds a counted functor reference */
   unsigned int	filling;		/* #clause indexes being filled */
