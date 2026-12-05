@@ -2653,6 +2653,7 @@ abolishProcedure(Procedure proc, Module module)
   DEBUG(MSG_PROC, Sdprintf("abolishProcedure(%s)\n", predicateName(def)));
 
   LOCKDEF(def);
+  def = proc->definition;		/* another thread may have changed it */
   if ( def->module != module )		/* imported predicate; remove link */
   { Definition ndef	     = newDefinition(def->functor, module, true);
     Definition odef          = def;

@@ -37,6 +37,7 @@
 	  ]).
 :- use_module(library(plunit)).
 :- use_module(library(debug)).
+:- use_module(library(lists)).
 
 /** <module> Assert clauses while the predicate is abolished
 
@@ -69,6 +70,11 @@ test(dynamic, Status == true) :-
 	thread_join(T, Status).
 test(retract, Status == [true,true,true,true]) :-
 	retract_race(r, Status).
+test(import, L == [a,b]) :-		% two threads abolish an import
+	M = assert_abolish_race_import,
+	import_race(M, 1000),
+	M:import(lists:append/3),
+	M:append([a], [b], L).
 
 :- end_tests(assert_abolish_race).
 
@@ -123,3 +129,56 @@ retractall_n(Name, N) :-
 	       ->  retractall(G)
 	       ;   true
 	       )).
+
+%   import_race(+Module, +Rounds)
+%
+%   In each round, import lists:append/3 into Module and let two
+%   threads abolish it at the same time.
+
+import_race(M, N) :-
+	flag(aar_go, _, 0),
+	flag(aar_done, _, 0),
+	thread_create(abolish_import_n(M, N), A, []),
+	thread_create(abolish_import_n(M, N), B, []),
+	(   catch(forall(between(1, N, I),
+			 ( M:import(lists:append/3),
+			   flag(aar_go, _, I),
+			   wait_flag(aar_done, 2*I)
+			 )),
+		  E, true)
+	->  true
+	;   true
+	),
+	flag(aar_go, _, -1),		% stop waiting workers
+	thread_join(A, SA),
+	thread_join(B, SB),
+	assertion(var(E)),
+	assertion(SA-SB == true-true).
+
+abolish_import_n(M, N) :-
+	forall(between(1, N, I),
+	       ( wait_flag(aar_go, I),
+		 abolish(M:append/3),
+		 flag(aar_done, D, D+1)
+	       )).
+
+%   wait_flag(+Flag, +Min)
+%
+%   Busy wait until Flag reaches Min, such that both threads start to
+%   abolish at the same time.  Raises an exception if Flag is negative
+%   (the test is stopped) or after 10 seconds.
+
+wait_flag(Flag, Min) :-
+	get_time(T0),
+	Deadline is T0+10,
+	repeat,
+	  flag(Flag, V, V),
+	  (   V >= Min
+	  ->  !
+	  ;   V < 0
+	  ->  throw(stopped)
+	  ;   get_time(Now),
+	      Now > Deadline
+	  ->  throw(timeout(Flag, Min))
+	  ;   fail
+	  ).
