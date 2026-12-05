@@ -5424,11 +5424,7 @@ PRED_IMPL("retractall", 1, retractall, PL_FA_NONDETERMINISTIC|PL_FA_ISO)
   { struct clause_choice chp;
 
     argv = head_arguments(thehead);	/* PL_open_foreign_frame() may shift */
-    if ( !(cref = firstClause(argv, environment_frame, def, &chp)) )
-    { popPredicateAccess(def);
-      leaveDefinition(def);
-      return true;
-    }
+    cref = firstClause(argv, environment_frame, def, &chp);
 
     while( cref )
     { if ( decompileHead(cref->value.clause, thehead) &&
@@ -5445,17 +5441,14 @@ PRED_IMPL("retractall", 1, retractall, PL_FA_NONDETERMINISTIC|PL_FA_ISO)
       }
 
       PL_rewind_foreign_frame(fid);
+      rc = true;
 
-      if ( !chp.cref )
-      { popPredicateAccess(def);
-	leaveDefinition(def);
-	return true;
-      }
+      if ( !chp.cref )			/* this was the last candidate */
+	break;
 
       argv = head_arguments(thehead);	/* may be shifted */
 
       cref = nextClause(&chp, argv, environment_frame, def);
-      rc = true;
     }
   }
   DEBUG(CHK_SECURE,
