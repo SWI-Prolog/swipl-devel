@@ -230,7 +230,7 @@ test(rewrap, Xs == [1,1,1]) :-
 
 :- thread_local wtl/1.
 
-test(signal_pending, Xs == [a]) :-
+test(signal_pending, [condition(current_prolog_flag(threads, true)), Xs == [a]]) :-
     setup_call_cleanup(
         wrap_predicate(wtl(X), sig,
                        W, (thread_self(Me), thread_signal(Me, true), W)),
@@ -245,7 +245,7 @@ test(signal_pending, Xs == [a]) :-
 % lingering list, table properties and event listeners.  Clause garbage
 % collection frees the copy of a thread that has exited.
 
-test(thread_exit, Xs == [b]) :-
+test(thread_exit, [condition(current_prolog_flag(threads, true)), Xs == [b]]) :-
     setup_call_cleanup(
         wrap_predicate(wtl(X), exit, W, W),
         ( thread_create(( assertz(wtl(a)), forall(wtl(_), true) ), T),
