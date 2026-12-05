@@ -256,6 +256,7 @@ static bool	tripwire_incomplete_subgoals(Definition def);
 static bool	tripwire_scc_subgoals(worklist *wl, size_t size0);
 static idg_mdep *new_mdep(term_t t);
 static void	free_mdep(idg_mdep *mdep);
+static void	free_dead_mdeps(PL_local_data_t *ld);
 static void	mdep_empty_queue(idg_mdep *mdep, size_t del);
 static void	mdep_empty_queues(idg_mdep *mdep);
 static int	mdep_unify_answers(term_t t, idg_mdep *mdep);
@@ -278,6 +279,24 @@ static bool	mono_index_insert(idg_node *src, idg_node *consumer,
 static bool	mono_index_build(idg_node *src);
 static void	mono_index_release(idg_node *src);
 #undef LDFUNC_DECLARATIONS
+
+/* Count walks over monotonic dependencies that saved an mdep to resume
+   from: mdep_walk_suspend() when one first yields, mdep_walk_end() when
+   it is done or cut.  See free_mdep().
+*/
+
+#define mdep_walk_suspend(_) LDFUNC(mdep_walk_suspend, _)
+static inline void
+mdep_walk_suspend(DECL_LD)
+{ LD->tabling.mdeps.walks++;
+}
+
+#define mdep_walk_end(_) LDFUNC(mdep_walk_end, _)
+static inline void
+mdep_walk_end(DECL_LD)
+{ if ( --LD->tabling.mdeps.walks == 0 && LD->tabling.mdeps.dead )
+    free_dead_mdeps(LD);
+}
 
 static idg_mdep *idg_mdeps(idg_node *child, idg_node *parent);
 
@@ -3778,6 +3797,8 @@ clearThreadTablingData(PL_local_data_t *ld, bool exit)
   reset_newly_created_worklists(ld, ld->tabling.component, WLFS_KEEP_COMPLETE);
   clear_variant_table(ld, &ld->tabling.variant_table, &ld->tabling.start_nodes);
   free_tbl_free_objects(ld, exit);
+  if ( exit || ld->tabling.mdeps.walks == 0 )
+    free_dead_mdeps(ld);
   if ( exit )
   { idg_release_registry(ld);
     free_tbl_handles(ld);
@@ -9570,10 +9591,12 @@ idg_edge_gen(term_t from, term_t dir, term_t To, term_t dep, term_t depref,
       }
     }
     case FRG_REDO:
-      state = CTX_PTR;
+      state = CTX_PTR;			/* counted by mdep_walk_suspend() */
       break;
     case FRG_CUTTED:
       state = CTX_PTR;
+      if ( state->monotonic )
+	mdep_walk_end();
       free_idg_edge_state(state);
       return true;
     default:
@@ -9590,6 +9613,7 @@ idg_edge_gen(term_t from, term_t dir, term_t To, term_t dep, term_t depref,
     { idg_mdep *mdep;
 
       if ( (mdep=state->dependencies) &&
+	   mdep->magic == IDG_MDEP_MAGIC &&	/* not dead */
 	   (state->lazy == mdep->lazy || (flags & IDG_MONO_AFFECTS)) &&
 	   !state->force_reeval )
       { if ( answers )
@@ -9644,7 +9668,12 @@ idg_edge_gen(term_t from, term_t dir, term_t To, term_t dep, term_t depref,
     { if ( state->fixed_dir ||
 	   PL_unify_atom(dir, state->dir) )
       { if ( advance_idg_edge_state(state) )
+	{ if ( state->monotonic && CTX_CNTRL == FRG_FIRST_CALL )
+	    mdep_walk_suspend();
 	  ForeignRedoPtr(save_idg_edge_state(state));
+	}
+	if ( state->monotonic && CTX_CNTRL == FRG_REDO )
+	  mdep_walk_end();
 	free_idg_edge_state(state);
 	return true;
       }
@@ -9658,6 +9687,8 @@ idg_edge_gen(term_t from, term_t dir, term_t To, term_t dep, term_t depref,
   } while(advance_idg_edge_state(state));
 
 out_fail:
+  if ( state->monotonic && CTX_CNTRL == FRG_REDO )
+    mdep_walk_end();
   free_idg_edge_state(state);
   return false;
 
@@ -9768,32 +9799,42 @@ PRED_IMPL("$idg_mono_index_deps", 4, idg_mono_index_deps,
       break;
     }
     case FRG_REDO:
-      mdep = CTX_PTR;
+      mdep = CTX_PTR;			/* counted by mdep_walk_suspend() */
       break;
     case FRG_CUTTED:
+      mdep_walk_end();
       return true;
     default:
       assert(0);
       return false;
   }
 
+  bool rc = false;
+
   if ( !(t=PL_new_term_ref()) )
-    return false;
+    goto out;
   Mark(fli_context->mark);
-  for(; mdep; mdep = mdep->same_key)
+  for(; mdep && mdep->magic == IDG_MDEP_MAGIC; mdep = mdep->same_key)
   { if ( !put_fastheap(mdep->dependency, t) )
-      return false;
+      goto out;
     if ( PL_unify(t, A4) )
     { if ( mdep->same_key )
+      { if ( CTX_CNTRL == FRG_FIRST_CALL )
+	  mdep_walk_suspend();
 	ForeignRedoPtr(mdep->same_key);
-      return true;
+      }
+      rc = true;
+      goto out;
     }
     if ( PL_exception(0) )
-      return false;
+      goto out;
     Undo(fli_context->mark);
   }
 
-  return false;
+out:
+  if ( CTX_CNTRL == FRG_REDO )
+    mdep_walk_end();
+  return rc;
 }
 
 
@@ -10812,12 +10853,45 @@ PRED_IMPL("$idg_forced", 1, idg_forced, 0)
   return false;
 }
 
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+A walk over monotonic dependencies ('$idg_mono_affects'/3 and friends,
+'$idg_mono_index_deps'/4) resumes from an mdep it saved.  Running the
+Prolog code for an earlier solution may re-evaluate a table, which frees
+the mdeps of its edges (prepare_reeval() -> idg_clean_dependent()).  So,
+while this thread has a walk that may resume, free_mdep() only releases
+the dependency and the queue and marks the mdep IDG_MDEP_DEAD.  A walk
+skips dead mdeps.  The mdeps of an edge are freed together, so a dead
+mdep only leads to other dead mdeps or to the child node.  The dead
+mdeps are freed when the last walk ends.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
 static void
 free_mdep(idg_mdep *mdep)
-{ assert(mdep->magic == IDG_MDEP_MAGIC);
+{ GET_LD
+
+  assert(mdep->magic == IDG_MDEP_MAGIC);
   free_fastheap(mdep->dependency);
+  mdep->dependency = NULL;
   dep_free_queue(mdep->queue);
-  free(mdep);
+  mdep->queue = NULL;
+  if ( HAS_LD && LD->tabling.mdeps.walks > 0 )
+  { mdep->magic = IDG_MDEP_DEAD;
+    mdep->next_dead = LD->tabling.mdeps.dead;
+    LD->tabling.mdeps.dead = mdep;
+  } else
+  { free(mdep);
+  }
+}
+
+static void
+free_dead_mdeps(PL_local_data_t *ld)
+{ idg_mdep *mdep, *next;
+
+  for(mdep=ld->tabling.mdeps.dead; mdep; mdep=next)
+  { next = mdep->next_dead;
+    free(mdep);
+  }
+  ld->tabling.mdeps.dead = NULL;
 }
 
 
