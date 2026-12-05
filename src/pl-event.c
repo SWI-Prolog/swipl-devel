@@ -127,6 +127,13 @@ get_callback(DECL_LD term_t closure, Module *m, term_t cb)
 }
 
 
+/* Add a listener to `list`.  If the listener has a name and the list
+   has a listener with that name, the existing one is changed to call
+   the new closure.  For a listener with a name we keep the list locked
+   from looking for the name until the new listener is added, such that
+   two threads cannot both add a listener with the same name.
+*/
+
 static bool
 add_event_hook(event_list *list, atom_t name,
 	       bool last, term_t closure, int argc)
@@ -135,9 +142,19 @@ add_event_hook(event_list *list, atom_t name,
   event_callback *cb;
   atom_t pname;
   term_t t = PL_new_term_ref();
+  Procedure proc;
+  struct fastheap_term *cterm = NULL;
+  bool rc;
 
   if ( !get_callback(closure, &m, t) )
     return false;
+
+  if ( PL_get_atom(t, &pname) )
+  { proc  = resolveProcedure(PL_new_functor(pname, argc), m);
+  } else
+  { proc  = PL_predicate("call", argc+1, "system");
+    cterm = term_to_fastheap(closure);
+  }
 
   if ( name )
   { event_callback *ev;
@@ -148,7 +165,9 @@ add_event_hook(event_list *list, atom_t name,
     { if ( ev->name == name && !ev->function )
       { struct fastheap_term *r = ev->closure.term;
 
-	ev->closure.term = term_to_fastheap(closure);
+	ev->module       = m;
+	ev->procedure    = proc;
+	ev->closure.term = cterm;
 	if ( r )
 	  free_fastheap(r);
 	UNLOCK_LIST(list);
@@ -156,8 +175,6 @@ add_event_hook(event_list *list, atom_t name,
 	return true;
       }
     }
-
-    UNLOCK_LIST(list);
   }
 
   cb = PL_malloc(sizeof(*cb));
@@ -168,15 +185,14 @@ add_event_hook(event_list *list, atom_t name,
   }
   cb->argc = argc;
   cb->module = m;
+  cb->procedure = proc;
+  cb->closure.term = cterm;
 
-  if ( PL_get_atom(t, &pname) )
-  { cb->procedure = resolveProcedure(PL_new_functor(pname, argc), m);
-  } else
-  { cb->procedure    = PL_predicate("call", argc+1, "system");
-    cb->closure.term = term_to_fastheap(closure);
-  }
+  rc = link_event(list, cb, last);
+  if ( name )
+    UNLOCK_LIST(list);
 
-  return link_event(list, cb, last);
+  return rc;
 }
 
 
