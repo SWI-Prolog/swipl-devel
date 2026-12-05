@@ -174,8 +174,36 @@ test(named_other_thread,                % same name twice kept the lock
     prolog_listen(ln/1, note(Me, l1), [name(x)]),
     thread_create(assertz(ln(a)), _, [detached(true)]),
     thread_get_message(Me, l1, [timeout(10)]).
+test(named_replace,                     % new predicate replaces the old
+     [ cleanup(prolog_unlisten(lr/1, note_b)),
+       Events == [b]
+     ]) :-
+    queue(Me),
+    prolog_listen(lr/1, note_a, [name(x)]),
+    prolog_listen(lr/1, note_b, [name(x)]),
+    assertz(lr(a)),
+    prolog_unlisten(lr/1, note_b),
+    assertz(lr(b)),
+    get_events(Me, Events).
+test(named_replace_closure,             % closure replaces a predicate
+     [ cleanup(unlisten_all(lc/1, Me, [l2])),
+       Events == [l2]
+     ]) :-
+    queue(Me),
+    prolog_listen(lc/1, note_a, [name(x)]),
+    prolog_listen(lc/1, note(Me, l2), [name(x)]),
+    assertz(lc(a)),
+    get_events(Me, Events).
 
-:- dynamic lt/1, ls/1, la/1, ln/1.
+:- dynamic lt/1, ls/1, la/1, ln/1, lr/1, lc/1.
+
+note_a(_Action, _Context) :-
+    thread_self(Me),
+    thread_send_message(Me, a).
+
+note_b(_Action, _Context) :-
+    thread_self(Me),
+    thread_send_message(Me, b).
 
 note(Queue, Tag, _Action, _Context) :-
     thread_send_message(Queue, Tag).
