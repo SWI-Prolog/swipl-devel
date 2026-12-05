@@ -166,8 +166,16 @@ test(abolish_in_listener,               % abolish removes all listeners
     dynamic(la/1),
     assertz(la(b)),
     get_events(Me, Events).
+test(named_other_thread,                % same name twice kept the lock
+     [ cleanup(unlisten_all(ln/1, Me, [l1]))
+     ]) :-
+    queue(Me),
+    prolog_listen(ln/1, note(Me, l1), [name(x)]),
+    prolog_listen(ln/1, note(Me, l1), [name(x)]),
+    thread_create(assertz(ln(a)), _, [detached(true)]),
+    thread_get_message(Me, l1, [timeout(10)]).
 
-:- dynamic lt/1, ls/1, la/1.
+:- dynamic lt/1, ls/1, la/1, ln/1.
 
 note(Queue, Tag, _Action, _Context) :-
     thread_send_message(Queue, Tag).

@@ -151,6 +151,7 @@ add_event_hook(event_list *list, atom_t name,
 	ev->closure.term = term_to_fastheap(closure);
 	if ( r )
 	  free_fastheap(r);
+	UNLOCK_LIST(list);
 
 	return true;
       }
