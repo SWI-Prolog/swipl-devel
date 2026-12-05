@@ -1780,7 +1780,14 @@ resizeThreadMax(void)
 }
 
 
-/* MT: thread-safe */
+/* MT: thread-safe
+
+   We store the new entry in GD->thread.threads before we raise
+   GD->thread.highest_id.  Code that reads these without holding
+   L_THREAD does not synchronise with us and may see the new highest_id
+   while it still reads NULL for the entry.  Such a thread is not yet
+   there.
+*/
 
 static PL_thread_info_t *
 alloc_thread(void)
@@ -2719,6 +2726,7 @@ get_thread(term_t t, PL_thread_info_t **info, bool warn)
 { GET_LD
   int i = -1;
   atom_t a;
+  PL_thread_info_t *ti;
 
   if ( PL_get_atom(t, &a) )
   { thread_handle *er;
@@ -2755,11 +2763,12 @@ get_thread(term_t t, PL_thread_info_t **info, bool warn)
 
   if ( i < 1 ||
        i > GD->thread.highest_id ||
-       THREAD_STATUS_INVALID(GD->thread.threads[i]->status) )
+       !(ti=GD->thread.threads[i]) ||	/* see alloc_thread() */
+       THREAD_STATUS_INVALID(ti->status) )
   { goto no_thread;
   }
 
-  *info = GD->thread.threads[i];
+  *info = ti;
 
   return true;
 }
@@ -3627,12 +3636,15 @@ advance_state(tprop_enum *state)
     state->p = tprop_list;
   }
   if ( state->enum_threads )
-  { do
+  { PL_thread_info_t *info;		/* see alloc_thread() */
+
+    do
     { state->tid++;
       if ( state->tid > GD->thread.highest_id )
 	fail;
-    } while ( GD->thread.threads[state->tid]->status == PL_THREAD_UNUSED ||
-	      GD->thread.threads[state->tid]->status == PL_THREAD_RESERVED );
+    } while ( !(info=GD->thread.threads[state->tid]) ||
+	      info->status == PL_THREAD_UNUSED ||
+	      info->status == PL_THREAD_RESERVED );
 
     succeed;
   }
@@ -8960,9 +8972,9 @@ cgc_thread_stats(DECL_LD cgc_stats *stats)
 #ifdef O_PLMT
   for(int i=1; i<=GD->thread.highest_id; i++)
   { PL_thread_info_t *info = GD->thread.threads[i];
-    PL_local_data_t *ld = acquire_ldata(info);
+    PL_local_data_t *ld;
 
-    if ( ld )
+    if ( info && (ld=acquire_ldata(info)) ) /* see alloc_thread() */
     { char *ltop  = (char*)ld->stacks.local.top;
       char *lbase = (char*)ld->stacks.local.base;
 
