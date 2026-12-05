@@ -62,7 +62,8 @@ test_monotonic_lazy :-
                 tabling_monotonic_lazy_13,
                 tabling_monotonic_lazy_14,
                 tabling_monotonic_lazy_15,
-                tabling_monotonic_lazy_16
+                tabling_monotonic_lazy_16,
+                tabling_monotonic_lazy_forced
               ]).
 
 :- meta_predicate
@@ -576,6 +577,39 @@ test(reeval) :-
     expect(X, p(X), [1]).
 
 :- end_tests(tabling_monotonic_lazy_16).
+
+:- begin_tests(tabling_monotonic_lazy_forced).
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Problem:
+
+  - The dynamic predicate is both incremental and monotonic.  An assert
+    reaches edge(n0,_) as an incremental change, which forces it to
+    incremental re-evaluation; its monotonic dependents r/2 and
+    edge(_,_) are forced too.  p/2 depends on edge(_,_) but was not
+    forced, so the answers found by re-evaluating edge(_,_) never
+    reached it: p(n2,n1) was missing.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+:- table (edge/2, r/2, p/2) as (monotonic,lazy).
+:- dynamic e/2 as (incremental,monotonic).
+
+edge(A, B) :- e(A, B).
+r(A, B) :- edge(A, B).
+r(A, B) :- r(A, X), edge(X, B).
+p(A, B) :- edge(A, B).
+
+test(forced_dependent) :-
+    cleanup([e/2]),
+    assertz(e(n1,n0)),
+    init(r(_,_)),
+    init(p(_,_)),
+    assertz(e(n0,n0)),
+    assertz(e(n2,n1)),
+    init(r(_,_)),
+    expect(A-B, p(A,B), [n1-n0, n0-n0, n2-n1]).
+
+:- end_tests(tabling_monotonic_lazy_forced).
+
 
 
 

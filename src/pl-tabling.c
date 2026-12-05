@@ -9797,7 +9797,9 @@ other thread. What should we do in this case?
 dependent table) we have to give  up   on  lazy monotonic evaluation for
 affected nodes. This means we clean  the monotonic dependency queues and
 set `force_reeval` to  make  reeval_node/1   do  the  normal incremental
-reevaluation.
+reevaluation.  This propagates: the  monotonic   dependents  of a forced
+node are forced as  well,  as  answers   found  by  its  re-evaluation are
+not propagated to them.
 
 (***) We can decrement below zero   if an internal '$mono_reeval_done'/3
 completes a component after  which  a   more  external  one propagates a
@@ -9868,6 +9870,10 @@ idg_changed_loop(DECL_LD idg_propagate_state *state, int flags)
 	if ( n->monotonic && !n->force_reeval )
 	{ mdep_empty_queues(idg_mdeps(state->child, n));
 	  force_reeval(n);
+	  if ( !idg_set_is_empty(&n->affected) ) /* its monotonic */
+	  { if ( !pushSegStack(&state->stack, n, IDGNode) ) /* dependents */
+	      outOfCore();			   /* lose their source too */
+	  }
 	}
 	continue;
       }
