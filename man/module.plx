@@ -749,7 +749,8 @@ operators are removed, the import module is reset to \const{user} and
 the module class and flags are reset to their defaults. If
 \arg{Module} was loaded from a file, this file is unloaded (see
 unload_file/1). Predicates imported from \arg{Module} into other
-modules become undefined.
+modules become undefined. Thread-local predicates (see thread_local/1)
+are not abolished.
 
 The module itself remains as an empty module, so clauses that call
 predicates of \arg{Module} keep working if these predicates are

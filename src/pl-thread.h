@@ -549,6 +549,8 @@ static inline	PL_local_data_t *acquire_ldata(DECL_LD PL_thread_info_t *info);
 #if USE_LD_MACROS
 #define localiseDefinition(def)		LDFUNC(localiseDefinition, def)
 #define isOwnLocalDefinition(def)	LDFUNC(isOwnLocalDefinition, def)
+#define destroyOwnLocalDefinition(def, local) \
+	LDFUNC(destroyOwnLocalDefinition, def, local)
 #define unify_thread_id(id, info)	LDFUNC(unify_thread_id, id, info)
 #endif /*USE_LD_MACROS*/
 #define LDFUNC_DECLARATIONS
@@ -575,6 +577,9 @@ void		free_ldef_vector(LocalDefinitions ldefs);
 void		cleanupLocalDefinitions(PL_local_data_t *ld);
 void		destroyLocalDefinitions(Definition def);
 bool		isOwnLocalDefinition(Definition local);
+bool		onlyOwnLocalDefinition(Definition def, size_t tid);
+void		destroyOwnLocalDefinition(Definition def, Definition local);
+void		lingerLocalDefinitions(Definition def, LocalDefinitions ldefs);
 bool		PL_mutex_lock(struct pl_mutex *m) WUNUSED;
 bool		PL_mutex_unlock(struct pl_mutex *m);
 void		cleanupThreads(void);

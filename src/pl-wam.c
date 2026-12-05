@@ -1693,13 +1693,39 @@ do_undo(mark *m)
 */
 
 #ifdef O_ENGINES
+/* Get the local definition of the calling thread for the thread-local
+   predicate `def`.
+
+   '$destroy_module'/1 may turn `def` into a normal predicate (see
+   abolishThreadLocalProcedure()).  It does so holding the lock of `def`
+   and only if no other thread has a local definition.  It clears
+   P_THREAD_LOCAL before it clears the vector of local definitions,
+   which it keeps until `def` is freed.  So, if `def` is still
+   thread-local after we read the vector, the vector is valid.  Else we
+   come after, after which `def` itself is the definition to use.  We
+   create our local definition holding the lock, so we come either
+   before or after.
+*/
+
 #define localDefinition(def) LDFUNC(localDefinition, def)
 static Definition
 localDefinition(DECL_LD Definition def)
 { unsigned int tid = LD->thread.info->pl_tid;
   size_t idx = MSB(tid);
   LocalDefinitions v = def->impl.local.local;
+  Definition local;
 
+  MEMORY_ACQUIRE();
+  if ( likely(v && ison(def, P_THREAD_LOCAL) &&
+	      v->blocks[idx] && (local=v->blocks[idx][tid])) )
+    return local;
+
+  LOCKDEF(def);
+  if ( unlikely(isoff(def, P_THREAD_LOCAL)) )
+  { UNLOCKDEF(def);
+    return def;
+  }
+  v = def->impl.local.local;
   if ( !v->blocks[idx] )
   { size_t bs = (size_t)1<<idx;
     Definition *newblock;
@@ -1712,10 +1738,15 @@ localDefinition(DECL_LD Definition def)
       PL_free(newblock);
   }
 
-  if ( !v->blocks[idx][tid] )
-    v->blocks[idx][tid] = localiseDefinition(def);
+  if ( (local=v->blocks[idx][tid]) )
+  { UNLOCKDEF(def);
+  } else
+  { local = v->blocks[idx][tid] = localiseDefinition(def);
+    UNLOCKDEF(def);
+    setDefaultSupervisor(local, NULL);	/* locks L_PREDICATE */
+  }
 
-  return v->blocks[idx][tid];
+  return local;
 }
 
 void
@@ -1754,7 +1785,7 @@ getProcDefinitionForThread(Definition def, size_t tid)
 { size_t idx = MSB(tid);
   LocalDefinitions v = def->impl.local.local;
 
-  if ( !v->blocks[idx] )
+  if ( !v || !v->blocks[idx] )		/* see localDefinition() */
     return NULL;
 
   return v->blocks[idx][tid];

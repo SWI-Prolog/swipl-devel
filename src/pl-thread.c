@@ -8406,9 +8406,9 @@ markAtomsMessageQueues(void)
 localiseDefinition(Definition def)
     Create a thread-local definition for the predicate `def'.
 
-    This function is called from getProcDefinition() if the procedure is
-    not yet `localised'.  Calling this function must be guarded by the
-    L_PREDICATE mutex.
+    This function is called from localDefinition() if the procedure is
+    not yet `localised', holding the L_PREDICATE mutex.  As this mutex is
+    not recursive, the caller sets the supervisor after releasing it.
 
     The clauses of a local definition keep it alive after its thread
     ended.  See releaseDefinition().
@@ -8506,6 +8506,59 @@ destroyLocalDefinitions(Definition def)
 }
 
 
+/* True if no thread or engine other than `tid` has a local definition
+   for the thread-local predicate `def`.  Called holding the lock of
+   `def`, which serialises with creating a local definition (see
+   localDefinition()).  See abolishThreadLocalProcedure().
+*/
+
+bool
+onlyOwnLocalDefinition(Definition def, size_t tid)
+{ LocalDefinitions ldefs = def->impl.local.local;
+
+  for(int b=0; b<MAX_BLOCKS; b++)
+  { Definition *d0 = ldefs->blocks[b];
+
+    if ( d0 )
+    { size_t bs = (size_t)1<<b;
+
+      for(size_t t=bs; t<bs*2; t++)
+      { if ( d0[t] && t != tid )
+	  return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+/* Destroy `local`, our local definition of `def`, after
+   abolishThreadLocalProcedure() removed it from the vector of `def`.
+   As when our thread exits, clause GC reclaims its clauses.
+*/
+
+void
+destroyOwnLocalDefinition(DECL_LD Definition def, Definition local)
+{ unregisterLocalDefinition(def, LD);
+  local->local_tid = 0;			/* see isOwnLocalDefinition() */
+  destroyDefinition(local);
+}
+
+static void
+free_ldef_vector_ptr(void *ptr)
+{ free_ldef_vector(ptr);
+}
+
+/* Linger the vector of local definitions of `def`, which no longer
+   uses it.  See abolishThreadLocalProcedure().
+*/
+
+void
+lingerLocalDefinitions(Definition def, LocalDefinitions ldefs)
+{ linger(&def->lingering, free_ldef_vector_ptr, ldefs);
+}
+
+
 /* True if `local` is a local definition of the calling thread.
    destroyLocalDefinition() clears the owner, so a new thread that gets
    the thread id of the owner does not match.
@@ -8561,8 +8614,7 @@ localiseDefinition(DECL_LD Definition def)
   DEBUG(MSG_PRED_COUNT, Sdprintf("Localise def[%d] %s at %p\n",
 				 PL_thread_self(), predicateName(def), local));
 
-  setDefaultSupervisor(local, NULL);
-  registerLocalDefinition(def);
+  registerLocalDefinition(def);	/* caller sets the supervisor */
 
   return local;
 }

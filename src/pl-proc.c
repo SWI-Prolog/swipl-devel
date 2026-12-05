@@ -2681,6 +2681,75 @@ abolishProcedure(Procedure proc, Module module)
 
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+abolishThreadLocalProcedure() is called by '$destroy_module'/1 for a
+thread-local predicate defined in a temporary module.  Its clauses are in
+the local definitions of the threads that used it.  A thread uses its
+local definition without locking, so only the owner can destroy it.  We
+therefore only abolish the predicate if no other thread or engine has a
+local definition and return false otherwise.  The predicate then remains
+and so does the module.
+
+We destroy our own local definition as when our thread exits: clause GC
+reclaims its clauses, and a reference to one of them acts as a reference
+to an erased clause.  The global definition becomes a normal undefined
+predicate, which procedure and module GC reclaim.  A thread that is
+about to use the predicate either comes before, in which case we find
+its local definition, or after, in which case it uses the global
+definition (see localDefinition()).  We keep the vector of local
+definitions until the definition is freed.
+
+If `unpin` is true, we also drop the pin of the procedure.  As it has
+no clauses, this is simpler than unpinProcedure(), which we cannot call
+as it takes the lock of the definition.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+bool
+abolishThreadLocalProcedure(DECL_LD Procedure proc, Module module,
+			    bool unpin)
+{
+#ifdef O_ENGINES
+  Definition def = proc->definition;
+  unsigned int tid = LD->thread.info->pl_tid;
+  LocalDefinitions ldefs;
+  Definition local;
+  bool events, candidate;
+
+  LOCKDEF(def);
+  if ( def->module != module ||
+       isoff(def, P_THREAD_LOCAL) ||
+       !onlyOwnLocalDefinition(def, tid) )
+  { UNLOCKDEF(def);
+    return false;
+  }
+
+  ldefs = def->impl.local.local;
+  if ( (local=getProcDefinitionForThread(def, tid)) )
+    ldefs->blocks[MSB(tid)][tid] = NULL;
+  freeCodesDefinition(def, true);
+  clear(def, P_THREAD_LOCAL);
+  MEMORY_RELEASE();			/* see localDefinition() */
+  def->impl.local.local = NULL;		/* is impl.clauses.first_clause */
+  lingerLocalDefinitions(def, ldefs);
+  events = resetProcedure(proc, true);
+  if ( unpin )				/* no clauses: see unpinProcedure() */
+    ATOMIC_AND(&proc->flags, ~PROC_PINNED);
+  candidate = abolishedProcedure(proc);	/* serialized by LOCKDEF() */
+  UNLOCKDEF(def);
+
+  if ( local )
+    destroyOwnLocalDefinition(def, local);
+  if ( events )
+    clearEventsProcedure(def);
+  if ( candidate )
+    considerProcedureGC();		/* may start the gc thread */
+
+  return true;
+#else
+  return false;
+#endif
+}
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 `def->last_erased` is the latest generation at which a clause of `def`
 was erased.  A goal of this generation or later sees no erased clause.
 A goal that finds no clauses that are not erased uses this to decide
