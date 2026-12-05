@@ -151,6 +151,21 @@ test(context_collected, fail) :-
     other_meta_call,
     collect(_),
     current_module(M).
+test(engine_context,                    % catch/3 runs in the context of M
+     [ condition(current_prolog_flag(engines, true)),
+       Alive == true
+     ]) :-
+    fresh(mgc_eng, M),
+    findall(E0, ( engine_create(X, M:catch(between(1, 2, X), _, true), E0),
+                  engine_next(E0, _)
+                ), [E]),
+    other_meta_call,
+    collect(_),
+    (   current_module(M)
+    ->  Alive = true
+    ;   Alive = false
+    ),
+    engine_destroy(E).
 test(threads, [true, condition(current_prolog_flag(threads, true))]) :-
     numlist(1, 50, L),
     maplist([I,M]>>atom_concat(mgc_t_, I, M), L, Pool),

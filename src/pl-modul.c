@@ -1083,7 +1083,7 @@ collectVolatileModules(void)
   if ( marking->size > 0 )
   { MEMORY_BARRIER();
     markVolatileModules(LD, marking);
-#ifdef O_PLMT
+#ifdef O_ENGINES
     forThreadLocalDataUnsuspended(markVolatileModules, marking);
 #endif
 
