@@ -100,6 +100,10 @@ test(update2, [cleanup(cleanup)]) :-
     test_transaction([tr([+p, +p(1), u([z+p,z+p(1)])])]).
 test(update3, [cleanup(cleanup)]) :-
     test_transaction([+p, tr([-p, u([-p])])]).
+test(options, [cleanup(cleanup), L == [1,2]]) :-
+    transaction(assertz(p(1)), []),
+    transaction(assertz(p(2)), [bulk(true)]),
+    findall(X, p(X), L).
 
 
 :- end_tests(transaction).
