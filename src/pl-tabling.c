@@ -9465,6 +9465,7 @@ idg_reset(idg_node *node)
   node->answer_count = 0;
   node->new_answer   = false;
   node->reevaluating = false;
+  node->force_reeval = false;
   node->falsecount   = 0;
 #ifdef O_PLMT
   free_mono_pending(&node->mono_pending);

@@ -62,6 +62,7 @@ test_incr_shared :-
 :- dynamic gate/1.                              % not incremental
 :- table smp/1 as (shared, monotonic).
 :- table slp/1 as (shared, monotonic, lazy).
+:- table smc/1 as (shared, monotonic).
 :- table (smg/1, smgc/1) as (shared, monotonic).
 :- table (slg/1, slgc/1) as (shared, monotonic, lazy).
 
@@ -71,6 +72,7 @@ sb(X) :- e(b, X).
 sg(X) :- d(X), gate_wait.
 smp(X) :- mo(X).
 slp(X) :- mo(X).
+smc(X) :- smp(X).
 smg(X) :- mo(X), gate_wait.
 smgc(X) :- smg(X).
 slg(X) :- mo(X), gate_wait.
@@ -158,6 +160,14 @@ test(mono_worker_transaction_reeval, [Mid-After == [1]-[1,2]]) :-
 test(mono_lazy_worker_transaction, [Mid-After == [1]-[1]]) :-
     init(mo, slp),
     pending_transaction(assertz(mo(2)), slp, false, Mid, After).
+test(mono_abolish_after_retract, [L1-L2 == [1]-[1,2]]) :-
+    init(mo, smp),
+    retract(mo(1)),                             % forces smp/1
+    abolish_all_tables,                         % resets the shared table
+    assertz(mo(1)),
+    answers(smc, L1),                           % evaluates smp/1 too
+    assertz(mo(2)),
+    answers(smc, L2).
 test(mono_assert_during_evaluation, [W-L == [1]-[1,2]]) :-
     cleanup,
     assertz(mo(1)),
