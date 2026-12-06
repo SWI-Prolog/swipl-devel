@@ -160,6 +160,11 @@ test(mono_worker_transaction_reeval, [Mid-After == [1]-[1,2]]) :-
 test(mono_lazy_worker_transaction, [Mid-After == [1]-[1]]) :-
     init(mo, slp),
     pending_transaction(assertz(mo(2)), slp, false, Mid, After).
+test(mono_complete_consumer, [L1-L2 == [1]-[1,2]]) :-
+    init(mo, smp),                              % smp/1 is complete
+    answers(smc, L1),
+    assertz(mo(2)),
+    answers(smc, L2).
 test(mono_abolish_after_retract, [L1-L2 == [1]-[1,2]]) :-
     init(mo, smp),
     retract(mo(1)),                             % forces smp/1

@@ -7185,6 +7185,7 @@ tbl_variant_table(DECL_LD term_t closure, term_t variant, term_t Trie,
     { assert(ison(environment_frame, FR_INRESET));
       if ( !PL_unify_bool(is_monotonic, true) )
 	return false;
+      clref = 0;		/* the monotonic dependency needs the trie */
     }
 
     if ( clref )
