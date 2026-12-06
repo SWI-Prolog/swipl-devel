@@ -194,6 +194,13 @@ test(nested_rollback, [cleanup(cleanup([d/1])), P-Q == []-[]]) :-
     findall(X, p(X), P),
     findall(X, q(X), Q).
 
+% A bulk transaction announces its updates when it commits
+test(bulk_retract, [cleanup(cleanup([d/1])), Q == [20]]) :-
+    assertz(d(1)), assertz(d(2)),
+    expect(X, q(X), [10,20]),
+    transaction(retract(d(1)), [bulk(true)]),
+    findall(X, q(X), Q).
+
 :- end_tests(test_transact_mono_3).
 
 
