@@ -4391,7 +4391,7 @@ collectVolatileProcedures(void)
   if ( marking->size > 0 )
   { MEMORY_BARRIER();
     markVolatileProcedures(LD, marking);
-#ifdef O_PLMT
+#ifdef O_ENGINES
     forThreadLocalDataUnsuspended(markVolatileProcedures, marking);
 #endif
 
