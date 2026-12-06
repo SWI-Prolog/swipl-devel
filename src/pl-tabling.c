@@ -8842,6 +8842,7 @@ idg_reset(idg_node *node)
   node->answer_count = 0;
   node->new_answer   = false;
   node->reevaluating = false;
+  node->force_reeval = false;
   node->falsecount   = 0;
 }
 
