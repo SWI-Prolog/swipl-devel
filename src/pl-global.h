@@ -202,6 +202,7 @@ struct PL_global_data
     struct node_array *start_nodes;	/* Predicate start nodes in it */
     alloc_pool *node_pool;		/* Node allocation pool for tries */
     counting_mutex  mutex;		/* Sync completion */
+    counting_mutex  queue_mutex;	/* Sync lazy monotonic queues */
 #ifdef __WINDOWS__
     CONDITION_VARIABLE cvar;
 #else
@@ -209,6 +210,14 @@ struct PL_global_data
 #endif
     struct trie_array *waiting;		/* thread --> trie we are waiting for */
     struct idg_registry *idg_registry;	/* IDG nodes of shared tables */
+    struct				/* Updates of shared incremental */
+    { struct tbl_update *entries;	/* dynamic predicates (ring buffer) */
+      size_t   size;			/* Allocated entries */
+      uint64_t head;			/* Sequence number of next entry */
+      uint64_t tail;			/* Oldest entry still in the log */
+      gen_t    complete_after;		/* All updates after this are logged */
+      int      subscribers;		/* Threads with private tables */
+    } update_log;
   } tabling;
 
   struct
@@ -817,10 +826,21 @@ struct PL_local_data
     unsigned int flags;			/* Global flags (TF_*) */
     term_t delay_list;			/* Global delay list */
     term_t idg_current;			/* Current node in IDG (trie symbol) */
+#ifdef O_PLMT
+    struct				/* See GD->tabling.update_log */
+    { uint64_t cursor;			/* Next entry to apply */
+      gen_t    tx_limit;		/* Synced as far as visible in tx */
+      gen_t    lost_from;		/* Lost updates are in */
+      gen_t    lost_to;			/* lost_from..lost_to (0: none) */
+      bool subscribed;			/* We are counted as subscriber */
+      bool skip_sync;			/* Re-evaluating the top table */
+    } update_log;
+#endif
     struct
     { int walks;			/* Walks that may resume from an mdep */
       struct idg_mdep *dead;		/* Freed while walks > 0 */
     } mdeps;
+    Buffer	mono_pending;		/* Deferred monotonic answers to add */
     struct
     { void *list[4];			/* Freed objects (TBL_FREE_*) */
       unsigned short count[4];		/* Length of list[] */

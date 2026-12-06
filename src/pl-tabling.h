@@ -239,20 +239,27 @@ typedef struct idg_node
   unsigned	registry_index;		/* our slot in it */
   unsigned	answer_count;		/* #answers in previous complete state */
   unsigned	falsecount;		/* Invalidate count */
+  unsigned	changes;		/* Shared: # changes (see idg_eval_end()) */
+  Buffer	mono_pending;		/* Shared: deferred monotonic answers */
+  unsigned	eval_changes;		/* Shared: changes at start of evaluation */
+  unsigned	inserting;		/* Shared: threads adding monotonic answers */
 #ifdef O_TRIE_STATS
   struct
   { unsigned	invalidated;		/* # times it was invalidated */
     unsigned	reevaluated;		/* # times it was re-evaluated */
   } stats;
 #endif
-  unsigned	new_answer : 1;		/* Update generated a new answer */
-  unsigned	reevaluating : 1;	/* currently re-evaluating */
+				/* Other threads update the flags below */
+				/* of shared nodes: no bit fields */
+  bool		new_answer;		/* Update generated a new answer */
+  bool		reevaluating;		/* currently re-evaluating */
+  bool		lazy_queued;		/* There are answers queued */
+  bool		force_reeval;		/* Forced reevaluation for monotonic */
+  bool		mono_reevaluating;	/* Monotonic reevaluation in progress */
+  bool		mono_claimed;		/* Shared: claimed for lazy reeval */
   unsigned	aborted : 1;		/* re-evaluation was aborted */
   unsigned	monotonic : 1;		/* Associated predicate is monotonic */
   unsigned	lazy : 1;		/* Lazy monotonic node */
-  unsigned	lazy_queued : 1;	/* There are answers queued */
-  unsigned	force_reeval : 1;	/* Forced reevaluation for monotonic */
-  unsigned	mono_reevaluating : 1;	/* Monotonic reevaluation in progress */
   unsigned	tt_notrail : 1;		/* Do not trail new monotonic answers */
   unsigned	tt_new_dep : 1;		/* New dependency on transition mod */
   unsigned	mono_dep_seen : 1;	/* Has had a monotonic dependency */
@@ -368,6 +375,68 @@ typedef struct table_props
 
 #define SUB_PATTERN_WORD_ARITY 6	/* 2^6 masks fit sub_patterns.bits */
 
+/* An update of a shared incremental dynamic predicate.  See "UPDATE LOG"
+ * in pl-tabling.c.  For TBL_UPD_PREDICATE, the clause is one of the
+ * clauses that changed and represents its predicate.
+ */
+
+typedef enum tbl_upd_action
+{ TBL_UPD_ASSERT = 0,			/* Clause was asserted */
+  TBL_UPD_RETRACT,			/* Clause was retracted */
+  TBL_UPD_PREDICATE			/* Many clauses of the predicate */
+} tbl_upd_action;
+
+typedef struct tbl_update
+{ Clause	clause;			/* Asserted or retracted clause */
+  gen_t		generation;		/* Generation of the update */
+  int		writer;			/* Thread id of the updater */
+  tbl_upd_action action;		/* What happened */
+} tbl_update;
+
+/* A transaction that commits more than this number of updates to
+ * a predicate logs a single TBL_UPD_PREDICATE entry for them.
+ */
+
+#define TBL_UPD_COALESCE 64
+
+/* True if updates of def must be logged for other threads: def is a
+ * shared dynamic predicate whose updates are handled by dyn_update/2
+ * (incremental, not opaque) or monotonic_update/2 (monotonic).  See
+ * '$set_table_wrappers'/1.  Must be called holding L_GENERATION.
+ */
+
+static inline bool
+tbl_logged_tp(unsigned int flags)
+{ return ( !(flags&TP_TABLED) &&
+	   ( (flags&(TP_INCREMENTAL|TP_OPAQUE)) == TP_INCREMENTAL ||
+	     (flags&TP_MONOTONIC) ) );
+}
+
+static inline bool
+tbl_tracked_update(Definition def)
+{ return ( def->tabling &&
+	   tbl_logged_tp(def->tabling->flags) &&
+	   (def->flags&(P_DYNAMIC|P_THREAD_LOCAL|P_LOCALISED)) == P_DYNAMIC );
+}
+
+static inline bool
+tbl_logged_update(Definition def)
+{
+#ifdef O_PLMT
+  return ( unlikely(GD->tabling.update_log.subscribers > 0) &&
+	   tbl_tracked_update(def) );
+#else
+  return false;
+#endif
+}
+
+/* A committed update of a tracked predicate.  See tbl_commit_shared() */
+
+typedef struct tbl_commit_update
+{ Clause	clause;
+  tbl_upd_action action;
+} tbl_commit_update;
+
 
 		 /*******************************
 		 *	     PROTOTYPES		*
@@ -386,6 +455,8 @@ typedef struct table_props
 		LDFUNC(tbl_leader_finished, old, catcher, scc, wrapper)
 #define		tbl_reset_add_answer(fr)		LDFUNC(tbl_reset_add_answer, fr)
 #define		tbl_illegal_cut(fr)			LDFUNC(tbl_illegal_cut, fr)
+#define		tbl_log_update(cl, action, gen)	LDFUNC(tbl_log_update, cl, action, gen)
+#define		tbl_commit_shared(updates)		LDFUNC(tbl_commit_shared, updates)
 #endif /*USE_LD_MACROS*/
 
 #define LDFUNC_DECLARATIONS
@@ -424,6 +495,12 @@ bool	tbl_leader_finished(term_t old, term_t catcher,
 bool	tbl_reset_add_answer(LocalFrame fr);
 bool	tbl_illegal_cut(LocalFrame fr);
 bool	put_supervisor_goal(term_t t, Definition def, bool abstract);
+#ifdef O_PLMT
+Clause	tbl_log_update(Clause cl, tbl_upd_action action, gen_t gen);
+bool	tbl_commit_shared(Buffer updates);
+void	tbl_update_log_unsubscribe(PL_local_data_t *ld);
+bool	tbl_set_update_log_size(size_t size);
+#endif
 
 #undef LDFUNC_DECLARATIONS
 

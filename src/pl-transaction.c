@@ -299,9 +299,149 @@ retract_clause_gen(Clause clause, gen_t generation)
     clause->generation.erased = generation;
 }
 
-#define transaction_commit(_) LDFUNC(transaction_commit, _)
+#ifdef O_PLMT
+/* The committed updates of shared incremental and monotonic dynamic
+ * predicates must be logged for the private tables of other threads
+ * (see tbl_log_update()) and they must invalidate the affected shared
+ * tables (see tbl_commit_shared()).  We skip retracts of clauses that
+ * were erased by someone else before our commit: that update is
+ * handled already.
+ */
+
+/* The update of cl to handle or -1 if there is nothing to handle */
+
+static int
+commit_action(Clause cl, tr_gen_t lgen, gen_t gen)
+{ Definition def = cl->predicate;
+
+  if ( !def || !tbl_tracked_update(def) )
+    return -1;
+  if ( IS_ASSERT_GEN(lgen) )
+    return cl->generation.created == gen ? TBL_UPD_ASSERT
+					 : -1; /* asserted and erased */
+  if ( lgen != GEN_NESTED_RETRACT && cl->generation.erased == gen )
+    return TBL_UPD_RETRACT;
+
+  return -1;
+}
+
+/* Collect the committed updates in `updates` as tbl_commit_update.  If
+ * more than TBL_UPD_COALESCE updates concern the same predicate, we
+ * add a single TBL_UPD_PREDICATE update for them.  `counts` maps a
+ * predicate to its number of updates.  When we have added the
+ * predicate update we delete the predicate from `counts`.  Called
+ * holding L_GENERATION, before publishing gen.
+ */
+
+#define commit_updates(gen, updates) LDFUNC(commit_updates, gen, updates)
+static void
+commit_updates(DECL_LD gen_t gen, Buffer updates)
+{ Table counts = NULL;
+  size_t count = 0;
+
+  FOR_TABLE(LD->transaction.clauses, n, v)
+  { if ( commit_action(val2ptr(n), (tr_gen_t)v, gen) >= 0 )
+      count++;
+  }
+  if ( count == 0 )
+    return;
+  if ( count > TBL_UPD_COALESCE )
+  { counts = newHTable(16);
+    FOR_TABLE(LD->transaction.clauses, n, v)
+    { Clause cl = val2ptr(n);
+
+      if ( commit_action(cl, (tr_gen_t)v, gen) >= 0 )
+      { table_key_t key = (table_key_t)cl->predicate;
+	uintptr_t c = (uintptr_t)lookupHTable(counts, key);
+
+	updateHTable(counts, key, (table_value_t)(c+1));
+      }
+    }
+  }
+
+  FOR_TABLE(LD->transaction.clauses, n, v)
+  { Clause cl = val2ptr(n);
+    int action = commit_action(cl, (tr_gen_t)v, gen);
+
+    if ( action < 0 )
+      continue;
+    if ( counts )
+    { table_key_t key = (table_key_t)cl->predicate;
+      uintptr_t c = (uintptr_t)lookupHTable(counts, key);
+
+      if ( c == 0 )
+	continue;			/* predicate update is added */
+      if ( c > TBL_UPD_COALESCE )
+      { action = TBL_UPD_PREDICATE;
+	deleteHTable(counts, key);
+      }
+    }
+
+    tbl_commit_update u = { .clause = cl, .action = action };
+    addBuffer(updates, u, tbl_commit_update);
+  }
+
+  if ( counts )
+    destroyHTable(counts);
+}
+
+/* Handle the committed updates while holding L_GENERATION, before
+ * publishing gen: log them if other threads subscribed and, if there
+ * are shared tables, keep them in `shared` for tbl_commit_shared(),
+ * which we must call after publishing gen.  Clauses of overwritten log
+ * entries are added to `overwritten`.
+ */
+
+#define handle_commit(gen, shared, overwritten) \
+	LDFUNC(handle_commit, gen, shared, overwritten)
+static void
+handle_commit(DECL_LD gen_t gen, Buffer shared, Buffer overwritten)
+{ bool log = GD->tabling.update_log.subscribers > 0;
+  bool tables = !!GD->tabling.variant_table;
+
+  if ( !log && !tables )
+    return;
+
+  tmp_buffer buf;
+  initBuffer(&buf);
+  commit_updates(gen, (Buffer)&buf);
+
+  tbl_commit_update *u = baseBuffer(&buf, tbl_commit_update);
+  tbl_commit_update *e = topBuffer(&buf, tbl_commit_update);
+  for(; u<e; u++)
+  { if ( log )
+    { Clause old;
+
+      if ( (old = tbl_log_update(u->clause, u->action, gen)) )
+	addBuffer(overwritten, old, Clause);
+    }
+    if ( tables )
+    { acquire_clause(u->clause);
+      addBuffer(shared, *u, tbl_commit_update);
+    }
+  }
+  discardBuffer(&buf);
+}
+
+static void
+release_overwritten(Buffer b)
+{ Clause *cp = baseBuffer(b, Clause);
+  Clause *ep = topBuffer(b, Clause);
+
+  for(; cp < ep; cp++)
+    release_clause(*cp);
+  discardBuffer(b);
+}
+#endif
+
+/* Commit the transaction.  If there are shared tables, the committed
+ * updates of tracked predicates are added to `shared` for
+ * tbl_commit_shared().
+ */
+
+#define transaction_commit(shared) LDFUNC(transaction_commit, shared)
 static bool
-transaction_commit(DECL_LD)
+transaction_commit(DECL_LD Buffer shared)
 { if ( LD->transaction.clauses )
   { gen_t gen_commit;
 
@@ -338,9 +478,19 @@ transaction_commit(DECL_LD)
 	retract_clause_gen(cl, gen_commit);
       }
     }
+#ifdef O_PLMT
+    tmp_buffer overwritten;
+    initBuffer(&overwritten);
+    handle_commit(gen_commit, shared, (Buffer)&overwritten);
+#else
+    (void)shared;
+#endif
     MEMORY_RELEASE();
     GD->_generation = gen_commit;
     PL_UNLOCK(L_GENERATION);
+#ifdef O_PLMT
+    release_overwritten((Buffer)&overwritten);
+#endif
 
     FOR_TABLE(LD->transaction.clauses, n, v)
     { Clause cl = val2ptr(n);
@@ -548,6 +698,15 @@ setTransactionStart(DECL_LD)
   } while ( gen != global_generation() );
 }
 
+/* (*) Inside a transaction, the update events of incremental and
+ * monotonic dynamic predicates leave the shared tables alone (see
+ * '$tbl_update_variant_table'/1): other threads cannot see the updates
+ * and the transaction itself uses private tables for these predicates.
+ * After the commit we invalidate the affected shared tables.  We do so
+ * after resetting the transaction, such that the shared tables are not
+ * recorded as part of the transaction.
+ */
+
 #define transaction(goal, constraint, lock, flags) LDFUNC(transaction, goal, constraint, lock, flags)
 static int
 transaction(DECL_LD term_t goal, term_t constraint, term_t lock, int flags)
@@ -637,6 +796,9 @@ transaction(DECL_LD term_t goal, term_t constraint, term_t lock, int flags)
 #define TR_UNLOCK() (void)0
 #endif
 
+    tmp_buffer shared;			/* updates for shared tables */
+    initBuffer(&shared);
+
     setTransactionStart();
     LD->transaction.gen_base   = GEN_TRANSACTION_BASE + tid*GEN_TRANSACTION_SIZE;
     LD->transaction.gen_max    = LD->transaction.gen_base+GEN_TRANSACTION_SIZE-6;
@@ -659,7 +821,7 @@ transaction(DECL_LD term_t goal, term_t constraint, term_t lock, int flags)
       }
       if ( rc )
       { rc = ( transaction_commit_tables() &&
-	       transaction_commit() );
+	       transaction_commit((Buffer)&shared) );
 	if ( locked ) TR_UNLOCK();
       } else
       { if ( locked ) TR_UNLOCK();
@@ -679,9 +841,14 @@ transaction(DECL_LD term_t goal, term_t constraint, term_t lock, int flags)
     LD->transaction.gen_start  = 0;
     LD->transaction.flags      = 0;
 #ifdef O_PLMT
+    LD->tabling.update_log.tx_limit = 0;
     if ( mutex )
       put_mutex(mutex);
+    if ( !isEmptyBuffer(&shared) &&			/* see (*) */
+	 !tbl_commit_shared((Buffer)&shared) )
+      rc = false;
 #endif
+    discardBuffer(&shared);
   }
 
   if ( (flags&TR_BULK) )

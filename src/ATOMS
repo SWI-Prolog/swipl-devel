@@ -687,6 +687,7 @@ A pattern_syntax	"pattern_syntax"
 A pattern_syntax_solo	"pattern_syntax_solo"
 A pc			"pc"
 A peek			"peek"
+A pending		"pending"
 A period		"period"
 A permission_error	"permission_error"
 A pi			"pi"
@@ -703,6 +704,7 @@ A position		"position"
 A posix			"posix"
 A posix_shell		"posix_shell"
 A powm			"powm"
+A predicate		"predicate"
 A predicate_indicator	"predicate_indicator"
 A predicates		"predicates"
 A primary_index		"primary_index"
@@ -914,6 +916,7 @@ A t		"t"
 A table			"table"
 A table_monotonic	"table_monotonic"
 A table_space		"table_space"
+A table_update_log_size "table_update_log_size"
 A table_space_used	"table_space_used"
 A table_space_reclaimable "table_space_reclaimable"
 A table_compile_threshold "table_compile_threshold"
@@ -1324,6 +1327,7 @@ F open			2
 F or			1
 F output		0
 F parentheses_term_position 3
+F pending		3
 F permission_error	3
 F pi			0
 F pipe			1

@@ -54,6 +54,7 @@
             abolish_nonincremental_tables/0,
             abolish_nonincremental_tables/1, % +Options
             abolish_monotonic_tables/0,
+            sync_incremental_tables/0,
 
             start_tabling/3,            % +Closure, +Wrapper, :Worker
             start_subsumptive_tabling/3,% +Closure, +Wrapper, :Worker
@@ -684,7 +685,7 @@ run_leader(Skeleton, Worker, SCC, Worklist, Status, Clause) :-
     ->  tdebug(merge, 'Turning leader ~p into follower', [Goal]),
         '$tbl_wkl_make_follower'(Worklist),
         shift_for_copy(call_info(Skeleton, Worklist))
-    ;   true                                    % completed
+    ;   mono_pending                            % completed
     ).
 
 %!  delim(+Skeleton, +Worker, +WorkList, +Delays)
@@ -890,7 +891,35 @@ completion(SCC, Status, Clause) :-
     ;   true
     ),
     '$tbl_table_complete_all'(SCC, Status, Clause),
-    tdebug(schedule, 'SCC ~p: ~p', [scc(SCC), Status]).
+    tdebug(schedule, 'SCC ~p: ~p', [scc(SCC), Status]),
+    (   Status == merged
+    ->  true
+    ;   mono_pending
+    ).
+
+%!  mono_pending is det.
+%
+%   Add the monotonic answers that other threads could not add to the
+%   shared tables we just completed, because we were evaluating them,
+%   and propagate them.  See mono_defer_answer() in pl-tabling.c.
+
+mono_pending :-
+    (   '$tbl_mono_pending'(Pending)
+    ->  setup_call_cleanup(
+            '$tbl_propagate_start'(Old),
+            add_mono_pending(Pending),
+            '$tbl_propagate_end'(Old)),
+        mono_pending
+    ;   true
+    ).
+
+add_mono_pending([]).
+add_mono_pending([pending(ATrie, Answer, Changes)|T]) :-
+    (   '$tbl_monotonic_add_answer'(ATrie, Answer, Changes)
+    ->  propagate_answer(ATrie, Answer)
+    ;   true
+    ),
+    add_mono_pending(T).
 
 completion_(SCC) :-
     repeat,
@@ -1850,13 +1879,22 @@ propagate_answer(SrcTrie, SrcSkel) :-
 %   @tbd Not sure whether we need full   tabling  here. Need to think of
 %   test cases.
 
+%
+%   Changes is the change count of ATrie before we run Worker.  If
+%   ATrie is a shared table that is changed while we compute the
+%   answer, the answer may be stale.  See '$tbl_monotonic_add_answer'/3.
+
 pdelim(Worker, Skel, ATrie) :-
+    '$tbl_mono_changes'(ATrie, Changes),
+    pdelim(Worker, Skel, ATrie, Changes).
+
+pdelim(Worker, Skel, ATrie, Changes) :-
     reset(Worker, Dep, Cont),
     (   Cont == 0
-    ->  '$tbl_monotonic_add_answer'(ATrie, Skel),
+    ->  '$tbl_monotonic_add_answer'(ATrie, Skel, Changes),
         propagate_answer(ATrie, Skel)
     ;   mon_assert_dep(Dep, Cont, Skel, ATrie),
-        pdelim(Cont, Skel, ATrie)
+        pdelim(Cont, Skel, ATrie, Changes)
     ).
 
 %!  mon_invalidate_dependents(+Head)
@@ -1935,8 +1973,129 @@ dyn_changed_pattern(Term) :-
            '$idg_changed'(ATrie)).
 
 dyn_affected(Term, ATrie) :-
-    '$tbl_variant_table'(VTable),
+    '$tbl_update_variant_table'(VTable),
     trie_gen(VTable, Term, ATrie).
+
+%!  sync_incremental_tables is det.
+%
+%   Apply the updates that other threads made to shared incremental
+%   and monotonic dynamic predicates to the tables of this thread.
+%   This is done automatically when starting a tabled query from
+%   outside tabled execution.  This predicate allows for doing so at a
+%   moment chosen by the application.  It does nothing if called from
+%   a tabling evaluation.
+
+sync_incremental_tables :-
+    (   '$tbl_sync_wanted'
+    ->  '$tbl_sync'
+    ;   true
+    ).
+
+%!  '$tbl_sync' is det.
+%
+%   Called from C before starting a tabled query to an incremental
+%   or monotonic tabled predicate if  other   threads  updated shared
+%   incremental or monotonic dynamic predicates.   For  each such update
+%   we do what the update events,   dyn_update/2  and monotonic_update/2,
+%   do in the updating thread.  We do not apply the log while
+%   re-evaluating tables.
+
+:- public '$tbl_sync'/0.
+
+'$tbl_sync' :-
+    (   nb_current('$tbl_reeval', true)
+    ->  true
+    ;   '$tbl_update_log'(Updates),
+        apply_updates(Updates)
+    ).
+
+apply_updates(overflow) :-
+    !,
+    tdebug(monotonic, 'Update log overflow; invalidating all', []),
+    forall(dyn_incremental_table(ATrie),
+           '$idg_changed'(ATrie)).
+apply_updates(Updates) :-
+    (   current_transaction(_)
+    ->  InTransaction = true
+    ;   InTransaction = false
+    ),
+    '$member'(Action-ClauseRef, Updates),
+    '$clause'(Head, _Body, ClauseRef, _Bindings),
+    apply_update(Action, Head, ClauseRef, InTransaction),
+    fail.
+apply_updates(_).
+
+%   apply_update(+Action, +Head, +ClauseRef, +InTransaction)
+%
+%   Apply a logged update.  If Action is `predicate`, many clauses of
+%   the predicate changed and we invalidate all its tables.  For other
+%   updates we do what the update events do.  For monotonic predicates,
+%   we propagate an assert as monotonic_update/2 does, except inside a
+%   transaction.  There, new monotonic answers are removed on rollback,
+%   while the logged update is committed and remains applied.  We
+%   invalidate the dependent tables instead, which is also undone
+%   correctly by a rollback.
+
+apply_update(predicate, M:Head, ClauseRef, InTransaction) :-
+    !,
+    functor(Head, Name, Arity),
+    functor(Generic, Name, Arity),
+    apply_update(retract, M:Generic, ClauseRef, InTransaction).
+apply_update(Action, Head, ClauseRef, InTransaction) :-
+    (   '$get_predicate_attribute'(Head, incremental, 1),
+        \+ '$get_predicate_attribute'(Head, opaque, 1)
+    ->  abstract_goal(Head, Pattern),
+        dyn_changed_pattern(Pattern)
+    ;   true
+    ),
+    (   '$get_predicate_attribute'(Head, monotonic, 1)
+    ->  log_action(Action, InTransaction, Event),
+        mon_propagate(Event, Head, ClauseRef)
+    ;   true
+    ).
+
+log_action(assert,  false, assertz).
+log_action(assert,  true,  retract).
+log_action(retract, _,     retract).
+
+%!  '$tbl_commit_shared'(+Updates) is det.
+%
+%   Called after a transaction committed updates of incremental or
+%   monotonic dynamic predicates while shared tables exist.  Updates
+%   is a list of Action-ClauseRef as for '$tbl_update_log'/1.  We
+%   invalidate the affected shared tables.  Inside the transaction the
+%   update events left the shared tables alone.
+
+:- public '$tbl_commit_shared'/1.
+
+'$tbl_commit_shared'(Updates) :-
+    '$tbl_global_variant_table'(VTable),
+    !,
+    (   '$member'(Action-ClauseRef, Updates),
+        '$clause'(Head, _Body, ClauseRef, _Bindings),
+        shared_pattern(Action, Head, Pattern),
+        trie_gen(VTable, Pattern, ATrie),
+        '$idg_changed'(ATrie),
+        fail
+    ;   true
+    ).
+'$tbl_commit_shared'(_).
+
+shared_pattern(predicate, M:Head, M:Generic) :-
+    !,
+    functor(Head, Name, Arity),
+    functor(Generic, Name, Arity).
+shared_pattern(_, Head, Pattern) :-
+    abstract_goal(Head, Pattern).
+
+dyn_incremental_table(ATrie) :-
+    '$tbl_variant_table'(VTable),
+    trie_gen(VTable, Goal, ATrie),
+    '$get_predicate_attribute'(Goal, dynamic, 1),
+    (   '$get_predicate_attribute'(Goal, incremental, 1)
+    ->  true
+    ;   '$get_predicate_attribute'(Goal, monotonic, 1)
+    ).
 
 %!  unwrap_incremental(:Head) is det.
 %
@@ -2008,6 +2167,10 @@ try_reeval(ATrie, Goal, Return) :-
 
 do_reeval(ATrie, Goal, Return) :-
     '$tbl_reeval_prepare_top'(ATrie, Clause),
+    (   nonvar(Clause)                       % released: see C
+    ->  mono_pending
+    ;   true
+    ),
     (   Clause == 0                          % complete and answer subsumption
     ->  '$tbl_table_status'(ATrie, _Status, M:Variant, Return),
         M:'$table_mode'(Goal0, Variant, ModeArgs),
@@ -2152,7 +2315,10 @@ reeval_monotonic_node(ATrie, Size) :-
     setup_call_cleanup(
         '$tbl_propagate_start'(Old),
         reeval_monotonic_node(ATrie, Size, Deps),
-        '$tbl_propagate_end'(Old)),
+        ( '$mono_reeval_abandon'(ATrie),
+          '$tbl_propagate_end'(Old)
+        )),
+    mono_pending,
     (   Deps == []
     ->  tdebug(reeval, 'Re-evaluation for ~p complete', [ATrie])
     ;   Deps == false

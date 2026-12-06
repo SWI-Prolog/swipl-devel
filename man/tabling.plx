@@ -678,6 +678,63 @@ This is the same policy as implemented in XSB
 fine grained approach.
 
 
+\subsection{Incremental tabling and threads}
+\label{sec:tabling-incremental-threads}
+
+Updates of an incremental or monotonic dynamic predicate that is
+shared between threads (i.e., not thread_local/1) also update the
+dependent \jargon{private} tables of other threads.  The system logs
+these updates.  A thread applies the updates of other threads to its
+own tables when it starts a tabled query to an incremental or monotonic
+tabled predicate from outside a tabled evaluation, in the same way as
+the thread that made the update.  For example, an assert on a monotonic
+dynamic predicate propagates new answers to the eager monotonic tables
+(see \secref{tabling-monotonic}).  An evaluation of a tabled goal thus uses tables that
+are consistent with the database at the start of the evaluation.  The
+number of logged updates is limited by the Prolog flag
+\prologflag{table_update_log_size}.  A thread that falls further behind
+invalidates all its tables that depend on incremental or monotonic
+dynamic predicates.  If a transaction (see transaction/1) commits many
+updates to the same predicate, these are logged as a single update that
+invalidates all tables of other threads that depend on the predicate.
+Wrapping a large number of updates in a transaction thus reduces the
+work for other threads.
+
+\begin{description}
+    \predicate{sync_incremental_tables}{0}{}
+Apply the updates that other threads made to shared incremental and
+monotonic dynamic predicates to the private tables of this thread.  This is done
+automatically before starting a tabled query.  This predicate allows
+the application to choose the moment.  It does nothing when called
+during the evaluation of a tabled goal.
+\end{description}
+
+Updates made by another thread inside a transaction (see transaction/1)
+become visible when the transaction commits and are then logged as the
+other updates.  Inside a transaction, a thread only sees the database
+as it was when the transaction started.  Therefore, it applies only the
+updates of other threads that were made before the transaction started.
+The remaining updates are applied after the transaction completes or
+when the constraint of transaction/3 is executed, which sees the current
+database.  Inside a transaction, an assert of another thread on a
+monotonic dynamic predicate invalidates the dependent tables rather
+than propagating new answers, as new monotonic answers are removed if
+the transaction is rolled back.
+
+\jargon{Shared} incremental and monotonic tables (see
+\secref{tabling-shared}) reflect the database outside transactions.
+Updates inside a transaction do not affect them.  When the transaction
+commits, the shared tables that depend on the committed updates are
+invalidated.  Inside a transaction, a tabled query to a shared
+incremental or monotonic tabled predicate uses a \jargon{private}
+table, which is consistent with the database seen by the transaction.
+If a thread updates the database while another thread evaluates a
+shared incremental table that depends on the update, the evaluation
+completes and the table is invalidated.  The next query re-evaluates it.
+For a shared eager monotonic table, the evaluating thread adds the
+answers that the update propagates after the evaluation completes.
+
+
 \section{Monotonic tabling}
 \label{sec:tabling-monotonic}
 
@@ -870,8 +927,7 @@ term must match a monotonic dynamic predicate. See
 Monotonic tabling is experimental and incomplete. Notably support for
 \jargon{answer subsumption} and \jargon{call subsumption} is probably
 possible and may greatly improve the application domain and resource
-usage. Monotonic tabling should work with both shared and private
-tables.  Concurrency issues have not yet been tested though.
+usage. Monotonic tabling works with both shared and private tables.
 
 
 \section{Shared tabling}
@@ -948,7 +1004,9 @@ resolve these issues.
 
 \begin{itemize}
     \item Shared tabling currently only handles the basic scenario and
-    cannot yet deal with well formed semantics or incremental tabling.
+    cannot yet deal with well founded semantics.  Shared incremental
+    and monotonic tables are supported, including transactions (see
+    \secref{tabling-incremental-threads}).
     \item As described in \secref{tabling-shared-abolish}, abolishing
     shared tables may cause unnecessary waiting for threads to complete
     the table.

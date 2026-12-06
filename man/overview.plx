@@ -2573,6 +2573,13 @@ Set the default choice between \jargon{variant} tabling and
 \jargon{subsumptive} tabling.  Initially set to \const{false}.  See
 table/1.
 
+    \prologflagitem{table_update_log_size}{integer}{rw}
+Number of updates of shared incremental dynamic predicates that are
+kept for other threads that have private incremental tables.  A thread
+that falls behind more updates invalidates all its tables that depend
+on incremental dynamic predicates.  Default is 10,000.  See
+\secref{tabling-incremental-threads}.
+
     \prologflagitem{theme}{atom}{rw}
 Name of the active theme (see \secref{theme}).  The initial value is
 \const{default}, which uses the theme of a loaded theme file, if any.

@@ -1506,6 +1506,12 @@ set_flag_value(DECL_LD prolog_flag *f, Module m, atom_t k, term_t value)
 	} else
 	  GD->tabling.node_pool->limit = (size_t)i;
       }
+      else if ( k == ATOM_table_update_log_size )
+      { if ( i < 1 || i > SIZE_MAX/sizeof(tbl_update) )
+	  return int_range_error(value, ATOM_size_t, true),NULL;
+	if ( !tbl_set_update_log_size((size_t)i) )
+	  return false;
+      }
 #endif
       else if ( k == ATOM_table_compile_threshold )
       { if ( i < 0 || i > SIZE_MAX )

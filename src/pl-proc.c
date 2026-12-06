@@ -2586,14 +2586,21 @@ assertDefinition_(DECL_LD Definition def, Clause clause, ClauseRef where,
       goto error;
     }
   } else
-  { PL_LOCK(L_GENERATION);		/* as retract_clause(): stamp, */
+  { Clause logged = NULL;
+
+    PL_LOCK(L_GENERATION);		/* as retract_clause(): stamp, */
     created = GD->_generation+1;	/* then publish the generation */
     clause->generation.created = created;
     if ( isoff(clause, CL_ERASED) )	/* See (***) */
       clause->generation.erased  = max_generation(def);
+#ifdef O_PLMT
+    if ( tbl_logged_update(def) )	/* for other threads' tables */
+      logged = tbl_log_update(clause, TBL_UPD_ASSERT, created);
+#endif
     STORE_RELEASE(GD->_generation, created);
-
     PL_UNLOCK(L_GENERATION);
+    if ( logged )
+      release_clause(logged);
   }
 					/* clause is visible; see (**) */
   if ( ( def->events &&
@@ -2914,14 +2921,22 @@ retract_clause(DECL_LD Clause clause, gen_t generation)
     { return PL_representation_error("transaction_generations");
     }
   } else
-  { PL_LOCK(L_GENERATION);			/* See (*) */
+  { Clause logged = NULL;
+
+    PL_LOCK(L_GENERATION);			/* See (*) */
     if ( clause->generation.erased > GD->_generation )
     { gen_t egen = GD->_generation+1;
       clause->generation.erased = egen;
+#ifdef O_PLMT
+      if ( def && tbl_logged_update(def) ) /* for other threads' tables */
+	logged = tbl_log_update(clause, TBL_UPD_RETRACT, egen);
+#endif
       MEMORY_RELEASE();
       GD->_generation = egen;
     }
     PL_UNLOCK(L_GENERATION);
+    if ( logged )
+      release_clause(logged);
   }
 
   LOCKDEF(def);

@@ -58,6 +58,9 @@
 #include "pl-index.h"
 #include "pl-attvar.h"
 #include "pl-modul.h"
+#ifdef HAVE_SCHED_YIELD
+#include <sched.h>
+#endif
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 We provide two answer completion strategies:
@@ -188,6 +191,10 @@ typedef struct
 #define	force_reeval(n)					LDFUNC(force_reeval, n)
 #define find_dep(mdep, dep, found)			LDFUNC(find_dep, mdep, dep, found)
 #define mono_index_find(src, consumer, dep, found)	LDFUNC(mono_index_find, src, consumer, dep, found)
+#ifdef O_PLMT
+#define tbl_sync_wanted(_)				LDFUNC(tbl_sync_wanted, _)
+#define tbl_sync_point(def)				LDFUNC(tbl_sync_point, def)
+#endif
 #define mono_index_insert(src, consumer, mdep, dep)	LDFUNC(mono_index_insert, src, consumer, mdep, dep)
 #define mono_index_build(src)				LDFUNC(mono_index_build, src)
 #define set_idg_current(atrie)				LDFUNC(set_idg_current, atrie)
@@ -263,6 +270,12 @@ static int	mdep_unify_answers(term_t t, idg_mdep *mdep);
 static void	prune_deleted_mdeps(idg_node *idg);
 static void	tt_abolish_table(trie *atrie);
 static bool	tt_has_modified_dependencies(trie *atrie);
+#ifdef O_PLMT
+static bool	tbl_sync_wanted(void);
+static bool	tbl_sync_point(Definition def);
+#else
+#define tbl_sync_point(def) true
+#endif
 static void	tt_add_table(trie *atrie, int flags);
 static bool	atrie_answer_event(trie *atrie, trie_node *node);
 static table_props *get_predicate_table_props(Definition def);
@@ -350,6 +363,15 @@ set_node_delayinfo(trie_node *n, delay_info *di)
 #define IDG_CHANGED_NODE	0x0001		/* Normal node change */
 #define IDG_CHANGED_MONO	0x0002		/* Monotonic node change */
 #define IDG_PROPAGATE_FORCE	0x0004		/* See (**) */
+#define IDG_CHANGED_DEFERRED	0x0008		/* See idg_eval_end() */
+
+#ifdef O_PLMT
+#define LOCK_MONO_QUEUE()   countingMutexLock(&GD->tabling.queue_mutex)
+#define UNLOCK_MONO_QUEUE() countingMutexUnlock(&GD->tabling.queue_mutex)
+#else
+#define LOCK_MONO_QUEUE()   (void)0
+#define UNLOCK_MONO_QUEUE() (void)0
+#endif
 
 #ifdef O_PLMT
 #define	LOCK_SHARED_TABLE(t)	countingMutexLock(&GD->tabling.mutex);
@@ -368,9 +390,30 @@ drop_trie(trie *atrie)
 #endif
 }
 
+/* Called with the shared table lock held.  Wait for threads that add
+ * monotonic answers to the table to finish.  See mono_defer_answer().
+ */
+
+static void
+wait_for_mono_inserters(trie *atrie)
+{ idg_node *n = atrie->data.IDG;
+
+  if ( n )
+  { while ( n->inserting )
+    {
+#ifdef HAVE_SCHED_YIELD
+      sched_yield();
+#else
+      Pause(0.0001);
+#endif
+    }
+  }
+}
+
 static inline void
 take_trie(trie *atrie, int tid)
 { assert(atrie->data.worklist != WL_DYNAMIC);
+  wait_for_mono_inserters(atrie);
 #ifdef O_DEBUG
   int rc = COMPARE_AND_SWAP_INT(&atrie->tid, 0, tid);
   assert(rc);
@@ -394,6 +437,14 @@ take_trie(trie *atrie, int tid)
 	} while(0)
 
 static bool	wait_for_table_to_complete(trie *atrie);
+static void	idg_eval_end(trie *atrie);
+static inline bool idg_shared(const idg_node *n);
+static bool	idg_count_change(idg_node *n, int flags);
+#define mono_take_pending(atrie) LDFUNC(mono_take_pending, atrie)
+static void	mono_take_pending(DECL_LD trie *atrie);
+static void	free_mono_pending(Buffer *bp);
+static void	free_mono_taken(Buffer b);
+#define MONO_TAKE_PENDING(atrie) mono_take_pending(atrie)
 #define wait_for_table_owner(atrie, mytid) \
 	LDFUNC(wait_for_table_owner, atrie, mytid)
 static bool	wait_for_table_owner(DECL_LD trie *atrie, int mytid);
@@ -406,6 +457,7 @@ static bool	is_deadlock(trie *atrie);
 
 #define COMPLETE_WORKLIST(__trie, __code) \
 	do { __code; } while(0)
+#define MONO_TAKE_PENDING(atrie) (void)0
 
 #endif /*O_PLMT*/
 
@@ -697,6 +749,472 @@ handle_component(DECL_LD term_t t, bool *stale)
   DEBUG(0, assert(!c || (c->magic == COMPONENT_MAGIC && c->handle == *p)));
   return c;
 }
+
+
+		 /*******************************
+		 *	     UPDATE LOG		*
+		 *******************************/
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Private incremental tables over shared dynamic predicates (#1632)
+
+An update of an incremental dynamic predicate runs its update events in
+the updating thread.  These invalidate the affected tables of that
+thread only.  To keep the private tables of other threads consistent, we
+log updates of shared incremental and monotonic dynamic predicates in a
+global ring buffer (see tbl_logged_update()).  Each thread applies the updates of other threads to its own
+tables when it starts a tabled query from outside a tabling evaluation,
+by running the same handlers as the update events.  No thread touches
+the tables of another thread.
+
+  - An update is logged while holding L_GENERATION, *before*
+    publishing its generation.  Reading the log requires L_GENERATION,
+    so a thread that applies the entry evaluates its tables with the
+    update visible.  A thread that sees the generation of an update,
+    e.g., as the start generation of a transaction, also sees the log
+    head that includes the update.  If an evaluation sees an update
+    whose entry was not yet applied, the entry invalidates the table
+    at the next synchronisation: conservative, never late.
+  - Updates are only logged while some other thread subscribed.  A
+    thread subscribes when it creates its first private node for a
+    dynamic predicate in the IDG, i.e., before it evaluates a table that
+    depends on a dynamic predicate.  Subscribing holds L_GENERATION and
+    the call that subscribes reads its generation afterwards (see
+    S_INCR_DYNAMIC), such that an update is either visible to the
+    evaluation or logged.  Inside a transaction we see the database at
+    the start of the transaction; see subscribe_in_transaction().
+  - Updates inside a transaction are logged when the transaction
+    commits (see log_commit() in pl-transaction.c).  Inside a
+    transaction we only apply the updates we can see.  See
+    '$tbl_update_log'/1.
+  - A thread skips its own entries: its update events handled them.
+  - Entries hold a reference to the clause.  The ring buffer has a fixed
+    size (flag `table_update_log_size`).  A thread whose cursor fell
+    off the log invalidates all its tables of incremental dynamic
+    predicates.  `complete_after` is the generation after which all
+    updates are in the log.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+#ifdef O_PLMT
+
+#define UPDATE_LOG_SIZE 10000
+#define ULOG GD->tabling.update_log
+
+/* Called holding L_GENERATION before publishing the generation of the
+ * update.  Returns the clause of the entry we overwrote, which the
+ * caller must release after releasing L_GENERATION.
+ */
+
+Clause
+tbl_log_update(DECL_LD Clause cl, tbl_upd_action action, gen_t gen)
+{ if ( !ULOG.entries )
+    return NULL;
+
+  if ( ULOG.subscribers > (LD->tabling.update_log.subscribed ? 1 : 0) )
+  { uint64_t seq = ULOG.head;
+    tbl_update *e = &ULOG.entries[seq%ULOG.size];
+    Clause old = e->clause;
+
+    if ( seq+1-ULOG.tail > ULOG.size )	/* overwrite the oldest entry */
+    { ULOG.tail = seq+1-ULOG.size;
+      ULOG.complete_after = e->generation;
+    }
+    acquire_clause(cl);
+    e->clause     = cl;
+    e->generation = gen;
+    e->writer     = LD->thread.info->pl_tid;
+    e->action     = action;
+    if ( LD->tabling.update_log.subscribed &&	/* we are up to date */
+	 LD->tabling.update_log.cursor == seq )
+      LD->tabling.update_log.cursor = seq+1;
+    STORE_RELEASE(ULOG.head, seq+1);
+
+    return old;
+  } else				/* only we have tables */
+  { ULOG.complete_after = gen;
+    return NULL;
+  }
+}
+
+
+/* Take the ring buffer out of the log if nobody needs it.  Must be
+ * called holding L_GENERATION.  The caller must release the clauses
+ * using free_update_entries() after releasing L_GENERATION.
+ */
+
+static tbl_update *
+detach_update_entries(size_t *size)
+{ tbl_update *entries = ULOG.entries;
+
+  *size = ULOG.size;
+  ULOG.entries = NULL;
+  ULOG.tail = ULOG.head;
+
+  return entries;
+}
+
+static void
+free_update_entries(tbl_update *entries, size_t size)
+{ if ( entries )
+  { for(size_t i=0; i<size; i++)
+    { if ( entries[i].clause )
+	release_clause(entries[i].clause);
+    }
+    free(entries);
+  }
+}
+
+
+/* Subscribe inside a transaction.  The tables we are about to create
+ * reflect the database at the start of the transaction.  We must thus
+ * apply the updates after the start of the transaction as soon as we
+ * can see them.  If some of these updates are not in the log, we must
+ * invalidate all tables when we can see them (see lost_updates()).
+ * Called holding L_GENERATION.
+ */
+
+#define subscribe_in_transaction(_) LDFUNC(subscribe_in_transaction, _)
+static void
+subscribe_in_transaction(DECL_LD)
+{ gen_t start = LD->transaction.gen_start;
+  uint64_t seq = ULOG.head;
+
+  while( seq > ULOG.tail &&
+	 ULOG.entries[(seq-1)%ULOG.size].generation > start )
+    seq--;
+  LD->tabling.update_log.cursor = seq;
+  if ( ULOG.complete_after > start )
+  { LD->tabling.update_log.lost_from = start;
+    LD->tabling.update_log.lost_to   = ULOG.complete_after;
+  }
+}
+
+
+#define update_log_subscribe(_) LDFUNC(update_log_subscribe, _)
+static bool
+update_log_subscribe(DECL_LD)
+{ if ( !LD->tabling.update_log.subscribed )
+  { PL_LOCK(L_GENERATION);
+    if ( !ULOG.entries )
+    { if ( !(ULOG.entries = calloc(ULOG.size, sizeof(*ULOG.entries))) )
+      { PL_UNLOCK(L_GENERATION);
+	return PL_no_memory();
+      }
+      ULOG.tail = ULOG.head;
+      ULOG.complete_after = GD->_generation;
+    }
+    ULOG.subscribers++;
+    LD->tabling.update_log.cursor = ULOG.head;
+    LD->tabling.update_log.subscribed = true;
+    if ( LD->transaction.generation )
+      subscribe_in_transaction();
+    PL_UNLOCK(L_GENERATION);
+  }
+
+  return true;
+}
+
+
+void
+tbl_update_log_unsubscribe(PL_local_data_t *ld)
+{ if ( ld->tabling.update_log.subscribed )
+  { tbl_update *entries = NULL;
+    size_t size = 0;
+
+    PL_LOCK(L_GENERATION);
+    ld->tabling.update_log.subscribed = false;
+    if ( --ULOG.subscribers == 0 )
+      entries = detach_update_entries(&size);
+    PL_UNLOCK(L_GENERATION);
+    free_update_entries(entries, size);
+  }
+}
+
+
+/* Set the size of the log.  Keeps the most recent entries.
+ */
+
+bool
+tbl_set_update_log_size(size_t size)
+{ tbl_update *old = NULL, *new = NULL;
+  size_t osize = 0;
+
+  if ( size == 0 )
+    size = 1;
+
+retry:
+  if ( ULOG.entries &&			/* subscribers have a log */
+       !new && !(new = calloc(size, sizeof(*new))) )
+    return PL_no_memory();
+
+  PL_LOCK(L_GENERATION);
+  if ( ULOG.entries && !new )		/* someone subscribed meanwhile */
+  { PL_UNLOCK(L_GENERATION);
+    goto retry;
+  }
+  if ( ULOG.entries )
+  { uint64_t tail = ULOG.head > size ? ULOG.head-size : 0;
+
+    if ( tail <= ULOG.tail )
+      tail = ULOG.tail;
+    else
+      ULOG.complete_after = ULOG.entries[(tail-1)%ULOG.size].generation;
+    for(uint64_t seq=tail; seq<ULOG.head; seq++)
+    { tbl_update *e = &ULOG.entries[seq%ULOG.size];
+
+      new[seq%size] = *e;
+      e->clause = NULL;			/* moved */
+    }
+    old = ULOG.entries;
+    osize = ULOG.size;
+    ULOG.entries = new;
+    ULOG.tail = tail;
+    new = NULL;
+  }
+  ULOG.size = size;
+  PL_UNLOCK(L_GENERATION);
+
+  free_update_entries(old, osize);
+  if ( new )				/* last subscriber left meanwhile */
+    free(new);
+
+  return true;
+}
+
+
+/* The generation of the database we see: inside a transaction the
+ * database at the start of the transaction.
+ */
+
+#define visible_generation(_) LDFUNC(visible_generation, _)
+static inline gen_t
+visible_generation(DECL_LD)
+{ return LD->transaction.generation ? LD->transaction.gen_start : GEN_MAX;
+}
+
+/* True if we can see some updates that are lost from the log.  The
+ * lost updates are in lost_from..lost_to, excluding lost_from.
+ */
+
+#define lost_updates(limit) LDFUNC(lost_updates, limit)
+static inline bool
+lost_updates(DECL_LD gen_t limit)
+{ return ( LD->tabling.update_log.lost_to &&
+	   limit > LD->tabling.update_log.lost_from );
+}
+
+/* True if we should apply the log before starting a tabled query.
+ * We do this only from outside a tabling evaluation: a component, the
+ * propagation of monotonic answers or answer completion.
+ */
+
+static bool
+tbl_sync_wanted(DECL_LD)
+{ if ( !LD->tabling.update_log.subscribed ||
+       LD->tabling.component ||
+       LD->tabling.in_assert_propagation ||
+       LD->tabling.in_answer_completion )
+    return false;
+
+  gen_t limit = visible_generation();
+
+  if ( lost_updates(limit) )
+    return true;
+  if ( LD->tabling.update_log.cursor == ULOG.head )
+    return false;
+  return ( limit == GEN_MAX ||
+	   LD->tabling.update_log.tx_limit != limit );
+}
+
+
+/* Called before looking up the table for a call to def.  The skip_sync
+ * flag is set by '$tbl_reeval_prepare_top'/2, after which reeval/3
+ * calls the goal of the table to re-evaluate.  We must not change the
+ * IDG between preparing and starting the re-evaluation.
+ */
+
+static bool
+tbl_sync_point(DECL_LD Definition def)
+{ if ( LD->tabling.update_log.skip_sync )
+  { LD->tabling.update_log.skip_sync = false;
+    return true;
+  }
+
+  if ( def->tabling && ison(def->tabling, TP_INCREMENTAL|TP_MONOTONIC) &&
+       tbl_sync_wanted() )
+  { static predicate_t pred = NULL;
+
+    if ( !pred )
+      pred = PL_predicate("$tbl_sync", 0, "$tabling");
+
+    return PL_call_predicate(NULL, PL_Q_PASS_EXCEPTION, pred, 0);
+  }
+
+  return true;
+}
+
+
+static atom_t
+upd_action_name(tbl_upd_action action)
+{ switch(action)
+  { case TBL_UPD_ASSERT:    return ATOM_assert;
+    case TBL_UPD_RETRACT:   return ATOM_retract;
+    case TBL_UPD_PREDICATE: return ATOM_predicate;
+  }
+  assert(0);
+  return ATOM_predicate;
+}
+
+
+/** '$tbl_update_log'(-Updates) is det.
+ *
+ * Fetch the updates of other threads since our last call.  Updates
+ * is a list of Action-ClauseRef, where Action is `assert`, `retract`
+ * or `predicate`, or the atom `overflow` if updates were lost.  For
+ * `predicate`, many clauses of the predicate of ClauseRef changed.
+ *
+ * Inside a transaction we only see the database at the start of the
+ * transaction.  Applying a later update would make us re-evaluate the
+ * table without the update and consider the table up to date.  We thus
+ * stop at the first entry that is not visible and remember that we
+ * are synced as far as we can see in tx_limit.  If the transaction
+ * re-reads the global generation (see setTransactionStart()), the
+ * limit no longer matches and we continue.
+ *
+ * (*) If we can see updates that are lost from the log, we invalidate
+ * all tables.  This covers all updates we can see.  Inside a
+ * transaction, lost updates that we cannot see yet remain in
+ * lost_from..lost_to and invalidate all tables again when we can see
+ * them.
+ */
+
+static
+PRED_IMPL("$tbl_update_log", 1, tbl_update_log, 0)
+{ PRED_LD
+  tmp_buffer buf;
+  bool overflow = false;
+  bool rc = true;
+
+  if ( !LD->tabling.update_log.subscribed )
+    return PL_unify_nil(A1);
+
+  int me = LD->thread.info->pl_tid;
+  gen_t limit = visible_generation();
+  initBuffer(&buf);
+  PL_LOCK(L_GENERATION);
+  uint64_t seq = LD->tabling.update_log.cursor;
+  gen_t lost_to = LD->tabling.update_log.lost_to;
+  if ( seq < ULOG.tail )		/* our entries were overwritten */
+  { seq = ULOG.tail;
+    if ( ULOG.complete_after > lost_to )
+      lost_to = ULOG.complete_after;
+    overflow = true;
+  } else if ( lost_updates(limit) )
+  { overflow = true;
+  }
+  if ( overflow )			/* (*) */
+  { LD->tabling.update_log.lost_from = limit;
+    LD->tabling.update_log.lost_to   = lost_to > limit ? lost_to : 0;
+  }
+  for(; seq < ULOG.head; seq++)
+  { tbl_update *e = &ULOG.entries[seq%ULOG.size];
+
+    if ( e->generation > limit )
+    { LD->tabling.update_log.tx_limit = limit;
+      break;
+    }
+    if ( !overflow && e->writer != me )
+    { acquire_clause(e->clause);
+      addBuffer(&buf, *e, tbl_update);
+    }
+  }
+  LD->tabling.update_log.cursor = seq;
+  PL_UNLOCK(L_GENERATION);
+
+  if ( overflow )
+    return PL_unify_atom_chars(A1, "overflow");
+
+  tbl_update *u = baseBuffer(&buf, tbl_update);
+  tbl_update *e = topBuffer(&buf, tbl_update);
+  term_t tail = PL_copy_term_ref(A1);
+  term_t head = PL_new_term_ref();
+  term_t cref = PL_new_term_ref();
+
+  for(; u<e; u++)
+  { if ( rc )
+      rc = ( PL_unify_list(tail, head, tail) &&
+	     PL_put_clref(cref, u->clause) &&
+	     PL_unify_term(head,
+			   PL_FUNCTOR, FUNCTOR_minus2,
+			     PL_ATOM, upd_action_name(u->action),
+			     PL_TERM, cref) );
+    release_clause(u->clause);
+  }
+  discardBuffer(&buf);
+
+  return rc && PL_unify_nil(tail);
+}
+
+
+/* Invalidate the shared tables affected by the committed updates of a
+ * transaction.  See transaction() in pl-transaction.c.  `updates` is a
+ * buffer of tbl_commit_update.  This releases the clauses.  The caller
+ * discards the buffer.  Calls '$tbl_commit_shared'/1 with a list of
+ * Action-ClauseRef as '$tbl_update_log'/1.
+ */
+
+bool
+tbl_commit_shared(DECL_LD Buffer updates)
+{ tbl_commit_update *u = baseBuffer(updates, tbl_commit_update);
+  tbl_commit_update *e = topBuffer(updates, tbl_commit_update);
+  fid_t fid;
+  bool rc = false;
+
+  if ( (fid=PL_open_foreign_frame()) )
+  { static predicate_t pred = NULL;
+    term_t list = PL_new_term_ref();
+    term_t tail = PL_copy_term_ref(list);
+    term_t head = PL_new_term_ref();
+    term_t cref = PL_new_term_ref();
+
+    if ( !pred )
+      pred = PL_predicate("$tbl_commit_shared", 1, "$tabling");
+
+    rc = true;
+    for(tbl_commit_update *p=u; rc && p<e; p++)
+    { rc = ( PL_unify_list(tail, head, tail) &&
+	     PL_put_clref(cref, p->clause) &&
+	     PL_unify_term(head,
+			   PL_FUNCTOR, FUNCTOR_minus2,
+			     PL_ATOM, upd_action_name(p->action),
+			     PL_TERM, cref) );
+    }
+    rc = ( rc && PL_unify_nil(tail) &&
+	   PL_call_predicate(NULL, PL_Q_PASS_EXCEPTION, pred, list) );
+    PL_close_foreign_frame(fid);
+  }
+
+  for(; u<e; u++)
+    release_clause(u->clause);
+
+  return rc;
+}
+
+
+/** '$tbl_sync_wanted' is semidet.
+ *
+ * True if there are updates of other threads to apply and we are not
+ * inside a tabling evaluation.
+ */
+
+static
+PRED_IMPL("$tbl_sync_wanted", 0, tbl_sync_wanted, 0)
+{ PRED_LD
+
+  return tbl_sync_wanted();
+}
+
+#endif /*O_PLMT*/
 
 
 		 /*******************************
@@ -3371,6 +3889,24 @@ by pushVolatileAtom() and will  be  unified   before  anything  else  in
 #define AT_NOFRESH		0x0040	/* A fresh table does not exist */
 #define AT_SCOPE_MASK (AT_SHARED|AT_PRIVATE)
 
+#ifdef O_PLMT
+/* True if a call to a predicate with table properties tp uses the
+ * shared table.  A shared incremental or monotonic table reflects the
+ * database outside transactions.  Inside a transaction we see another
+ * database: the database at the start of the transaction with our own
+ * updates.  We therefore use a private table, which is kept consistent
+ * as any private table, including the updates of other threads.
+ */
+
+#define tbl_use_shared(tp) LDFUNC(tbl_use_shared, tp)
+static inline bool
+tbl_use_shared(DECL_LD const table_props *tp)
+{ return ( ison(tp, TP_SHARED) &&
+	   !( LD->transaction.generation &&
+	      ison(tp, TP_INCREMENTAL|TP_MONOTONIC) ) );
+}
+#endif
+
 /* A table that has no answers and nobody is filling.  Abolishing a
    shared table resets it to this state rather than deleting it.
 */
@@ -3649,7 +4185,7 @@ get_answer_table(DECL_LD Definition def, term_t t, term_t ret, atom_t *clrefp,
 	return NULL;
       }
     }
-    shared = def->tabling && ison(def->tabling, TP_SHARED);
+    shared = def->tabling && tbl_use_shared(def->tabling);
   }
 #else
   shared = false;
@@ -3711,6 +4247,9 @@ retry:
       { atom_t symb = trie_symbol(atrie);
 
 	set(atrie, TRIE_ISSHARED);
+	if ( def && def->tabling &&	/* Monotonic propagation by other */
+	     ison(def->tabling, TP_MONOTONIC) ) /* threads adds answers */
+	  set(atrie, TRIE_CONCURRENT);	/* while others read the table */
 	if ( COMPARE_AND_SWAP_WORD(&node->value, 0, symb) )
 	{ set(node, TN_PRIMARY);
 	  TRIE_COUNT_INC(variants, value_count);
@@ -3802,6 +4341,15 @@ clearThreadTablingData(PL_local_data_t *ld, bool exit)
   if ( exit )
   { idg_release_registry(ld);
     free_tbl_handles(ld);
+#ifdef O_PLMT
+    tbl_update_log_unsubscribe(ld);
+    if ( ld->tabling.mono_pending )
+    { Buffer b = ld->tabling.mono_pending;
+
+      ld->tabling.mono_pending = NULL;
+      free_mono_taken(b);
+    }
+#endif
   }
 }
 
@@ -4563,10 +5111,29 @@ answer_nodes_discardable(trie *atrie)
 	   !(idg && map_trie_node(&atrie->root, conditional_answer_node, NULL)) );
 }
 
+/* Mark the table of wl as complete.  Returns true if the table is a
+ * shared table that was changed during its evaluation.  We must check
+ * this before we drop the table: after that, another thread may claim
+ * it and reset `eval_changes` (see idg_eval_end()).
+ */
+
+#ifdef O_PLMT
+#define IDG_EVAL_CHANGED(atrie, changed) \
+	do \
+	{ idg_node *_n = (atrie)->data.IDG; \
+	  MEMORY_BARRIER(); \
+	  if ( _n && _n->changes != _n->eval_changes ) \
+	    changed = true; \
+	} while(0)
+#else
+#define IDG_EVAL_CHANGED(atrie, changed) (void)0
+#endif
+
 #define complete_worklist(wl, destroy) LDFUNC(complete_worklist, wl, destroy)
-static void
+static bool
 complete_worklist(DECL_LD worklist *wl, int destroy)
 { trie *atrie = wl->table;
+  bool changed = false;
 
   if ( tt_has_modified_dependencies(atrie) )
     tt_add_table(atrie, TT_TBL_INVALIDATE);
@@ -4578,6 +5145,8 @@ complete_worklist(DECL_LD worklist *wl, int destroy)
 			if ( answer_nodes_discardable(atrie) )
 			  set(atrie, TRIE_DISCARDABLE);
 			set(atrie, TRIE_COMPLETE);
+			MONO_TAKE_PENDING(atrie);
+			IDG_EVAL_CHANGED(atrie, changed);
 		      });
   } else
   { clean_worklist(wl);
@@ -4585,8 +5154,12 @@ complete_worklist(DECL_LD worklist *wl, int destroy)
 
     COMPLETE_WORKLIST(atrie,
 		      { set(atrie, TRIE_COMPLETE);
+			MONO_TAKE_PENDING(atrie);
+			IDG_EVAL_CHANGED(atrie, changed);
 		      });
   }
+
+  return changed;
 }
 
 
@@ -6596,6 +7169,8 @@ tbl_variant_table(DECL_LD term_t closure, term_t variant, term_t Trie,
     def = proc->definition;
   }
 
+  if ( !tbl_sync_point(def) )
+    return false;
 					/* moded tabling needs the trie */
   if ( (atrie=get_answer_table(def, variant, ret,
 			       (flags&AT_MODED) ? NULL : &clref, flags)) )
@@ -6668,6 +7243,8 @@ PRED_IMPL("$tbl_existing_variant_table", 5, tbl_existing_variant_table, 0)
   atom_t clref = 0;
 
   get_closure_predicate(A1, &def);
+  if ( def && !tbl_sync_point(def) )
+    return false;
 
   if ( (trie=get_answer_table(def, A2, A5, &clref, AT_NOFRESH)) )
   { return ( PL_unify_atomic(A3, trie_symbol(trie)) &&
@@ -6787,8 +7364,8 @@ PRED_IMPL("$tbl_more_general_tables", 2, tbl_more_general_tables, 0)
     goto out;
 
 #ifdef O_PLMT
-  variants = ison(tp, TP_SHARED) ? GD->tabling.variant_table
-				 : LD->tabling.variant_table;
+  variants = tbl_use_shared(tp) ? GD->tabling.variant_table
+				: LD->tabling.variant_table;
 #else
   variants = LD->tabling.variant_table;
 #endif
@@ -6881,16 +7458,17 @@ out:
 
 
 #ifdef O_PLMT
-static
-PRED_IMPL("$tbl_variant_table", 1, tbl_variant_table, PL_FA_NONDETERMINISTIC)
-{ PRED_LD
-  trie *trie;
+#define enum_variant_tables(t, shared, ctx) \
+	LDFUNC(enum_variant_tables, t, shared, ctx)
+static foreign_t
+enum_variant_tables(DECL_LD term_t t, bool shared, control_t PL__ctx)
+{ trie *trie;
 
   switch( CTX_CNTRL )
   { case FRG_FIRST_CALL:
       if ( (trie=LD->tabling.variant_table) )
-      { if ( PL_unify_atomic(A1, trie_symbol(trie)) )
-	{ if ( GD->tabling.variant_table )
+      { if ( PL_unify_atomic(t, trie_symbol(trie)) )
+	{ if ( shared && GD->tabling.variant_table )
 	    ForeignRedoInt(1);
 	  else
 	    return true;
@@ -6898,8 +7476,8 @@ PRED_IMPL("$tbl_variant_table", 1, tbl_variant_table, PL_FA_NONDETERMINISTIC)
       }
     /*FALLTHROUGH*/
     case FRG_REDO:
-      if ( (trie=GD->tabling.variant_table) )
-	return PL_unify_atomic(A1, trie_symbol(trie));
+      if ( shared && (trie=GD->tabling.variant_table) )
+	return PL_unify_atomic(t, trie_symbol(trie));
       return false;
     case FRG_CUTTED:
       return true;
@@ -6907,6 +7485,30 @@ PRED_IMPL("$tbl_variant_table", 1, tbl_variant_table, PL_FA_NONDETERMINISTIC)
       assert(0);
       return false;
   }
+}
+
+static
+PRED_IMPL("$tbl_variant_table", 1, tbl_variant_table, PL_FA_NONDETERMINISTIC)
+{ PRED_LD
+
+  return enum_variant_tables(A1, true, PL__ctx);
+}
+
+/** '$tbl_update_variant_table'(-VariantTable) is nondet.
+ *
+ * Enumerate the variant tables that must be updated by an update of a
+ * dynamic predicate.  This is as '$tbl_variant_table'/1, but excludes
+ * the shared variant table inside a transaction: other threads cannot
+ * see the update yet.  The shared tables are updated at the commit.
+ * See tbl_commit_shared().
+ */
+
+static
+PRED_IMPL("$tbl_update_variant_table", 1, tbl_update_variant_table,
+	  PL_FA_NONDETERMINISTIC)
+{ PRED_LD
+
+  return enum_variant_tables(A1, !LD->transaction.generation, PL__ctx);
 }
 #endif
 
@@ -7044,6 +7646,11 @@ because a new table gets involved into the SCC.
 
 We could maintain a flag on the   SCC telling re-evaluated tables may be
 involved. Not sure it is worth while.
+
+(*) Another thread may invalidate a shared table just before we start
+its re-evaluation and increment `falsecount` after prepare_reeval()
+reset it.  The table is then invalid after the re-evaluation, which is
+conservative.  See "Shared tables and concurrent changes".
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 static void
@@ -7072,7 +7679,7 @@ wls_reeval_complete(worklist **wls, size_t ntables)
 
       if ( (n=atrie->data.IDG) )
       { n->reevaluating = false;
-	assert(n->falsecount == 0);
+	assert(n->falsecount == 0 || ison(atrie, TRIE_ISSHARED)); /* (*) */
       }
     }
   }
@@ -7284,6 +7891,10 @@ table_complete_all(DECL_LD term_t scc, term_t status, term_t cl,
 
     wls_reeval_complete(wls, ntables);
     rc = unify_leader_clause(c, cl, &is_trie);
+#ifdef O_PLMT
+    tmp_buffer ended;			/* see idg_eval_end() */
+    initBuffer(&ended);
+#endif
 
     for(i=0; i<ntables; i++)
     { worklist *wl = wls[i];
@@ -7305,9 +7916,21 @@ table_complete_all(DECL_LD term_t scc, term_t status, term_t cl,
       } else
       { int destroy = !wl->undefined && isEmptyBuffer(&wl->delays); /* see (*) */
 
+#ifdef O_PLMT
+	if ( complete_worklist(wl, destroy) )
+	  addBuffer(&ended, atrie, trie*);
+#else
 	complete_worklist(wl, destroy);
+#endif
       }
     }
+#ifdef O_PLMT
+    for(trie **tp = baseBuffer(&ended, trie*);
+	tp < topBuffer(&ended, trie*);
+	tp++)
+      idg_eval_end(*tp);
+    discardBuffer(&ended);
+#endif
     reset_newly_created_worklists(LD, c, WLFS_FREE_NONE);
     set_component_status(c, SCC_COMPLETED);
     if ( rc && leader_stays )		/* compiled by unify_leader_clause() */
@@ -8843,6 +9466,9 @@ idg_reset(idg_node *node)
   node->new_answer   = false;
   node->reevaluating = false;
   node->falsecount   = 0;
+#ifdef O_PLMT
+  free_mono_pending(&node->mono_pending);
+#endif
 }
 
 static void
@@ -8865,6 +9491,9 @@ idg_destroy(idg_node *node)
     destroyHTablePP(table);
   }
   mono_index_release(node);
+#ifdef O_PLMT
+  free_mono_pending(&node->mono_pending);
+#endif
   idg_set_free_lingering(&node->lingering, idg_pool(node));
   idg_registry_delete(node->registry, node->registry_index);
 
@@ -9347,6 +9976,10 @@ trie_for_dynamic_predicate(DECL_LD Definition def, trie *ctrie, term_t variant)
       assert(!atrie->data.worklist || atrie->data.worklist == WL_GROUND);
       atrie->data.worklist = WL_DYNAMIC;
       atrie->data.predicate = def;
+#ifdef O_PLMT
+      if ( isoff(ctrie, TRIE_ISSHARED) && !update_log_subscribe() )
+	return NULL;
+#endif
       if ( !(n = idg_new(atrie)) )
 	return NULL;
       if ( !COMPARE_AND_SWAP_PTR(&atrie->data.IDG, NULL, n) )
@@ -9624,6 +10257,16 @@ idg_edge_gen(term_t from, term_t dir, term_t To, term_t dep, term_t depref,
   { if ( dep )				/* monotonic dependency */
     { idg_mdep *mdep;
 
+#ifdef O_PLMT
+      if ( state->force_reeval && (flags & IDG_MONO_AFFECTS) &&
+	   state->dependencies && state->deptrie )
+      { idg_node *dn = state->deptrie->data.IDG;
+
+	if ( dn && idg_shared(dn) )	/* see (*) */
+	  idg_count_change(dn, IDG_CHANGED_NODE);
+      }
+#endif
+
       if ( (mdep=state->dependencies) &&
 	   mdep->magic == IDG_MDEP_MAGIC &&	/* not dead */
 	   (state->lazy == mdep->lazy || (flags & IDG_MONO_AFFECTS)) &&
@@ -9731,6 +10374,13 @@ static
 PRED_IMPL("$idg_false_edge", 3, idg_false_edge, PL_FA_NONDETERMINISTIC)
 { return idg_edge_gen(A1, 0, A2, 0, 0, 0, A3, 0, PL__ctx);
 }
+
+/* (*) We do not propagate into a forced table: its next evaluation
+ * computes it from scratch.  If the table is shared, another thread may
+ * be evaluating it and have read the changed predicate before the
+ * change.  Counting the change makes idg_eval_end() invalidate the
+ * table again.  See "Shared tables and concurrent changes".
+ */
 
 /** '$idg_mono_affects_eager'(+SrcTrie, -DstTrie, -Dependency)
  */
@@ -9921,6 +10571,78 @@ idg_flag_name(int flags)
 }
 #endif
 
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Shared tables and concurrent changes
+
+A thread may change a shared table, i.e., invalidate it, while another
+thread evaluates or re-evaluates the table.  The evaluation may have
+read the old state, so the table must be invalid after the evaluation
+completes.  We cannot touch the table under evaluation: the evaluation
+owns it.  Each change to a shared node increments `changes`.  The
+evaluating thread saves `changes` in `eval_changes` when it starts the
+evaluation (see idg_eval_start()) and invalidates the table if
+`changes` has moved when the evaluation completes (see idg_eval_end()).
+A change before idg_eval_start() is visible to the evaluation, so we
+need no synchronization beyond a memory barrier: a change either is
+seen by the evaluation or is counted after the start.  Note that this
+is conservative: a table may be invalidated for a change it has seen.
+
+The invalidation by idg_eval_end() may reach tables that the evaluating
+thread is still evaluating, e.g., an outer table that consumes the
+completed one.  We count the change for these tables as well
+(IDG_CHANGED_DEFERRED), which invalidates them when they complete.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+#ifdef O_PLMT
+static inline bool
+idg_shared(const idg_node *n)
+{ return ison(n->atrie, TRIE_ISSHARED);
+}
+
+/* Count a change to n, which is shared or the change is deferred.  True
+ * if n is under evaluation by another thread, or by this thread if the
+ * change is deferred.  The evaluating thread handles the change.
+ */
+
+static bool
+idg_count_change(idg_node *n, int flags)
+{ ATOMIC_INC(&n->changes);
+  MEMORY_BARRIER();
+
+  if ( n->reevaluating || table_is_incomplete(n->atrie) )
+    return ( (flags&IDG_CHANGED_DEFERRED) ||
+	     n->atrie->tid != PL_thread_self() );
+
+  return false;
+}
+
+static inline void
+idg_eval_start(idg_node *n)
+{ if ( n )
+  { n->eval_changes = n->changes;
+    MEMORY_BARRIER();
+  }
+}
+
+/* Decrement the falsecount of a shared node, but not below zero.  The
+ * evaluating thread resets falsecount when it starts re-evaluation.
+ */
+
+static bool
+idg_shared_dec_falsecount(idg_node *n, size_t *fc)
+{ for(;;)
+  { unsigned old = n->falsecount;
+
+    if ( old == 0 )
+      return false;
+    if ( COMPARE_AND_SWAP_UINT(&n->falsecount, old, old-1) )
+    { *fc = old-1;
+      return true;
+    }
+  }
+}
+#endif
+
 #define idg_changed_loop(state, flags) LDFUNC(idg_changed_loop, state, flags)
 static void
 idg_changed_loop(DECL_LD idg_propagate_state *state, int flags)
@@ -9939,6 +10661,13 @@ idg_changed_loop(DECL_LD idg_propagate_state *state, int flags)
 		(flags&IDG_PROPAGATE_FORCE) ? "->incr" :
 		   (flags&IDG_CHANGED_NODE) ? "+1" : "-1",
 		n->reevaluating, n->falsecount));
+
+#ifdef O_PLMT
+      if ( (flags&(IDG_CHANGED_NODE|IDG_PROPAGATE_FORCE)) &&
+	   (idg_shared(n) || (flags&IDG_CHANGED_DEFERRED)) &&
+	   idg_count_change(n, flags) )
+	continue;				/* evaluation handles it */
+#endif
 
       if ( n->reevaluating )
 	continue;
@@ -9985,9 +10714,16 @@ idg_changed_loop(DECL_LD idg_propagate_state *state, int flags)
       } else if ( !table_is_incomplete(n->atrie) &&
 		  !n->mono_reevaluating &&
 		  (n->monotonic ? n->falsecount > 0 : true /* see (***) */) )
-      { size_t fc = ATOMIC_DEC(&n->falsecount);	/* Decrement falsecount */
+      { size_t fc;				/* Decrement falsecount */
 
-	assert(fc >= 0);
+#ifdef O_PLMT
+	if ( idg_shared(n) )
+	{ if ( !idg_shared_dec_falsecount(n, &fc) )
+	    continue;
+	} else
+#endif
+	  fc = ATOMIC_DEC(&n->falsecount);
+
 	if ( fc == 0 )
 	{ n->force_reeval = false;
 
@@ -10070,6 +10806,11 @@ idg_changed(trie *atrie, int flags)
 	print_answer_table(atrie, "IDG: %s change",
 			   flags&IDG_CHANGED_MONO ? "lazy monotonic"
 						  : "dynamic"));
+
+#ifdef O_PLMT
+  if ( (n=atrie->data.IDG) && idg_shared(n) && idg_count_change(n, flags) )
+    return true;				/* evaluation handles it */
+#endif
 
   if ( (n=atrie->data.IDG) && n->falsecount == 0 && idg_need_invalidated(n) )
   { trie *incomplete;
@@ -10884,8 +11625,13 @@ free_mdep(idg_mdep *mdep)
   assert(mdep->magic == IDG_MDEP_MAGIC);
   free_fastheap(mdep->dependency);
   mdep->dependency = NULL;
-  dep_free_queue(mdep->queue);
+  Buffer queue;
+
+  LOCK_MONO_QUEUE();
+  queue = mdep->queue;
   mdep->queue = NULL;
+  UNLOCK_MONO_QUEUE();
+  dep_free_queue(queue);
   if ( HAS_LD && LD->tabling.mdeps.walks > 0 )
   { mdep->magic = IDG_MDEP_DEAD;
     mdep->next_dead = LD->tabling.mdeps.dead;
@@ -11115,8 +11861,17 @@ mono_index_release(idg_node *src)
 }
 
 
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+The queues of lazy monotonic dependencies are shared between the threads
+that add answers (mono_idg_changed()) and the thread that re-evaluates
+the lazy table.  GD->tabling.queue_mutex protects the queues and the
+`lazy_queued` flag of the dependent node (see LOCK_MONO_QUEUE()).  We
+never call Prolog or wait for a table while holding it.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
 /* Returns true if the queue went from empty to non-empty,
- * so we must propagate the IDG change event,
+ * so we must propagate the IDG change event.  Must be called with
+ * LOCK_MONO_QUEUE().
  */
 
 static bool
@@ -11138,14 +11893,31 @@ mdep_queue_answer(idg_mdep *mdep, word ans)
 }
 
 
+/* Unify t with the answers queued on mdep.  We copy the queue while
+ * holding the lock as unification may need to expand the stacks.  The
+ * clause references in the queue are registered atoms; they remain
+ * valid until we remove them using mdep_empty_queue(), which only the
+ * thread that re-evaluates the lazy table does.
+ */
+
 static int
 mdep_unify_answers(term_t t, idg_mdep *mdep)
 { GET_LD
-  word *base = baseBuffer(mdep->queue, word);
-  word *top  = topBuffer(mdep->queue, word);
+  tmp_buffer copy;
   term_t tail = PL_copy_term_ref(t);
   term_t head = PL_new_term_ref();
   int count = 0;
+  int rc = -1;
+
+  initBuffer(&copy);
+  LOCK_MONO_QUEUE();
+  if ( mdep->queue )
+    addMultipleBuffer(&copy, baseBuffer(mdep->queue, char),
+		      entriesBuffer(mdep->queue, char), char);
+  UNLOCK_MONO_QUEUE();
+
+  word *base = baseBuffer(&copy, word);
+  word *top  = topBuffer(&copy, word);
 
   for(; base < top; base++)
   { if ( isAtom(*base) )
@@ -11154,7 +11926,7 @@ mdep_unify_answers(term_t t, idg_mdep *mdep)
       if ( !ison(cl, CL_ERASED) )
       { if ( !PL_unify_list(tail, head, tail) ||
 	     !PL_unify_atom(head, word2atom(*base)) )
-	  return -1;
+	  goto out;
 	count++;
       }
     } else
@@ -11163,22 +11935,25 @@ mdep_unify_answers(term_t t, idg_mdep *mdep)
       if ( an->value )
       { if ( !PL_unify_list(tail, head, tail) ||
 	     !PL_unify_pointer(head, an) )
-	  return -1;
+	  goto out;
 	count++;
       }
     }
   }
 
-  if ( !PL_unify_nil(tail) )
-    return -1;
+  if ( PL_unify_nil(tail) )
+    rc = count;
 
-  return count;
+out:
+  discardBuffer(&copy);
+  return rc;
 }
 
 
 static void
 mdep_empty_queue(idg_mdep *mdep, size_t del)
-{ if ( mdep->queue && !isEmptyBuffer(mdep->queue) )
+{ LOCK_MONO_QUEUE();
+  if ( mdep->queue && !isEmptyBuffer(mdep->queue) )
   { word *base = baseBuffer(mdep->queue, word);
     word *top;
     size_t left;
@@ -11203,6 +11978,7 @@ mdep_empty_queue(idg_mdep *mdep, size_t del)
       seekBuffer(mdep->queue, left, word);
     }
   }
+  UNLOCK_MONO_QUEUE();
 }
 
 static void
@@ -11318,22 +12094,29 @@ mono_idg_changed(trie *atrie, word answer)
       int nonempty = 0;
 
       if ( dn->force_reeval )		/* Already marked as invalid */
-      { dn->falsecount++;		/* see (*) */
+      {
+#ifdef O_PLMT
+	if ( idg_shared(dn) && idg_count_change(dn, IDG_CHANGED_NODE) )
+	  continue;			/* evaluation handles it */
+#endif
+	ATOMIC_INC(&dn->falsecount);	/* see (*) */
 	continue;
       }
 
 					/* only a lazy dn has lazy mdeps */
       if ( dn->lazy )
-      { while ( mdep && mdep->magic == IDG_MDEP_MAGIC )
+      { LOCK_MONO_QUEUE();
+	while ( mdep && mdep->magic == IDG_MDEP_MAGIC )
 	{ if ( mdep->lazy )
 	  { nonempty += mdep_queue_answer(mdep, answer);
 	    dn->lazy_queued = true;
-	    DEBUG(MSG_TABLING_MONOTONIC,
-		  print_answer_table(dn->atrie,
-				     "queued answer (nonempty=%d)", nonempty));
 	  }
 	  mdep = mdep->next.dep;
 	}
+	UNLOCK_MONO_QUEUE();
+	DEBUG(MSG_TABLING_MONOTONIC,
+	      print_answer_table(dn->atrie,
+				 "queued answer (nonempty=%d)", nonempty));
       }
       if ( !nonempty && (!dn->monotonic || dn->lazy) )
       { int flags = IDG_CHANGED_NODE;
@@ -11361,57 +12144,387 @@ force_reeval(DECL_LD idg_node *n)
 }
 
 
+#ifdef O_PLMT
+/* Called by the thread that evaluated atrie after the evaluation
+ * completed if atrie was changed during the evaluation (see
+ * complete_worklist()).  Invalidate atrie.  See "Shared tables and
+ * concurrent changes".
+ */
+
+static void
+idg_eval_end(trie *atrie)
+{ GET_LD
+  idg_node *n = atrie->data.IDG;
+
+  if ( n )				/* see complete_worklist() */
+  { DEBUG(MSG_TABLING_IDG_CHANGED,
+	  print_answer_table(atrie, "Changed during evaluation"));
+
+    if ( n->monotonic && !n->force_reeval )
+    { force_reeval(n);
+      idg_propagate_change(n, IDG_PROPAGATE_FORCE|IDG_CHANGED_DEFERRED);
+    }
+    if ( ATOMIC_INC(&n->falsecount) == 1 )
+    { TRIE_STAT_INC(n, invalidated);
+      idg_propagate_change(n, IDG_CHANGED_NODE|IDG_CHANGED_DEFERRED);
+    }
+  }
+}
+#endif
+
+
+#define MONO_NO_CHANGES ((int64_t)-1)	/* see mono_defer_answer() */
+
+#ifdef O_PLMT
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Monotonic propagation into shared tables under evaluation
+
+Monotonic propagation by a thread adds answers to the tables that
+depend on the changed dynamic predicate or table.  If another thread is
+evaluating such a shared table, we may not touch it: the evaluating
+thread owns the table and its worklist would never see the answer.  We
+also may not add answers to an incomplete table of our own (see
+idg_eval_end()).  Instead, we leave the answer on the IDG node of the
+table (mono_defer_answer()).  The owner takes these answers when it
+completes the table (mono_take_pending()), holding the shared table
+lock, and adds them after completion, propagating them to the tables
+that depend on it (see '$tbl_mono_pending'/1).  As the owner drops
+ownership while holding the same lock, each deferred answer is either
+taken by the owner or added by the propagating thread.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+/* A deferred answer: the answer and the change count of the table when
+ * the answer was computed.  See mono_defer_answer().
+ */
+
+typedef struct mono_pending
+{ fastheap_term *answer;
+  int64_t	 changes;
+} mono_pending;
+
+static void
+free_mono_pending(Buffer *bp)
+{ Buffer b = *bp;
+
+  if ( b )
+  { mono_pending *p = baseBuffer(b, mono_pending);
+    mono_pending *e = topBuffer(b, mono_pending);
+
+    *bp = NULL;
+    for(; p<e; p++)
+      free_fastheap(p->answer);
+    discardBuffer(b);
+    freeHeap(b, sizeof(*b));
+  }
+}
+
+/* Defer the monotonic answer for the shared table atrie if atrie is
+ * under evaluation.  Returns 1 if the answer is deferred or not needed,
+ * 0 if the caller must add it and -1 on error.  If the caller must add
+ * the answer to a table without owner, we increment n->inserting.  The
+ * caller must decrement it after inserting the answer into the trie (see
+ * mono_insert_done()).  A thread that takes the table waits for that
+ * (see take_trie()), so it does not modify the trie (e.g., prune it)
+ * while we insert.  If `changes` is not
+ * MONO_NO_CHANGES, the answer was computed when atrie had this change
+ * count.  If atrie was changed since, the answer may be based on a
+ * retracted clause or answer and we drop it: the re-evaluation that
+ * handles the change finds the answer if it is still valid.
+ */
+
+#define mono_defer_answer(atrie, answer, changes, inserting) \
+	LDFUNC(mono_defer_answer, atrie, answer, changes, inserting)
+static int
+mono_defer_answer(DECL_LD trie *atrie, term_t answer, int64_t changes,
+		  bool *inserting)
+{ idg_node *n = atrie->data.IDG;
+  int rc = 0;
+
+  *inserting = false;
+  LOCK_SHARED_TABLE(atrie);
+  if ( changes != MONO_NO_CHANGES && n->changes != (unsigned)changes )
+  { DEBUG(MSG_TABLING_MONOTONIC,
+	  print_answer_table(atrie, "Dropped stale monotonic answer"));
+    rc = 1;
+  } else if ( atrie->tid )
+  { if ( atrie->tid != PL_thread_self() ||
+	 table_is_incomplete(atrie) || n->reevaluating )
+    { fastheap_term *fh = term_to_fastheap(answer);
+
+      if ( fh )
+      { mono_pending p = { .answer = fh, .changes = changes };
+
+	if ( !n->mono_pending )
+	{ n->mono_pending = allocHeapOrHalt(sizeof(*n->mono_pending));
+	  initBuffer(n->mono_pending);
+	}
+	addBuffer(n->mono_pending, p, mono_pending);
+	DEBUG(MSG_TABLING_MONOTONIC,
+	      print_answer_table(atrie, "Deferred monotonic answer"));
+	rc = 1;
+      } else
+      { rc = -1;
+      }
+    }
+  } else if ( table_is_incomplete(atrie) )
+  { rc = 1;			/* abandoned: re-evaluation sees the change */
+  } else
+  { ATOMIC_INC(&n->inserting);	/* see take_trie() */
+    *inserting = true;
+  }
+  UNLOCK_SHARED_TABLE(atrie);
+
+  return rc;
+}
+
+/* Called holding the shared table lock when we complete atrie.  Move
+ * the deferred answers to LD->tabling.mono_pending, which holds
+ * mono_taken entries.
+ */
+
+typedef struct mono_taken
+{ trie	        *atrie;
+  mono_pending	 pending;
+} mono_taken;
+
+static void
+mono_take_pending(DECL_LD trie *atrie)
+{ idg_node *n;
+  Buffer b;
+
+  if ( (n=atrie->data.IDG) && (b=n->mono_pending) && !isEmptyBuffer(b) )
+  { mono_pending *p = baseBuffer(b, mono_pending);
+    mono_pending *e = topBuffer(b, mono_pending);
+
+    if ( !LD->tabling.mono_pending )
+    { LD->tabling.mono_pending = allocHeapOrHalt(sizeof(*b));
+      initBuffer(LD->tabling.mono_pending);
+    }
+    for(; p<e; p++)
+    { mono_taken t = { .atrie = atrie, .pending = *p };
+
+      addBuffer(LD->tabling.mono_pending, t, mono_taken);
+    }
+    emptyBuffer(b, 512);
+  }
+}
+
+static void
+free_mono_taken(Buffer b)
+{ mono_taken *p = baseBuffer(b, mono_taken);
+  mono_taken *e = topBuffer(b, mono_taken);
+
+  for(; p<e; p++)
+    free_fastheap(p->pending.answer);
+  discardBuffer(b);
+  freeHeap(b, sizeof(*b));
+}
+
+/** '$tbl_mono_pending'(-Answers) is semidet.
+ *
+ * Answers is a list of pending(ATrie, Answer, Changes) for the
+ * monotonic answers that other threads deferred to us because we were
+ * evaluating ATrie.  Changes is the change count of ATrie when the
+ * answer was computed.  Fails if there are no such answers.  See
+ * mono_defer_answer().
+ */
+
+static
+PRED_IMPL("$tbl_mono_pending", 1, tbl_mono_pending, 0)
+{ PRED_LD
+  Buffer b = LD->tabling.mono_pending;
+
+  if ( b && !isEmptyBuffer(b) )
+  { term_t tail = PL_copy_term_ref(A1);
+    term_t head = PL_new_term_ref();
+    term_t ans  = PL_new_term_ref();
+    mono_taken *p = baseBuffer(b, mono_taken);
+    mono_taken *e = topBuffer(b, mono_taken);
+    bool rc = true;
+
+    LD->tabling.mono_pending = NULL;
+    for(; rc && p<e; p++)
+    { rc = ( put_fastheap(p->pending.answer, ans) &&
+	     PL_unify_list(tail, head, tail) &&
+	     PL_unify_term(head,
+			   PL_FUNCTOR, FUNCTOR_pending3,
+			     PL_ATOM, trie_symbol(p->atrie),
+			     PL_TERM, ans,
+			     PL_INT64, p->pending.changes) );
+    }
+    free_mono_taken(b);
+
+    return rc && PL_unify_nil(tail);
+  }
+
+  return false;
+}
+#else /*O_PLMT*/
+static
+PRED_IMPL("$tbl_mono_pending", 1, tbl_mono_pending, 0)
+{ return false;
+}
+#endif /*O_PLMT*/
+
+
+/** '$tbl_mono_changes'(+Trie, -Changes) is det.
+ *
+ * Changes is the change count of Trie if it is a shared table and -1
+ * otherwise.  See pdelim/4 and '$tbl_monotonic_add_answer'/3.
+ */
+
+static
+PRED_IMPL("$tbl_mono_changes", 2, tbl_mono_changes, 0)
+{ PRED_LD
+  trie *atrie;
+
+  if ( get_trie(A1, &atrie) )
+  { idg_node *n = atrie->data.IDG;
+    int64_t changes = MONO_NO_CHANGES;
+
+#ifdef O_PLMT
+    if ( n && ison(atrie, TRIE_ISSHARED) )
+    { MEMORY_BARRIER();
+      changes = n->changes;
+    }
+#else
+    (void)n;
+#endif
+    return PL_unify_int64(A2, changes);
+  }
+
+  return false;
+}
+
 /** '$tbl_monotonic_add_answer'(+Trie, +Answer) is semidet.
+ *  '$tbl_monotonic_add_answer'(+Trie, +Answer, +Changes) is semidet.
  *
  * Add an answer from  monotonic  propagation.   If we add a new value,
  * perform dynamic invalidation as if this was a dynamic predicate.
+ * Changes is the change count of Trie when we started computing
+ * Answer (see '$tbl_mono_changes'/2 and mono_defer_answer()).  If
+ * Trie is changed while we add the answer, we invalidate Trie again
+ * as a re-evaluation that started before we added the answer would
+ * keep it.
  *
  * @tbd  Implement the tripwires. Share code with
  *       '$tbl_wkl_add_answer'/4.
  */
 
-static
-PRED_IMPL("$tbl_monotonic_add_answer", 2, tbl_monotonic_add_answer, 0)
-{ PRED_LD
-  trie *atrie;
+/* Signal we inserted the answer.  See mono_defer_answer() */
 
-  if ( get_trie_nodes(A1, &atrie) )
-  { if ( atrie->data.IDG && !atrie->data.IDG->monotonic )
-    { Sdprintf("Monotonic propagation to non-monotonic table??\n");
-      idg_changed(atrie, IDG_CHANGED_NODE);
-      return false;
-    } else if ( ison(atrie, TRIE_ISMAP) )	/* answer subsumption */
-    { trie_node *node = wkl_mode_add_answer(NULL, atrie, A2, 0);
+static inline void
+mono_insert_done(trie *atrie, bool *inserting)
+{
+#ifdef O_PLMT
+  if ( *inserting )
+  { *inserting = false;
+    ATOMIC_DEC(&atrie->data.IDG->inserting);
+  }
+#endif
+}
 
-      if ( node )
-      { mono_idg_changed(atrie, ptr2word(node));
-	return true;
+/* Add answer to atrie, which is the trie of the term t.  If *inserting
+ * is true we must call mono_insert_done() as soon as we inserted the
+ * answer, before we do anything that may wait for a table or call
+ * Prolog.
+ */
+
+#define monotonic_add_answer_(t, atrie, answer, inserting) \
+	LDFUNC(monotonic_add_answer_, t, atrie, answer, inserting)
+static bool
+monotonic_add_answer_(DECL_LD term_t t, trie *atrie, term_t answer,
+		      bool *inserting)
+{ if ( atrie->data.IDG && !atrie->data.IDG->monotonic )
+  { mono_insert_done(atrie, inserting);
+    Sdprintf("Monotonic propagation to non-monotonic table??\n");
+    idg_changed(atrie, IDG_CHANGED_NODE);
+    return false;
+  } else if ( ison(atrie, TRIE_ISMAP) )	/* answer subsumption */
+  { trie_node *node = wkl_mode_add_answer(NULL, atrie, answer, 0);
+
+    mono_insert_done(atrie, inserting);
+    if ( node )
+    { mono_idg_changed(atrie, ptr2word(node));
+      return true;
+    }
+  } else					/* normal tabling */
+  { trie_node *node;
+    Word kp = valTermRef(answer);
+    int rc = trie_lookup_abstract(atrie, NULL, &node, kp,
+				  true, NULL, NULL);
+
+    if ( rc > 0 )
+    { if ( node->value )
+      { mono_insert_done(atrie, inserting);
+	return false;
       }
-    } else					/* normal tabling */
-    { trie_node *node;
-      Word kp = valTermRef(A2);
-      int rc = trie_lookup_abstract(atrie, NULL, &node, kp,
-				    true, NULL, NULL);
+      tt_add_answer(atrie, node);
+      set_trie_value_word(atrie, node, ATOM_trienode);
+      mono_insert_done(atrie, inserting);
 
-      if ( rc > 0 )
-      { if ( node->value )
-	  return false;
-	tt_add_answer(atrie, node);
-	set_trie_value_word(atrie, node, ATOM_trienode);
+      if ( !mono_idg_changed(atrie, ptr2word(node)) )
+	return false;
+      if ( !atrie_answer_event(atrie, node) )
+	return false;
 
-	if ( !mono_idg_changed(atrie, ptr2word(node)) )
-	  return false;
-	if ( !atrie_answer_event(atrie, node) )
-	  return false;
-
-	return true;
-      } else
-      { return trie_error(rc, A1);
-      }
+      return true;
+    } else
+    { mono_insert_done(atrie, inserting);
+      return trie_error(rc, t);
     }
   }
 
   return false;
+}
+
+#define monotonic_add_answer(t, answer, changes) \
+	LDFUNC(monotonic_add_answer, t, answer, changes)
+static bool
+monotonic_add_answer(DECL_LD term_t t, term_t answer, int64_t changes)
+{ trie *atrie;
+  bool inserting = false;
+
+  if ( !get_trie_nodes(t, &atrie) )
+    return false;
+
+#ifdef O_PLMT
+  if ( ison(atrie, TRIE_ISSHARED) && atrie->data.IDG )
+  { idg_node *n = atrie->data.IDG;
+    int rc = mono_defer_answer(atrie, answer, changes, &inserting);
+
+    if ( rc != 0 )
+      return false;			/* deferred, dropped or error */
+    if ( !monotonic_add_answer_(t, atrie, answer, &inserting) )
+      return false;
+    MEMORY_BARRIER();
+    if ( changes != MONO_NO_CHANGES && n->changes != (unsigned)changes )
+    { idg_changed(atrie, IDG_CHANGED_NODE);	/* see above */
+      return false;
+    }
+    return true;
+  }
+#else
+  (void)changes;
+#endif
+
+  return monotonic_add_answer_(t, atrie, answer, &inserting);
+}
+
+static
+PRED_IMPL("$tbl_monotonic_add_answer", 2, tbl_monotonic_add_answer, 0)
+{ PRED_LD
+
+  return monotonic_add_answer(A1, A2, MONO_NO_CHANGES);
+}
+
+static
+PRED_IMPL("$tbl_monotonic_add_answer", 3, tbl_monotonic_add_answer3, 0)
+{ PRED_LD
+  int64_t changes;
+
+  return ( PL_get_int64_ex(A3, &changes) &&
+	   monotonic_add_answer(A1, A2, changes) );
 }
 
 static
@@ -11488,6 +12601,58 @@ mono_reeval_prep_node(trie_node *n, void *ctx)
   return NULL;
 }
 
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Lazy re-evaluation of a shared table
+
+The thread that pulls the queued answers into a shared lazy monotonic
+table must own the table, so only one thread consumes its queues and
+updates its IDG node.  '$mono_reeval_prepare'/2 claims the table and
+'$mono_reeval_done'/3 or '$mono_reeval_abandon'/1 release it.  Eager
+answers that other threads propagate while we own the table are
+deferred to us (see mono_defer_answer()); we take them when we release
+the table and reeval_monotonic_node/2 adds them.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+#ifdef O_PLMT
+#define mono_reeval_claim(atrie) LDFUNC(mono_reeval_claim, atrie)
+/* Returns 1 if we may re-evaluate, 0 if there is nothing to do and -1 on
+ * error (deadlock).
+ */
+static int
+mono_reeval_claim(DECL_LD trie *atrie)
+{ idg_node *idg = atrie->data.IDG;
+  int mytid = PL_thread_self();
+
+  if ( isoff(atrie, TRIE_ISSHARED) || atrie->tid == mytid )
+    return 1;
+  if ( !claim_answer_table(atrie, NULL, 0) )
+    return -1;
+  if ( atrie->tid != mytid )
+    return 0;				/* someone else did the work */
+  idg->mono_claimed = true;
+
+  return 1;
+}
+
+#define mono_reeval_release(atrie) LDFUNC(mono_reeval_release, atrie)
+static void
+mono_reeval_release(DECL_LD trie *atrie)
+{ idg_node *idg = atrie->data.IDG;
+
+  if ( idg && idg->mono_claimed )
+  { idg->mono_claimed = false;
+    LOCK_SHARED_TABLE(atrie);
+    MONO_TAKE_PENDING(atrie);
+    drop_trie(atrie);
+    cv_broadcast(&GD->tabling.cvar);
+    UNLOCK_SHARED_TABLE(atrie);
+  }
+}
+#else
+#define mono_reeval_claim(atrie) 1
+#define mono_reeval_release(atrie) (void)0
+#endif
+
 static
 PRED_IMPL("$mono_reeval_prepare", 2, mono_reeval_prepare, 0)
 { PRED_LD
@@ -11497,7 +12662,16 @@ PRED_IMPL("$mono_reeval_prepare", 2, mono_reeval_prepare, 0)
   { idg_node *idg = atrie->data.IDG;
 
     if ( idg && idg->falsecount && idg->monotonic && idg->lazy )
-    { if ( LD->transaction.generation )
+    { int rc = mono_reeval_claim(atrie);
+
+      if ( rc <= 0 )
+	return false;			/* nothing to do or deadlock */
+      if ( !idg->falsecount )		/* re-evaluated while we waited */
+      { mono_reeval_release(atrie);
+	return false;
+      }
+
+      if ( LD->transaction.generation )
       { switch(tt_mono_status(atrie))
 	{ case M_INVALID_DEPS:
 	  case M_MIXED_CLAUSES:
@@ -11512,7 +12686,12 @@ PRED_IMPL("$mono_reeval_prepare", 2, mono_reeval_prepare, 0)
 	}
       }
 
+      LOCK_MONO_QUEUE();
       idg->lazy_queued = false;		/* trap that new answers are queued */
+      UNLOCK_MONO_QUEUE();
+#ifdef O_PLMT
+      idg_eval_start(idg);		/* see '$mono_reeval_done'/3 */
+#endif
       idg->mono_reevaluating = true;
       idg->tt_new_dep = false;		/* see idg_add_child() */
       if ( ison(atrie, TRIE_ISMAP) )
@@ -11614,8 +12793,21 @@ typedef struct mono_scc_state
 } mono_scc_state;
 
 
+static bool	mdep_is_empty_unlocked(idg_mdep *mdep);
+
 static bool
 mdep_is_empty(idg_mdep *mdep)
+{ bool rc;
+
+  LOCK_MONO_QUEUE();
+  rc = mdep_is_empty_unlocked(mdep);
+  UNLOCK_MONO_QUEUE();
+
+  return rc;
+}
+
+static bool
+mdep_is_empty_unlocked(idg_mdep *mdep)
 { while ( mdep && mdep->magic == IDG_MDEP_MAGIC )
   { if ( mdep->queue && !isEmptyBuffer(mdep->queue) )
     { word *base = baseBuffer(mdep->queue, word);
@@ -11754,6 +12946,11 @@ has_queued_answers(DECL_LD idg_node *idg)
 Count the invalid dependencies and return a   list of the lazy monotonic
 ones that have pending answers and  the invalid non-lazy-monotonic ones.
 This is the list of nodes that are ready to be evaluated.
+
+(*) The node of a dynamic predicate is never re-evaluated.  Its
+falsecount only tells that the predicate changed since the last call.
+New clauses reach us through the monotonic queues and a retract forces
+re-evaluation of the dependent tables.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #define invalid_dependencies(deps, idg, count) \
@@ -11770,7 +12967,8 @@ invalid_dependencies(DECL_LD term_t deps, idg_node *idg, size_t *count)
 
     idg_set_enum_init(&en, &idg->dependent);
     while( (dep=idg_set_next(&en)) )
-    { if ( dep->falsecount > 0 )
+    { if ( dep->falsecount > 0 &&
+	   dep->atrie->data.worklist != WL_DYNAMIC ) /* see (*) */
       { cnt++;
 
 	if ( (dep->monotonic && !dep->force_reeval && has_queued_answers(dep)) ||
@@ -11877,13 +13075,62 @@ PRED_IMPL("$mono_reeval_done", 3, mono_reeval_done, 0)
 	  }
 	}
       } else
-      { idg->falsecount = 0;
-	idg->tt_notrail = false;
-	rc = PL_unify_nil(A3);
+      { bool queued;
+#ifdef O_PLMT
+	unsigned fc = idg->falsecount;
+
+	MEMORY_BARRIER();
+#endif
+	LOCK_MONO_QUEUE();		/* see mono_idg_changed() */
+	queued = ( idg->lazy_queued ||
+		   idg->force_reeval
+#ifdef O_PLMT
+		   || (idg_shared(idg) && idg->changes != idg->eval_changes)
+		   || !COMPARE_AND_SWAP_UINT(&idg->falsecount, fc, 0)
+#endif
+		 );
+#ifndef O_PLMT
+	if ( !queued )
+	  idg->falsecount = 0;
+#endif
+	UNLOCK_MONO_QUEUE();
+	if ( queued )			/* changed after we checked */
+	{ if ( !idg->falsecount )	/* see above */
+	    ATOMIC_INC(&idg->falsecount);
+	  rc = PL_unify_atom(A3, ATOM_false);
+	} else
+	{ idg->tt_notrail = false;
+	  rc = PL_unify_nil(A3);
+	}
       }
     }
+    mono_reeval_release(atrie);
 
     return rc;
+  }
+
+  return false;
+}
+
+/** '$mono_reeval_abandon'(+ATrie) is det.
+ *
+ * Release a shared table claimed by '$mono_reeval_prepare'/2 if
+ * '$mono_reeval_done'/3 did not do so, e.g., due to an exception.
+ */
+
+static
+PRED_IMPL("$mono_reeval_abandon", 1, mono_reeval_abandon, 0)
+{ PRED_LD
+  trie *atrie;
+
+  if ( get_trie(A1, &atrie) )
+  { idg_node *idg = atrie->data.IDG;
+
+    if ( idg && idg->mono_claimed )
+    { idg->mono_reevaluating = false;
+      mono_reeval_release(atrie);
+    }
+    return true;
   }
 
   return false;
@@ -12099,6 +13346,12 @@ reeval_prep_node(trie_node *n, void *ctx)
 }
 
 
+/* (*) We claimed the shared table when we found it invalid (in
+ * '$tbl_variant_table'/6 or above).  If it became valid without being
+ * completed, e.g., by lazy monotonic re-evaluation in reeval_paths/2,
+ * we must release it.  do_reeval/3 adds the deferred monotonic answers.
+ */
+
 /** '$tbl_reeval_prepare_top'(+Atrie, -Clause) is det.
  *
  *   Start reevaluation for Atrie because it is invalid.  This binds
@@ -12122,9 +13375,19 @@ prepare_reeval(DECL_LD trie *atrie)
   if ( tt_has_modified_dependencies(atrie) )
     tt_add_table(atrie, TT_TBL_INVALIDATE);
 
+#ifdef O_PLMT
+  idg_eval_start(idg);
+#endif
   idg->answer_count = atrie->value_count;
   idg->new_answer = false;
   idg->falsecount = 0;
+  if ( idg->monotonic && !idg->lazy )	/* Re-evaluation of an eager */
+    idg->force_reeval = true;		/* monotonic table is complete: */
+					/* it may be invalid without being */
+					/* forced after concurrent changes */
+					/* to a shared table.  Without, its */
+					/* status is `complete` and the */
+					/* goal would not evaluate it */
   idg_clean_dependent(idg);
   if ( !idg->aborted )
     map_trie_node(&atrie->root, reeval_prep_node, atrie);
@@ -12159,12 +13422,28 @@ PRED_IMPL("$tbl_reeval_prepare_top", 2, tbl_reeval_prepare_top, 0)
 #endif
 
     if ( idg->falsecount == 0 && !idg->force_reeval) /* someone else re-evaluated it */
-    { if ( ison(atrie, TRIE_ISMAP) )
+    {
+#ifdef O_PLMT
+      if ( ison(atrie, TRIE_ISSHARED) )	/* see (*) */
+      { LOCK_SHARED_TABLE(atrie);
+	if ( atrie->tid == PL_thread_self() &&
+	     ison(atrie, TRIE_COMPLETE) && !idg->reevaluating )
+	{ MONO_TAKE_PENDING(atrie);
+	  drop_trie(atrie);
+	  cv_broadcast(&GD->tabling.cvar);
+	}
+	UNLOCK_SHARED_TABLE(atrie);
+      }
+#endif
+      if ( ison(atrie, TRIE_ISMAP) )
 	return PL_unify_integer(A2, 0);
       else
 	return PL_unify_atom(A2, trie_symbol(atrie));
     }
 
+#ifdef O_PLMT
+    LD->tabling.update_log.skip_sync = true; /* see tbl_sync_point() */
+#endif
     return prepare_reeval(atrie);
   }
 
@@ -12190,18 +13469,30 @@ PRED_IMPL("$tbl_reeval_prepare", 2, tbl_reeval_prepare, 0)
       return false;
 
 #ifdef O_PLMT
-    if ( ison(atrie, TRIE_ISSHARED) )
-    { atom_t cref = 0;
+    bool claimed = false;
 
-      if ( !claim_answer_table(atrie, &cref, 0) )
+    if ( ison(atrie, TRIE_ISSHARED) && atrie->tid != PL_thread_self() )
+    { if ( !claim_answer_table(atrie, NULL, 0) )
 	return false;				/* deadlock */
-      if ( cref )
-	return PL_unify_atom(A3, cref);
+      if ( atrie->tid != PL_thread_self() )
+	return false;				/* complete and valid */
+      claimed = true;
     }
 #endif
 
     if ( idg->falsecount == 0 )			/* someone else re-evaluated it */
+    {
+#ifdef O_PLMT
+      if ( claimed )
+      { LOCK_SHARED_TABLE(atrie);
+	MONO_TAKE_PENDING(atrie);
+	drop_trie(atrie);
+	cv_broadcast(&GD->tabling.cvar);
+	UNLOCK_SHARED_TABLE(atrie);
+      }
+#endif
       return false;
+    }
 
     if ( !unify_trie_term(atrie->data.variant, NULL, A2) )
       return false;
@@ -13013,6 +14304,7 @@ claim_answer_table(DECL_LD trie *atrie, atom_t *clrefp, int flags)
 	{ DEBUG(MSG_TABLING_SHARED,
 		print_answer_table(atrie, "stealing abandonned trie"));
 	  take_trie(atrie, mytid);
+	  idg_eval_start(atrie->data.IDG);
 	} else
 	{ goto complete;
 	}
@@ -13020,6 +14312,7 @@ claim_answer_table(DECL_LD trie *atrie, atom_t *clrefp, int flags)
       { DEBUG(MSG_TABLING_SHARED,
 	      print_answer_table(atrie, "claiming"));
 	take_trie(atrie, mytid);
+	idg_eval_start(atrie->data.IDG);
       } else					/* complete and valid */
       { complete:
 	if ( clrefp )
@@ -13507,7 +14800,9 @@ tbl_complete_answer_clause(DECL_LD Definition def)
        ( LD->tabling.in_assert_propagation || inner_is_monotonic() ) )
     return 0;				/* must shift/1 the dependency */
 #ifdef O_PLMT
-  shared = !!ison(tp, TP_SHARED);
+  if ( ison(tp, TP_INCREMENTAL|TP_MONOTONIC) && tbl_sync_wanted() )
+    return 0;				/* apply the update log first */
+  shared = tbl_use_shared(tp);
 #endif
   if ( !(variants = variant_table(shared)) )
     return 0;
@@ -13685,8 +14980,12 @@ initTabling(void)
 
 #ifdef O_PLMT
   initSimpleMutex(&GD->tabling.mutex, "L_SHARED_TABLING");
+  initSimpleMutex(&GD->tabling.queue_mutex, "L_MONO_QUEUE");
   cv_init(&GD->tabling.cvar, NULL);
   GD->tabling.idg_registry = idg_registry_new();
+  GD->tabling.update_log.size = UPDATE_LOG_SIZE;
+  setPrologFlag("table_update_log_size", FT_INTEGER,
+		(intptr_t)GD->tabling.update_log.size);
 #endif
   answer_delay_infos = newHTablePP(64);
   initIDGReaders();
@@ -13724,8 +15023,13 @@ cleanupTabling(void)
 #ifdef O_PLMT
   clear_variant_table(NULL,
 		      &GD->tabling.variant_table, &GD->tabling.start_nodes);
+  { size_t size;
+    tbl_update *entries = detach_update_entries(&size);
+    free_update_entries(entries, size);
+  }
 
   deleteSimpleMutex(&GD->tabling.mutex);
+  deleteSimpleMutex(&GD->tabling.queue_mutex);
   cv_destroy(&GD->tabling.cvar);
 
   if ( GD->tabling.node_pool )
@@ -13749,6 +15053,10 @@ cleanupTabling(void)
 #define META PL_FA_TRANSPARENT
 
 BeginPredDefs(tabling)
+#ifdef O_PLMT
+  PRED_DEF("$tbl_update_log",		1, tbl_update_log,	     0)
+  PRED_DEF("$tbl_sync_wanted",		0, tbl_sync_wanted,	     0)
+#endif
   PRED_DEF("$tbl_pop_worklist",		2, tbl_pop_worklist,	     0)
   PRED_DEF("$tbl_wkl_add_answer",	4, tbl_wkl_add_answer,	     0)
   PRED_DEF("$tbl_wkl_make_follower",    1, tbl_wkl_make_follower,    0)
@@ -13766,9 +15074,13 @@ BeginPredDefs(tabling)
   PRED_DEF("$tbl_moded_variant_table",	6, tbl_moded_variant_table,  0)
 #ifdef O_PLMT
   PRED_DEF("$tbl_variant_table",        1, tbl_variant_table,	  NDET)
+  PRED_DEF("$tbl_update_variant_table", 1, tbl_update_variant_table, NDET)
 #else
   PRED_DEF("$tbl_variant_table",        1, tbl_local_variant_table,  0)
+  PRED_DEF("$tbl_update_variant_table", 1, tbl_local_variant_table,  0)
 #endif
+  PRED_DEF("$tbl_mono_pending",		1, tbl_mono_pending,	     0)
+  PRED_DEF("$tbl_mono_changes",		2, tbl_mono_changes,	     0)
   PRED_DEF("$tbl_local_variant_table",  1, tbl_local_variant_table,  0)
   PRED_DEF("$tbl_global_variant_table", 1, tbl_global_variant_table, 0)
   PRED_DEF("$tbl_table_status",         2, tbl_table_status,         0)
@@ -13828,6 +15140,7 @@ BeginPredDefs(tabling)
   PRED_DEF("$tbl_reeval_wait",          2, tbl_reeval_wait,          0)
 
   PRED_DEF("$tbl_monotonic_add_answer", 2, tbl_monotonic_add_answer, 0)
+  PRED_DEF("$tbl_monotonic_add_answer", 3, tbl_monotonic_add_answer3, 0)
   PRED_DEF("$idg_add_monotonic_dep",    3, idg_add_monotonic_dep,    0)
   PRED_DEF("$idg_add_mono_dyn_dep",     3, idg_add_mono_dyn_dep,     0)
   PRED_DEF("$idg_mono_affects",         3, idg_mono_affects,      NDET)
@@ -13841,6 +15154,7 @@ BeginPredDefs(tabling)
   PRED_DEF("$mono_idg_changed",         2, mono_idg_changed,	     0)
   PRED_DEF("$mono_reeval_prepare",      2, mono_reeval_prepare,	     0)
   PRED_DEF("$mono_reeval_done",		3, mono_reeval_done,	     0)
+  PRED_DEF("$mono_reeval_abandon",	1, mono_reeval_abandon,	     0)
   PRED_DEF("$idg_mono_empty_queue",     2, idg_mono_empty_queue,     0)
   PRED_DEF("$idg_mono_invalidate",      1, idg_mono_invalidate,	     0)
   PRED_DEF("$tbl_node_answer",          2, tbl_node_answer,	     0)

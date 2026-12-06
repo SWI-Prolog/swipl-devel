@@ -3624,6 +3624,11 @@ otherwise.
 TBD: If we really want  to  go   for  performance  we could consider not
 creating the term and follow the trie   nodes  directly. Most likely not
 worth the trouble.
+
+(*) idg_add_dyncall() may subscribe this thread to  the update log (see
+update_log_subscribe()). Updates before subscribing are not applied  to
+our tables, so we must see them.  We thus  set the generation  of  the
+frame again.  We did not yet look at the clauses.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 VMI(S_INCR_DYNAMIC, 0, 0, ())
@@ -3653,6 +3658,7 @@ VMI(S_INCR_DYNAMIC, 0, 0, ())
     LOAD_REGISTERS(QID);
     if ( exception_term )
       THROW_EXCEPTION;
+    setGenerationFrame(FR);		/* see (*) */
   }
 
   VMI_GOTO(S_STATIC);
