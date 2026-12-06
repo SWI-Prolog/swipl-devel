@@ -47,7 +47,8 @@
 
 test_transact_mono :-
     run_tests([ test_transact_mono_1,
-                test_transact_mono_2
+                test_transact_mono_2,
+                test_transact_mono_3
               ]).
 
 :- meta_predicate
@@ -166,6 +167,34 @@ test(retract, [cleanup(cleanup([d/1]))]) :-
     expect(X, p(X), [1,2]).
 
 :- end_tests(test_transact_mono_2).
+
+
+:- begin_tests(test_transact_mono_3).
+
+% A rollback that forces re-evaluation of a monotonic table must force
+% its monotonic dependents as well: a forced table does not propagate
+% its answers.  Here the inner transaction re-evaluates p/1 with the
+% same answers, which revalidates q/1.  Its rollback forces p/1 again.
+
+:- dynamic d/1 as monotonic.
+:- table (p/1, q/1) as (monotonic).
+
+p(X) :- d(X).
+q(X) :- p(Y), X is Y*10.
+
+test(nested_rollback, [cleanup(cleanup([d/1])), P-Q == []-[]]) :-
+    assertz(d(1)),
+    expect(X, q(X), [10]),
+    transaction(( retract(d(1)),
+                  \+ transaction(( assertz(d(1)),
+                                   expect(X, p(X), [1]),
+                                   fail
+                                 ))
+                )),
+    findall(X, p(X), P),
+    findall(X, q(X), Q).
+
+:- end_tests(test_transact_mono_3).
 
 
 		 /*******************************

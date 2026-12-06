@@ -8610,7 +8610,9 @@ tt_rollback_tables(Table affected)
       if ( !idg_changed(atrie, flags) )
 	rc = false;		/* can this happen? */
       if ( n->monotonic && !n->force_reeval )
-	n->force_reeval = true;
+      { n->force_reeval = true;	/* dependents lose their source too */
+	idg_propagate_change(n, IDG_PROPAGATE_FORCE);
+      }
     }
   }
 
@@ -8647,16 +8649,26 @@ tt_rollback_actions(Buffer b)
 }
 
 
+/* Rollback the tables of a transaction.  The tables we invalidate need
+ * not be recorded in the trail: as we do not re-evaluate them, they do
+ * not depend on the changes of the parent transaction.  For a nested
+ * transaction, we are still inside the transaction, so we must disable
+ * recording explicitly.
+ */
+
 int
 transaction_rollback_tables(DECL_LD)
 { tbl_trail *tt;
   int rc = true;
 
   if ( (tt=LD->transaction.table_trail) )
-  { LD->transaction.table_trail = NULL;
+  { gen_t gen = LD->transaction.generation;
 
+    LD->transaction.table_trail = NULL;
+    LD->transaction.generation = 0;
     rc = tt_rollback_tables(tt->tables);
     rc = tt_rollback_actions(&tt->actions) && rc;
+    LD->transaction.generation = gen;
 
     tbl_trail_free(tt);
   }
