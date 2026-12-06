@@ -13122,7 +13122,10 @@ PRED_IMPL("$mono_reeval_done", 3, mono_reeval_done, 0)
 
 static
 PRED_IMPL("$mono_reeval_abandon", 1, mono_reeval_abandon, 0)
-{ PRED_LD
+{
+#ifdef O_PLMT				/* for mono_reeval_release() */
+  PRED_LD
+#endif
   trie *atrie;
 
   if ( get_trie(A1, &atrie) )
