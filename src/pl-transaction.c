@@ -512,8 +512,10 @@ announce_updates(DECL_LD Buffer updates)
 
   for(; u<e; u++)
   { Definition def = u->clause->predicate;
+    atom_t action = ( u->update == FUNCTOR_erased1 ? ATOM_retract
+						   : nameFunctor(u->update) );
 
-    if ( !predicate_update_event(def, nameFunctor(u->update), u->clause, 0) )
+    if ( !predicate_update_event(def, action, u->clause, 0) )
       return false;
   }
 
@@ -640,6 +642,7 @@ transaction(DECL_LD term_t goal, term_t constraint, term_t lock, int flags)
     LD->transaction.gen_max    = LD->transaction.gen_base+GEN_TRANSACTION_SIZE-6;
     LD->transaction.generation = LD->transaction.gen_base;
     LD->transaction.id         = goal;
+    LD->transaction.flags      = flags;
     rc = callProlog(NULL, goal, PL_Q_PASS_EXCEPTION, NULL);
     if ( rc && (flags&TR_TRANSACTION) )
     { int locked = false;

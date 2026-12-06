@@ -100,11 +100,25 @@ test(update2, [cleanup(cleanup)]) :-
     test_transaction([tr([+p, +p(1), u([z+p,z+p(1)])])]).
 test(update3, [cleanup(cleanup)]) :-
     test_transaction([+p, tr([-p, u([-p])])]).
+test(bulk_events, [ setup(prolog_listen(p/1, bulk_event)),
+                    cleanup((prolog_unlisten(p/1, bulk_event), cleanup)),
+                    Events == [assertz, retract] ]) :-
+    assertz(p(1)),
+    nb_setval(bulk_events, []),
+    transaction(( assertz(p(2)), retract(p(1)) ), [bulk(true)]),
+    nb_getval(bulk_events, Events0),
+    msort(Events0, Events).
 test(options, [cleanup(cleanup), L == [1,2]]) :-
     transaction(assertz(p(1)), []),
     transaction(assertz(p(2)), [bulk(true)]),
     findall(X, p(X), L).
 
+
+bulk_event(Action, _ClauseRef) :-
+    (   nb_current(bulk_events, L0)
+    ->  nb_setval(bulk_events, [Action|L0])
+    ;   true
+    ).
 
 :- end_tests(transaction).
 
