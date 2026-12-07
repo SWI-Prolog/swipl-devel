@@ -40,16 +40,19 @@
 :- use_module(library(persistency)).
 :- use_module(library(debug), [assertion/1]).
 :- use_module(library(lists), [append/3, last/2]).
+:- use_module(library(aggregate), [aggregate_all/3]).
 
 /** <module> Test library(persistency)
 
-Currently only tests recovery from a database file of which the last
-term was only partially written, e.g., because the disk was full or the
-process was killed while writing.
+Tests recovery from a database file of which the last term was only
+partially written, e.g., because the disk was full or the process was
+killed while writing, and that db_sync/1 does not lose modifications
+made by other threads.
 */
 
 test_persistency :-
-    run_tests([ persistency_recover
+    run_tests([ persistency_recover,
+		persistency_threads
 	      ]).
 
 :- persistent
@@ -180,6 +183,39 @@ write_truncated_db(File, Size) :-
     db_bytes(File, Truncated).
 
 
+%!  gc_concurrent_assert(+File, -InMemory, -OnDisk) is det.
+%
+%   Attach File, add 5000 facts and run db_sync(gc(always)) a few times
+%   while another thread adds facts.  InMemory is the number of facts
+%   after that and OnDisk the number of facts loaded from File.
+
+gc_concurrent_assert(File, InMemory, OnDisk) :-
+    db_attach(File, [sync(flush)]),
+    forall(between(1, 5000, I), add_fact(I)),
+    thread_create(add_facts(5001), Id, []),
+    forall(between(1, 10, _), db_sync(gc(always))),
+    thread_send_message(Id, stop),
+    thread_join(Id, Status),
+    assertion(Status == true),
+    aggregate_all(count, fact(_,_), InMemory),
+    db_detach,
+    load_db(File, Loaded),
+    length(Loaded, OnDisk).
+
+add_facts(I) :-
+    thread_peek_message(stop),
+    !,
+    add_fact(I).			% at least one
+add_facts(I) :-
+    add_fact(I),
+    I2 is I+1,
+    add_facts(I2).
+
+add_fact(I) :-
+    atom_number(Name, I),
+    assert_fact(Name, I).
+
+
 		 /*******************************
 		 *           MESSAGES           *
 		 *******************************/
@@ -263,3 +299,19 @@ test(no_db, [ setup(( tmp_db(File),
     load_db(File, _).
 
 :- end_tests(persistency_recover).
+
+:- begin_tests(persistency_threads, [condition(current_prolog_flag(threads, true))]).
+
+% db_sync(gc(always)) while another thread adds facts.  Without
+% locking, an assert during the gc appends to the file that the gc
+% replaces, and all later asserts go to the removed file.  A failure
+% is not guaranteed without the lock, but a pass is with it.
+
+test(gc_concurrent_assert, [ setup(tmp_db(File)),
+			     cleanup(delete_file(File))
+			   ]) :-
+    gc_concurrent_assert(File, InMemory, OnDisk),
+    assertion(InMemory > 5000),
+    assertion(OnDisk == InMemory).
+
+:- end_tests(persistency_threads).

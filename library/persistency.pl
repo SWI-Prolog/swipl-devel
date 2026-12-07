@@ -715,9 +715,15 @@ set_dirty(Module, Count) :-
 %   With unbound What, db_sync/1 reloads  the   database  if  it was
 %   modified on disk, gc it if it  is   dirty  and close it if it is
 %   opened.
+%
+%   This predicate is thread-safe:  it   uses  the  same lock as the
+%   generated assert and retract predicates.   Without  that lock, a
+%   modification by another thread during   gc  appends to the old
+%   file, which is then replaced, and all subsequent modifications
+%   are lost because they are  written  to   the  removed  file.
 
 db_sync(Module:What) :-
-    db_sync(Module, What).
+    with_mutex('$persistency', db_sync(Module, What)).
 
 
 db_sync(Module, reload) :-
