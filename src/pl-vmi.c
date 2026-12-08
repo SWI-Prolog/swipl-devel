@@ -532,7 +532,7 @@ VMH(h_const, 1, (word), (c))
       k = ARGP;
       deRef(k);
     }
-    bindConst(k, c);
+    bindConstVM(k, c);
     ARGP++;
     NEXT_INSTRUCTION;
   }
@@ -559,7 +559,7 @@ VMI(H_NIL, 0, 0, ())
   }
   if ( canBind(*k) )
   { ENSURE_GLOBAL_SPACE(0, deRef2(ARGP, k));
-    bindConst(k, c);
+    bindConstVM(k, c);
     ARGP++;
     NEXT_INSTRUCTION;
   }
@@ -593,7 +593,7 @@ VMI(H_FLOAT, 0, CODES_PER_DOUBLE, (CA1_FLOAT))
     cpDoubleData(p, PC);
     *p++ = mkIndHdr(WORDS_PER_DOUBLE, TAG_FLOAT);
 
-    bindConst(k, c);
+    bindConstVM(k, c);
     ARGP++;
     NEXT_INSTRUCTION;
   } else if ( isFloat(*k) )
@@ -644,7 +644,7 @@ VMI(H_STRING, 0, VM_DYNARGC, (CA1_STRING))
     ENSURE_GLOBAL_SPACE(sz, deRef2(ARGP, k));
     struct word_and_Code retval = VM_globalIndirectFromCode(PC);
     PC = retval.code;
-    bindConst(k, retval.word);
+    bindConstVM(k, retval.word);
     ARGP++;
     NEXT_INSTRUCTION;
   }
@@ -819,7 +819,7 @@ VMI(H_RFUNCTOR, 0, 1, (CA1_FUNC))
     *ap++ = f;
     ARGP = ap;
     clearWordsScalar(ap, arity);	/* must clear if we want to do GC */
-    bindConst(p, c);
+    bindConstVM(p, c);
     UMODE = uwrite;
     NEXT_INSTRUCTION;
   }
@@ -872,7 +872,7 @@ VMI(H_RLIST, 0, 0, ())
       *ap++ = FUNCTOR_dot2;
       setVar(ap[0]);			/* must clear for GC */
       setVar(ap[1]);
-      bindConst(p, c);
+      bindConstVM(p, c);
       ARGP = ap;
       UMODE = uwrite;
       NEXT_INSTRUCTION;
@@ -940,7 +940,7 @@ VMI(H_LIST_FF, 0, 2, (CA1_FVAR,CA1_FVAR))
       if ( UMODE == uwrite )
 	*p = c;
       else
-	bindConst(p, c);
+	bindConstVM(p, c);
     } else
     { CLAUSE_FAILED;
     }
@@ -1413,7 +1413,7 @@ VMI(B_UNIFY_VC, VIF_BREAK, 2, (CA1_VAR, CA1_DATA))
 			{ k = varFrameP(FR, (int)PC[-2]);
 			  deRef(k);
 			});
-    bindConst(k, c);
+    bindConstVM(k, c);
     CHECK_WAKEUP;
     NEXT_INSTRUCTION;
   }
@@ -4770,7 +4770,7 @@ VMI(A_IS, VIF_BREAK, 0, ())		/* A is B */
     { c = consInt(n->value.i);
       if ( valInt(c) == n->value.i &&
 	   hasGlobalSpace(0) )
-      { bindConst(k, c);
+      { bindConstVM(k, c);
 	goto a_is_ok;
       }
     }
@@ -4784,7 +4784,7 @@ VMI(A_IS, VIF_BREAK, 0, ())		/* A is B */
     if ( rc )
     { deRef2(ARGP, k);			/* may be shifted */
       if ( !isTerm(c) )
-      { bindConst(k, c);
+      { bindConstVM(k, c);
       } else
       { SAVE_REGISTERS(QID);
 	boolex_t urc = unify_ptrs(k, &c, ALLOW_GC|ALLOW_SHIFT);
@@ -6358,7 +6358,7 @@ VMI(I_EXITRESET, 0, 0, ())
 			{ p = argFrameP(FR, 2);
 			  deRef(p);
 			});
-    bindConst(p, consInt(0));
+    bindConstVM(p, consInt(0));
     NEXT_INSTRUCTION;
   } else
   { PL_uninstantiation_error(pushWordAsTermRef(p));
@@ -6816,7 +6816,7 @@ VMI(T_FUNCTOR, 0, 1, (CA1_FUNC))
     *TrieOffset = consInt(1);
     *ap++ = f;
     clearWordsScalar(ap, arity);	/* must clear if we want to do GC */
-    bindConst(p, c);
+    bindConstVM(p, c);
     DEBUG(1, checkStacks(NULL));
     NEXT_INSTRUCTION;
   }
@@ -7055,7 +7055,7 @@ VMI(T_FLOAT, 0, CODES_PER_DOUBLE, (CA1_FLOAT))
     cpDoubleData(p, PC);
     *p++ = mkIndHdr(WORDS_PER_DOUBLE, TAG_FLOAT);
 
-    bindConst(k, c);
+    bindConstVM(k, c);
     TrieNextArg();
     NEXT_INSTRUCTION;
   } else if ( isFloat(*k) )
@@ -7107,7 +7107,7 @@ VMI(T_STRING, 0, VM_DYNARGC, (CA1_STRING))
     ENSURE_GLOBAL_SPACE(sz, deRef2(TrieCurrentP, k));
     struct word_and_Code retval = VM_globalIndirectFromCode(PC);
     PC = retval.code;
-    bindConst(k, retval.word);
+    bindConstVM(k, retval.word);
     TrieNextArg();
     NEXT_INSTRUCTION;
   } else if ( isIndirect(*k) )
@@ -7190,7 +7190,7 @@ VMH(t_const, 1, (word), (c))
   }
   if ( canBind(*k) )
   { ENSURE_GLOBAL_SPACE(0, deRef2(TrieCurrentP, k));
-    bindConst(k, c);
+    bindConstVM(k, c);
     TrieNextArg();
     NEXT_INSTRUCTION;
   }

@@ -103,4 +103,44 @@ bindConst(DECL_LD Word p, word c)
 #endif
 }
 
+/* bindConstVM() is bindConst() for use by the VM only.  A cell on the
+   local stack that is newer than the newest choicepoint does not need
+   to be trailed: backtracking discards it.  This applies notably to
+   binding a `_` argument in the head.  This is not valid for foreign
+   code, where Mark()/Undo() and foreign frames act as choicepoints
+   that are not on the choicepoint chain.  In the VM, these are always
+   below the choicepoint that starts a (nested) query.
+*/
+
+#define varBindConstVM(p, c) LDFUNC(varBindConstVM, p, c)
+static inline bool
+varBindConstVM(DECL_LD Word p, word c)
+{ *p = (c);
+  if ( (void*)p >= (void*)lBase )
+  { if ( unlikely((void*)p < (void*)LD->choicepoints) )
+      return trail_ptr(p);
+    return true;
+  }
+  if ( unlikely(p < LD->mark_bar) )
+    return trail_ptr(p);
+  if ( unlikely(p < LD->gen_bar) )	/* old generation */
+    gen_remember(p);
+
+  return true;
+}
+
+#define bindConstVM(p, c) LDFUNC(bindConstVM, p, c)
+static inline bool
+bindConstVM(DECL_LD Word p, word c)
+{
+#ifdef O_ATTVAR
+  if ( isVar(*p) )
+    return varBindConstVM(p, c);
+  else
+    return bind_attvar_const(p, c);
+#else
+  return varBindConstVM(p, c);
+#endif
+}
+
 #endif /*_PL_ATTVAR_H*/

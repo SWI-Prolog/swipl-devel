@@ -92,6 +92,36 @@ test(unify_fv, true) :-
 test(unify_arity_0, X == f()) :-
 	unify_ar0(X).
 
+% The VM does not trail binding a local cell that is newer than the
+% newest choicepoint.  If the head binds a `_` argument and there is
+% an alternative clause, the binding must still be undone.
+
+void_alt(a) :- fail.
+void_alt(b).
+
+nested_alt(f(a)) :- fail.
+nested_alt(f(b)).
+
+void_bind(a).
+
+void_loop(0) :- !.
+void_loop(N) :- void_bind(_), N1 is N-1, void_loop(N1).
+
+test(void_head_retry) :-
+	void_alt(_).
+test(void_head_retry_nested) :-
+	nested_alt(_).
+test(void_head_no_trail, true(Grow < 1000)) :-
+	setup_call_cleanup(
+	    ( current_prolog_flag(gc, GC),
+	      set_prolog_flag(gc, false) ),
+	    ( statistics(trailused, T0),
+	      void_loop(10 000),
+	      statistics(trailused, T1)
+	    ),
+	    set_prolog_flag(gc, GC)),
+	Grow is T1-T0.
+
 test(cycle_1) :-                       % Kuniaki Mukai
     X = f(Y), Y=f(X), X=Y.
 test(cycle_2) :-                       % Kuniaki Mukai
