@@ -1,6 +1,6 @@
 # Removing conditional answers during WFS simplification
 
-Status: one bug fixed (42b60f107); one latent hazard, not fixed.
+Status: one bug fixed (6aee153de); one latent hazard, not fixed.
 
 ## Fixed: simplification looping on a removed delay set
 
