@@ -1,6 +1,6 @@
 # Reinstalling a continuation as a whole
 
-Since 56e5c654c, `'$tbl_reset'/6` resumes a suspended goal by pushing all
+Since 239321342, `'$tbl_reset'/6` resumes a suspended goal by pushing all
 environments of the continuation list at once (`push_continuation_list()`
 in src/pl-cont.c) instead of running `call_continuation/1`, which
 reinstalls one environment at a time.  An old design decision says the
@@ -57,8 +57,9 @@ incremental `call_continuation/1`.
 ## Measurements
 
 Same build, with a temporary switch selecting the strategy (pinned,
-times in ms).  Programs: scratchpad `gen.pl` and `tab.pl`, described
-below.
+times in ms).  Programs: [tools/cont-gen.pl](tools/cont-gen.pl) and
+[tools/cont-tab.pl](tools/cont-tab.pl), run as `swipl -g main -t halt
+file`.
 
 Generator, `gen(N,Max) :- N < Max, !, shift(N), N1 is N+1, gen(N1,Max),
 done(N).`, driven by `reset/3` in a loop:
@@ -91,4 +92,4 @@ version is slightly faster.
 
 The first `push_continuation_list()` re-walked the list from the start
 for each element, which is quadratic in the number of chunks.
-c778d6822 collects the elements once.
+This was fixed before it reached master (239321342).

@@ -338,7 +338,7 @@ single-clause loop 25% of the cycles wait on a load: in `exit_continue`
 `S_TRUSTME` (11%, `cref->value.clause->variables`) and `normal_call`.
 
 The tail-call VM work found that removing all mode tests saved 1.2% of
-the instructions and no cycles (337bc72b3, `doc/tabling/tailcall-vm.md`).
+the instructions and no cycles (`doc/tabling/tailcall-vm.md`).
 Candidates that only remove instructions are therefore unlikely to show
 in timings; those that break a dependent load chain are more promising.
 
