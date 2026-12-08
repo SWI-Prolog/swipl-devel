@@ -2129,6 +2129,16 @@ compare_primitives(DECL_LD Word p1, Word p2, cmp_mode mode)
     return CMPEX_EQUAL;
   }
 
+  if ( isTaggedInt(w1) && isTaggedInt(w2) )	/* common case first */
+  { sword v1 = valInt(w1), v2 = valInt(w2);
+
+    if ( likely(v1 != v2) )
+      return SCALAR_TO_CMP(v1, v2);
+    if ( mode == CMP_MODE_EQUAL )	/* w1 != w2: one is a pointer */
+      return CMP_NOTEQ;
+    return SCALAR_TO_CMP(isPtrInt(w1), isPtrInt(w2));
+  }
+
   t1 = tag(w1);
   t2 = tag(w2);
 
@@ -2159,20 +2169,9 @@ compare_primitives(DECL_LD Word p1, Word p2, cmp_mode mode)
       if ( mode == CMP_MODE_PARTIAL && p1 != p2 )
 	return CMP_UNDECIDED;
       return SCALAR_TO_CMP(p1, p2);
-    case TAG_INTEGER:
+    case TAG_INTEGER:			/* not both inline (see above) */
     { number n1, n2;
       int rc;
-
-      if ( isInlineInt(w1) &&
-	   isInlineInt(w2) )
-      { sword v1 = valInt(w1), v2 = valInt(w2);
-
-	if ( likely(v1 != v2) )
-	  return SCALAR_TO_CMP(v1, v2);
-	if ( mode == CMP_MODE_EQUAL )	/* w1 != w2: one is a pointer */
-	  return CMP_NOTEQ;
-	return SCALAR_TO_CMP(isPtrInt(w1), isPtrInt(w2));
-      }
 
       get_rational(w1, &n1);
       get_rational(w2, &n2);
@@ -2290,6 +2289,35 @@ acyclic.  Otherwise, if `*linked` is set, the order may be wrong.  See
 compare_descend().
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
+/* compare_compounds() is the part of compare_fast() for two distinct
+   compounds; p1 and p2 are dereferenced.
+*/
+
+#define compare_compounds(p1, p2, mode, c1, c2, linked) \
+	LDFUNC(compare_compounds, p1, p2, mode, c1, c2, linked)
+
+static cmpex_t
+compare_compounds(DECL_LD Word p1, Word p2, cmp_mode mode,
+		  Word *c1, Word *c2, bool *linked)
+{ Functor f1 = (Functor)valPtr(*p1);
+  Functor f2 = (Functor)valPtr(*p2);
+
+  if ( f1->definition != f2->definition )
+  { return compare_functors(f1->definition, f2->definition, mode);
+  } else
+  { term_agendaLR agenda;
+    cmpex_t rc;
+
+    initCyclic();
+    initTermAgendaLR0(&agenda);
+    rc = do_compare(&agenda, f1, f2, mode, c1, c2, linked);
+    clearTermAgendaLR(&agenda);
+    exitCyclic();
+
+    return rc;
+  }
+}
+
 #define compare_fast(p1, p2, mode, c1, c2, linked) \
 	LDFUNC(compare_fast, p1, p2, mode, c1, c2, linked)
 
@@ -2307,24 +2335,9 @@ compare_fast(DECL_LD Word p1, Word p2, cmp_mode mode,
       *c2 = p2;
     }
     return rc;
-  } else
-  { Functor f1 = (Functor)valPtr(*p1);
-    Functor f2 = (Functor)valPtr(*p2);
-
-    if ( f1->definition != f2->definition )
-    { return compare_functors(f1->definition, f2->definition, mode);
-    } else
-    { term_agendaLR agenda;
-
-      initCyclic();
-      initTermAgendaLR0(&agenda);
-      rc = do_compare(&agenda, f1, f2, mode, c1, c2, linked);
-      clearTermAgendaLR(&agenda);
-      exitCyclic();
-
-      return rc;
-    }
   }
+
+  return compare_compounds(p1, p2, mode, c1, c2, linked);
 }
 
 
@@ -2412,13 +2425,21 @@ compare_descend(DECL_LD Word p1, Word p2, cmp_mode mode,
 }
 
 
-#define compare_std(p1, p2, mode, c1, c2) \
-	LDFUNC(compare_std, p1, p2, mode, c1, c2)
+/* compare_terms() is compare_std() for two compounds.  p1 and p2 are
+   dereferenced.
+*/
+
+#define compare_terms(p1, p2, mode, c1, c2) \
+	LDFUNC(compare_terms, p1, p2, mode, c1, c2)
 
 static cmpex_t
-compare_std(DECL_LD Word p1, Word p2, cmp_mode mode, Word *c1, Word *c2)
+compare_terms(DECL_LD Word p1, Word p2, cmp_mode mode, Word *c1, Word *c2)
 { bool linked = false;
-  cmpex_t rc = compare_fast(p1, p2, mode, c1, c2, &linked);
+  cmpex_t rc;
+
+  if ( *p1 == *p2 )
+    return CMPEX_EQUAL;
+  rc = compare_compounds(p1, p2, mode, c1, c2, &linked);
 
   if ( linked && mode != CMP_MODE_EQUAL &&
        rc != CMPEX_EQUAL && rc != CMP_ERROR &&
@@ -2438,6 +2459,30 @@ compare_std(DECL_LD Word p1, Word p2, cmp_mode mode, Word *c1, Word *c2)
     }
   }
 
+  return rc;
+}
+
+
+/* compare_std() handles the common case of comparing two terms that
+   are not both compounds inline.
+*/
+
+#define compare_std(p1, p2, mode, c1, c2) \
+	LDFUNC(compare_std, p1, p2, mode, c1, c2)
+
+static inline cmpex_t
+compare_std(DECL_LD Word p1, Word p2, cmp_mode mode, Word *c1, Word *c2)
+{ cmpex_t rc;
+
+  deRef(p1);
+  deRef(p2);
+  if ( isTerm(*p1) && isTerm(*p2) )
+    return compare_terms(p1, p2, mode, c1, c2);
+
+  if ( (rc=compare_primitives(p1, p2, mode)) == CMP_UNDECIDED )
+  { *c1 = p1;
+    *c2 = p2;
+  }
   return rc;
 }
 
