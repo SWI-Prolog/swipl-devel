@@ -2222,6 +2222,18 @@ Leave the clause:
   - restore machine registers from parent frame
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
+/* Return from the current frame FR to its parent.  The caller has
+   already set lTop.
+*/
+
+#define RETURN_TO_PARENT() \
+	do \
+	{ PC = FR->programPointer; \
+	  environment_frame = FR = FR->parent; \
+	  DEF = FR->predicate; \
+	  ARGP = argFrameP(lTop, 0); \
+	} while(0)
+
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 I_EXIT: End of clauses for normal Prolog clauses.
 
@@ -2275,10 +2287,7 @@ VMH(exit_continue, 0, (), ())
       VMH_GOTO(exit_det_error);
   }
 
-  PC = FR->programPointer;
-  environment_frame = FR = FR->parent;
-  DEF = FR->predicate;
-  ARGP = argFrameP(lTop, 0);
+  RETURN_TO_PARENT();
 #ifdef O_PROFILE
   if ( unlikely(LD->profile.active) )
     VMH_GOTO(exit_profile);
@@ -2299,10 +2308,7 @@ VMH(exit_det_error, 0, (), ())
   if ( exception_term )
     THROW_EXCEPTION;
 
-  PC = FR->programPointer;
-  environment_frame = FR = FR->parent;
-  DEF = FR->predicate;
-  ARGP = argFrameP(lTop, 0);
+  RETURN_TO_PARENT();
   VMH_GOTO(exit_profile);
 }
 END_VMH
@@ -2313,10 +2319,7 @@ VMH(exit_watched, 0, (), ())
   FR->clause = NULL;			/* leaveDefinition() destroys clause */
   leaveDefinition(DEF);			/* dynamic pred only */
   lTop = FR;
-  PC = FR->programPointer;
-  environment_frame = FR = FR->parent;
-  DEF = FR->predicate;
-  ARGP = argFrameP(lTop, 0);
+  RETURN_TO_PARENT();
   Profile(profResumeParent(FR->prof_node));
   SAVE_REGISTERS(QID);
   frameFinished(leave, FINISH_EXIT);
@@ -5010,11 +5013,27 @@ VMI(I_FEXITDET, 0, 0, ())
 }
 END_VMI
 
+/* Exit from a deterministic foreign predicate.  The first test is the
+   common case of exit_checking_wakeup(), I_EXIT and exit_continue() for
+   a foreign frame: we are not alerted (no wakeup, debugger, profiler,
+   string buffers, ...), there is no yield heartbeat, no choicepoint
+   and no frame watch.  Foreign frames have no clause and do not need
+   leaveDefinition().
+*/
+
 VMH(I_FEXITDET, 1, (foreign_t), (rc))
 { LOAD_REGISTERS(QID);
 
   while ( (void*)fli_context > (void*)FR )
     fli_context = fli_context->parent;
+
+  if ( likely(rc == true && !exception_term && !LD->alerted &&
+	      !LD->yield.frequency &&
+	      (void *)BFR <= (void *)FR && isoff(FR, FR_WATCHED)) )
+  { lTop = FR;
+    RETURN_TO_PARENT();
+    NEXT_INSTRUCTION;
+  }
 
   switch(rc)
   { case true:
