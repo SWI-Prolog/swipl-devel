@@ -120,7 +120,9 @@ PL_error(const char *pred, size_t arity, const char *msg, PL_error_code id, ...)
   if ( exception_term )			/* do not overrule older exception */
     return false;
 
-  if ( environment_frame )
+  if ( LD->light_call )			/* I_CALLLIGHT: no frame */
+    caller = LD->light_call;
+  else if ( environment_frame )
     caller = environment_frame->predicate;
   else
     caller = NULL;

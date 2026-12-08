@@ -606,6 +606,14 @@ BeginPredDefs(module)
 EndPredDefs
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
+/* PL_FA_LIGHT: internal.  The predicate is det or semidet, does not call
+   back into Prolog (no PL_call*(), PL_handle_signals(), hooks or
+   messages), does not block and does not inspect the environment frame
+   or its context.  If the engine is not alerted, it may be called by
+   I_CALLLIGHT without creating a local frame.
+*/
+#define PL_FA_LIGHT (0x100)
+
 #define PRED_IMPL(name, arity, fname, flags) \
         foreign_t \
         pl_ ## fname ## arity ## _va(term_t PL__t0, size_t PL__ac, \

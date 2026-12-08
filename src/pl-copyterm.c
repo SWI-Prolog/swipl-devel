@@ -1206,12 +1206,12 @@ PRED_IMPL("size_abstract_term", 3, size_abstract_term, 0)
 		 *******************************/
 
 BeginPredDefs(copyterm)
-  PRED_DEF("copy_term",          2, copy_term,          PL_FA_ISO)
-  PRED_DEF("copy_term",          4, copy_term,          0)
-  PRED_DEF("duplicate_term",     2, duplicate_term,     0)
-  PRED_DEF("copy_term_nat",      2, copy_term_nat,      0)
-  PRED_DEF("copy_term_nat",      4, copy_term_nat,      0)
-  PRED_DEF("size_abstract_term", 3, size_abstract_term, 0)
+  PRED_DEF("copy_term",          2, copy_term,          PL_FA_ISO|PL_FA_LIGHT)
+  PRED_DEF("copy_term",          4, copy_term,          PL_FA_LIGHT)
+  PRED_DEF("duplicate_term",     2, duplicate_term,     PL_FA_LIGHT)
+  PRED_DEF("copy_term_nat",      2, copy_term_nat,      PL_FA_LIGHT)
+  PRED_DEF("copy_term_nat",      4, copy_term_nat,      PL_FA_LIGHT)
+  PRED_DEF("size_abstract_term", 3, size_abstract_term, PL_FA_LIGHT)
 /* Predicates for testing */
   PRED_DEF("$fast_record",       2, fast_record,        0)
   PRED_DEF("$fast_recorded",     2, fast_recorded,      0)

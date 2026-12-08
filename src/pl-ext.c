@@ -310,6 +310,9 @@ builtin_pred_flags(short regflags, uint64_t defflags)
   if ( regflags & PL_FA_CREF )		   flags |= P_FOREIGN_CREF;
   if ( regflags & PL_FA_ISO )		   flags |= P_ISO;
   if ( regflags & PL_FA_SIG_ATOMIC )       flags |= P_SIG_ATOMIC;
+  if ( (regflags & PL_FA_LIGHT) && (regflags & PL_FA_VARARGS) &&
+       !(regflags & (PL_FA_NONDETERMINISTIC|PL_FA_TRANSPARENT|PL_FA_META)) )
+    flags |= P_LIGHT;
 
   return flags;
 }

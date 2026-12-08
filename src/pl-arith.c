@@ -5442,21 +5442,21 @@ BeginPredDefs(arith)
   PRED_DEF(">=",	  2, geq,	  PL_FA_ISO)
   PRED_DEF("=\\=",	  2, neq,	  PL_FA_ISO)
   PRED_DEF("=:=",	  2, eq,	  PL_FA_ISO)
-  PRED_DEF("succ",	  2, succ,	  0)
-  PRED_DEF("plus",	  3, plus,	  0)
+  PRED_DEF("succ",	  2, succ,	  PL_FA_LIGHT)
+  PRED_DEF("plus",	  3, plus,	  PL_FA_LIGHT)
   PRED_DEF("between",	  3, between,	  PL_FA_NONDETERMINISTIC)
-  PRED_DEF("bounded_number",	  3, bounded_number,	  0)
-  PRED_DEF("float_class", 2, float_class, 0)
-  PRED_DEF("float_parts", 4, float_parts, 0)
+  PRED_DEF("bounded_number",	  3, bounded_number,	  PL_FA_LIGHT)
+  PRED_DEF("float_class", 2, float_class, PL_FA_LIGHT)
+  PRED_DEF("float_parts", 4, float_parts, PL_FA_LIGHT)
 
   PRED_DEF("current_arithmetic_function", 1, current_arithmetic_function,
 	   PL_FA_NONDETERMINISTIC)
 
 #ifdef O_BIGNUM
-  PRED_DEF("divmod", 4, divmod, 0)
+  PRED_DEF("divmod", 4, divmod, PL_FA_LIGHT)
   PRED_DEF("nth_integer_root_and_remainder", 4,
-	   nth_integer_root_and_remainder, 0)
-  PRED_DEF("rational", 3, rational, 0)
+	   nth_integer_root_and_remainder, PL_FA_LIGHT)
+  PRED_DEF("rational", 3, rational, PL_FA_LIGHT)
 #endif
   PRED_DEF("set_random", 1, set_random, 0)
 #ifdef O_RANDOM_STATE

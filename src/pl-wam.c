@@ -543,6 +543,21 @@ ssu_or_det_failed(DECL_LD LocalFrame fr)
 		*         FOREIGN CALLS         *
 		*********************************/
 
+/* Open an empty foreign frame at `ffr` and make it the current one.
+   Used for calling foreign predicates from the VM.
+*/
+
+#define push_fli_frame(ffr) LDFUNC(push_fli_frame, ffr)
+static inline void
+push_fli_frame(DECL_LD FliFrame ffr)
+{ lTop = (LocalFrame)(ffr+1);
+  ffr->size = 0;
+  NoMark(ffr->mark);
+  ffr->parent = fli_context;
+  FLI_SET_VALID(ffr);
+  fli_context = ffr;
+}
+
 #define vmi_fopen(fr, def) LDFUNC(vmi_fopen, fr, def)
 
 static void
@@ -568,12 +583,7 @@ vmi_fopen(DECL_LD LocalFrame fr, Definition def)
 
   DEBUG(CHK_SECURE, assert(def->functor->arity < 100));
 
-  lTop = (LocalFrame)(ffr+1);
-  ffr->size = 0;
-  NoMark(ffr->mark);
-  ffr->parent = fli_context;
-  FLI_SET_VALID(ffr);
-  fli_context = ffr;
+  push_fli_frame(ffr);
 }
 
 
@@ -1124,6 +1134,7 @@ put_vm_call(DECL_LD term_t t, term_t frref, Code PC, code op, int has_firstvar,
 
   switch(op)
   { case I_CALL:			/* procedure */
+    case I_CALLLIGHT:
     case I_DEPART:
     { return ( put_call_goal(t, code2ptr(Procedure, PC[1])) &&
 	       PL_cons_functor_v(t, FUNCTOR_call1, t) );
@@ -3054,6 +3065,7 @@ PL_open_query(Module ctx, int flags, Procedure proc, term_t args)
   Word ap;
   size_t lneeded;
 
+  DEBUG(CHK_SECURE, assert(!LD->light_call));
   DEBUG(2, { FunctorDef f = proc->definition->functor;
 	     size_t n;
 
@@ -3949,6 +3961,8 @@ variables used in the B_THROW instruction.
 
     ffr = fli_context;
 
+    LD->light_call = NULL;		/* jumped out of I_CALLLIGHT */
+    LD->query->next_environment = NULL;
     FR = environment_frame;
     DEF = FR->predicate;
     while(ffr && (void *)ffr > (void *)FR) /* discard foreign contexts */

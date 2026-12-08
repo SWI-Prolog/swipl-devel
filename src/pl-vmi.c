@@ -1922,6 +1922,106 @@ VMI(I_CALL, VIF_BREAK, 1, (CA1_LPROC))
 END_VMI
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+I_CALLLIGHT: call a light foreign predicate (P_LIGHT, see PL_FA_LIGHT).
+
+If the engine is not alerted (no debugger, profiler, coverage, signals,
+pending wakeup, ...) and  the  predicate  is   still  a  light  VARARGS
+foreign predicate, call it without creating a  local frame. Otherwise
+behave as I_CALL.
+
+The arguments are  pushed  at  lTop.  We   use  the  same  setup  as
+callBreakHook() to make GC and stack shifts  safe: next_environment is
+the  frame  that  would  be  created  and   ARGP  (saved)  marks  the
+arguments. On top of the arguments we push a foreign frame.
+
+If the predicate raises an exception (or returns an invalid return code
+or succeeds with a pending exception), we create the frame after the
+fact, so the exception is raised from the right context.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+VMI(I_CALLLIGHT, VIF_BREAK, 1, (CA1_LPROC))
+{ Procedure proc = code2ptr(Procedure, *PC);
+  Definition def = proc->definition;
+
+  if ( unlikely(LD->alerted || isoff(def, P_LIGHT) ||
+		def->codes[0] != encode(I_FCALLDETVA)) )
+    VMI_GOTO(I_CALL);
+
+  typedef foreign_t (*va_func)(term_t av, size_t ac, control_t ctx);
+  va_func f = code2ptr(va_func, def->codes[1]);
+  LocalFrame nfr = lTop;
+  foreign_t rc;
+
+  PC++;
+  DEBUG(CHK_SECURE, assert(ARGP == argFrameP(nfr, def->functor->arity)));
+  LD->query->next_environment = nfr;
+  push_fli_frame((FliFrame)ARGP);
+  LD->light_call = def;
+  LD->statistics.inferences++;
+  FNDET_CONTEXT.control   = FRG_FIRST_CALL;
+  FNDET_CONTEXT.context   = 0L;
+  FNDET_CONTEXT.predicate = def;
+  SAVE_REGISTERS(QID);
+  rc = (*f)(consTermRef(argFrameP(nfr, 0)), def->functor->arity,
+	    &FNDET_CONTEXT);
+  LOAD_REGISTERS(QID);
+  LD->light_call = NULL;
+  nfr = LD->query->next_environment;	/* may have been shifted */
+  LD->query->next_environment = NULL;
+  if ( likely(fli_context == (FliFrame)ARGP) ) /* our (relocated) frame */
+  { fli_context = fli_context->parent;
+  } else
+  { while ( (void*)fli_context > (void*)nfr )
+      fli_context = fli_context->parent;
+  }
+  lTop = nfr;
+  ARGP = argFrameP(nfr, 0);
+
+  if ( likely(rc == true && !exception_term) )
+  { if ( unlikely(LD->alerted) )
+    { if ( (LD->alerted&ALERT_BUFFER) )
+      { LD->alerted &= ~ALERT_BUFFER;
+	release_string_buffers_from_frame(FR);
+      }
+      CHECK_WAKEUP;
+    }
+    NEXT_INSTRUCTION;
+  }
+  if ( rc == false && !exception_term )
+    BODY_FAILED;
+
+  VMH_GOTO(light_call_frame, def, rc);
+}
+END_VMI
+
+/* Slow path of I_CALLLIGHT: create the frame the call would have created
+   and finish as I_FEXITDET.  The arguments are still at lTop.
+*/
+
+VMH(light_call_frame, 2, (Definition, foreign_t), (def, rc))
+{ LocalFrame nfr = lTop;
+
+  setNextFrameFlags(nfr, FR);
+  DEF = def;
+  open_call_frame(nfr, FR, DEF, PC);
+  environment_frame = FR = nfr;
+  setGenerationFrame(FR);
+  lTop = (LocalFrame)argFrameP(FR, DEF->functor->arity);
+
+  switch(rc)
+  { case true:
+      PL_clear_foreign_exception(FR);
+      VMH_GOTO(exit_checking_wakeup);
+    case false:
+      THROW_EXCEPTION;
+    default:
+      error_foreign_return_code(rc);
+      THROW_EXCEPTION;
+  }
+}
+END_VMH
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 This is the common part of the call variations.  By now the following is
 true:
 

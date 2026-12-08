@@ -884,9 +884,9 @@ PRED_IMPL("variant_hash", 2, variant_hash, 0)
 		 *******************************/
 
 BeginPredDefs(termhash)
-  PRED_DEF("variant_sha1", 2, variant_sha1, 0)
-  PRED_DEF("variant_hash", 2, variant_hash, 0)
-  PRED_DEF("term_hash",    2, term_hash,    0)
+  PRED_DEF("variant_sha1", 2, variant_sha1, PL_FA_LIGHT)
+  PRED_DEF("variant_hash", 2, variant_hash, PL_FA_LIGHT)
+  PRED_DEF("term_hash",    2, term_hash,    PL_FA_LIGHT)
 EndPredDefs
 
 		 /*******************************

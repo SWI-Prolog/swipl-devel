@@ -151,6 +151,22 @@ in_foreign_argv(DECL_LD Word p)
   return false;
 }
 
+/* Arguments of a light foreign predicate called by I_CALLLIGHT: there
+   is no frame, the arguments are at LD->query->next_environment.
+*/
+
+#define in_light_call_argv(p)	LDFUNC(in_light_call_argv, p)
+static bool
+in_light_call_argv(DECL_LD Word p)
+{ Definition def = LD->light_call;
+  LocalFrame fr;
+
+  if ( def && LD->query && (fr=LD->query->next_environment) )
+    return p >= argFrameP(fr, 0) && p < argFrameP(fr, def->functor->arity);
+
+  return false;
+}
+
 #define in_foreign_frame(p)	LDFUNC(in_foreign_frame, p)
 static FliFrame
 in_foreign_frame(DECL_LD Word p)
@@ -190,6 +206,7 @@ check_term_t(DECL_LD term_t t)
     PL_api_error("invalid term_t %zd (freed)", (size_t)t);
 
   if ( in_foreign_argv(p) ||
+       in_light_call_argv(p) ||
        in_foreign_frame(p) ||
        in_query_arguments(p) )
     return;

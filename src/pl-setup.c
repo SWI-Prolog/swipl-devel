@@ -1314,6 +1314,7 @@ handleSignals(DECL_LD)
     return 0;
   if ( !HAS_LD )
     return 0;
+  DEBUG(CHK_SECURE, assert(!LD->light_call));
   if ( exception_term )			/* Do not handle signals while */
     return 0;				/* an exception is pending */
 #ifndef __unix__				/* on Unix we ask to signal twice */

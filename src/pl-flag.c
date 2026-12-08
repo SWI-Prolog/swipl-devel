@@ -259,6 +259,6 @@ pl_current_flag(term_t k, control_t h)
 		 *******************************/
 
 BeginPredDefs(flag)
-  PRED_DEF("get_flag", 2, get_flag, 0)
-  PRED_DEF("set_flag", 2, set_flag, 0)
+  PRED_DEF("get_flag", 2, get_flag, PL_FA_LIGHT)
+  PRED_DEF("set_flag", 2, set_flag, PL_FA_LIGHT)
 EndPredDefs

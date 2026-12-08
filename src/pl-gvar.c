@@ -523,13 +523,13 @@ PRED_IMPL("nb_current", 2, nb_current, PL_FA_NONDETERMINISTIC)
 		 *******************************/
 
 BeginPredDefs(gvar)
-  PRED_DEF("b_setval",   2, b_setval,   0)
+  PRED_DEF("b_setval",   2, b_setval,   PL_FA_LIGHT)
   PRED_DEF("b_getval",   2, b_getval,   0)
-  PRED_DEF("nb_setval",  2, nb_setval,  0)
-  PRED_DEF("nb_linkval", 2, nb_linkval, 0)
+  PRED_DEF("nb_setval",  2, nb_setval,  PL_FA_LIGHT)
+  PRED_DEF("nb_linkval", 2, nb_linkval, PL_FA_LIGHT)
   PRED_DEF("nb_getval",  2, nb_getval,  0)
   PRED_DEF("nb_current", 2, nb_current, PL_FA_NONDETERMINISTIC)
-  PRED_DEF("nb_delete",  1, nb_delete,  0)
+  PRED_DEF("nb_delete",  1, nb_delete,  PL_FA_LIGHT)
 EndPredDefs
 
 #endif /*O_ATTVAR*/

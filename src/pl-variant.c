@@ -541,6 +541,6 @@ PRED_IMPL("\\=@=", 2, not_variant, 0)
 		 *******************************/
 
 BeginPredDefs(variant)
-  PRED_DEF("=@=", 2, variant, 0)
-  PRED_DEF("\\=@=", 2, not_variant, 0)
+  PRED_DEF("=@=", 2, variant, PL_FA_LIGHT)
+  PRED_DEF("\\=@=", 2, not_variant, PL_FA_LIGHT)
 EndPredDefs

@@ -1,0 +1,43 @@
+# Reviewed exceptions for light-check.py (see its header for the syntax).
+!PL_error		# context from LD->light_call
+!get_vmi_state		# GC: knows I_CALLLIGHT state via next_environment
+!grow_stacks		# idem for stack shifts
+!findBuffer		# BUF_STACK on caller frame; released via ALERT_BUFFER
+!PL_exception		# qid 0 only reads exception_term
+dbgAtomName		# diagnostics on invalid atoms
+Sdprintf		# stderr diagnostics (debug and fatal paths)
+Svdprintf
+vsysError		# fatal error: process dies
+sysError
+fatalError
+trap_gdb
+compareAtoms->__indirect_call	# blob compare(): C, no Prolog
+newSharedBlob->__indirect_call	# blob acquire(): C
+mp_cleanup->__indirect_call	# GMP free functions
+PL_unregister_atom->Sclose		# inlined dbgAtomName()
+PL_unregister_atom->Sopenmem
+PL_unregister_atom->__indirect_call
+PL_get_text->PL_write_term ? CVT_WRITE	# only with CVT_WRITE*
+PL_get_text->Sopenmem ? CVT_WRITE
+PL_get_text->Sputcode ? CVT_WRITE
+PL_get_text->Sflush ? CVT_WRITE
+PL_get_text->Sclose ? CVT_WRITE
+__assert_fail			# fatal
+printCrashContext
+lookupBlobEx->__indirect_call	# blob acquire(): C
+newLocalBlob->__indirect_call
+Ssprintf			# formats into a memory buffer
+Svsprintf
+Ssnprintf
+Svsnprintf
+PL_get_text->numberVars ? CVT_WRITE
+PL_unify_termv->PL_warning	# invalid format spec: programming error
+str_number->escape_char		# passes rd=NULL: never prints
+siglongjmp		# O_THROW: PL_next_solution() handler resets light-call state
+longjmp
+print_backtrace_named	# C backtrace diagnostics
+print_c_backtrace
+print_trace
+cmp->exit		# dtoa internal "Bug" check
+quorem->exit
+b2d->exit

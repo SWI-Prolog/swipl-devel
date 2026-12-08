@@ -708,10 +708,10 @@ out:
 		 *******************************/
 
 BeginPredDefs(list)
-  PRED_DEF("is_list",	 1, is_list,   0)
+  PRED_DEF("is_list",	 1, is_list,   PL_FA_LIGHT)
   PRED_DEF("$length",	 2, dlength,   0)
-  PRED_DEF("sort",	 2, sort,      PL_FA_ISO)
-  PRED_DEF("msort",	 2, msort,     0)
-  PRED_DEF("keysort",	 2, keysort,   PL_FA_ISO)
-  PRED_DEF("sort",	 4, sort,      0)
+  PRED_DEF("sort",	 2, sort,      PL_FA_ISO|PL_FA_LIGHT)
+  PRED_DEF("msort",	 2, msort,     PL_FA_LIGHT)
+  PRED_DEF("keysort",	 2, keysort,   PL_FA_ISO|PL_FA_LIGHT)
+  PRED_DEF("sort",	 4, sort,      PL_FA_LIGHT)
 EndPredDefs

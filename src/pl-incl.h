@@ -1158,6 +1158,7 @@ with one operation, it turns out to be faster as well.
 #define P_NO_CLAUSES		FLAG64(38) /* Foreign or thread local */
 #define P_CHECK_SSU		FLAG64(39) /* Check mixed => and :- */
 #define P_SHIFT_BARRIER		FLAG64(40) /* shift/1 cannot capture through */
+#define P_LIGHT			FLAG64(41) /* Foreign: call without a frame */
 
 /* Flags on clauses (unsigned int) */
 

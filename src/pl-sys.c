@@ -161,6 +161,6 @@ BeginPredDefs(system)
   PRED_DEF("setenv",   2, setenv,   0)
   PRED_DEF("unsetenv", 1, unsetenv, 0)
   PRED_DEF("getenv",   2, getenv,   0)
-  PRED_DEF("get_time", 1, get_time, 0)
+  PRED_DEF("get_time", 1, get_time, PL_FA_LIGHT)
   PRED_DEF("sleep",    1, sleep,    0)
 EndPredDefs

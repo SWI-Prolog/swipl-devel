@@ -2928,7 +2928,11 @@ for this flag is \const{true}, unless debug mode is enabled. Setting
 this flag to \const{false} may improve other runtime instrumentation
 results.  Note that optimized arithmetic (\cmdlineoption{-O}, see
 Prolog flag \prologflag{optimise}) is currently not translated into
-a normal predicate call.
+a normal predicate call.  If this flag is \const{false} when a clause
+is compiled, calls to simple deterministic built-in predicates such as
+compare/3 or functor/3 are compiled as normal calls.  Otherwise these
+are called without creating an environment frame, unless the debugger,
+profiler or another instrumentation is active.
 
     \prologflagitem{warn_autoload}{bool}{rw}
 If \const{true} (default \const{false}), warn when autoloading

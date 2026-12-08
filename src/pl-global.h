@@ -555,6 +555,7 @@ struct PL_local_data
   LocalFrame    environment;		/* Current local frame */
   Choice	choicepoints;		/* Choice-point chain */
   FliFrame      foreign_environment;	/* Current foreign context */
+  Definition	light_call;		/* Running light foreign predicate */
   QueryFrame    query;			/* Currently open query */
   Word		mark_bar;		/* Mark globals > this one */
   Word		gen_bar;		/* Old generation is below this */

@@ -4063,6 +4063,33 @@ callatmv(code call)
 #endif
 
 
+/* True if a call to proc can be compiled to I_CALLLIGHT, which checks
+   at runtime that the predicate is still light.  If proc is not yet
+   defined, the first call is likely to import it from `system`; after
+   that, I_CALLLIGHT finds the light system definition.  If the flag
+   vmi_builtin is false, we compile normal calls.
+*/
+
+static bool
+light_call(Procedure proc)
+{ GET_LD
+  Definition def = proc->definition;
+
+  if ( !truePrologFlag(PLFLAG_VMI_BUILTIN) )
+    return false;
+
+  if ( ison(def, P_LIGHT) )
+    return true;
+  if ( !isDefinedProcedure(proc) && def->module != MODULE_system )
+  { Procedure sp = isCurrentProcedure(def->functor->functor, MODULE_system);
+
+    return sp && ison(sp->definition, P_LIGHT);
+  }
+
+  return false;
+}
+
+
 Procedure
 lookupBodyProcedure(functor_t functor, Module tm)
 { GET_LD
@@ -4315,10 +4342,14 @@ appropriate calling instruction.
   } else
 #endif
   { if ( tm == ci->module )
-    { Output_1(ci, call, ptr2code(proc));
-      if ( call == I_DEPART &&
-	   ci->procedure )
-	lco(ci, pc0);
+    { if ( light_call(proc) )
+      { Output_1(ci, I_CALLLIGHT, ptr2code(proc));
+      } else
+      { Output_1(ci, call, ptr2code(proc));
+	if ( call == I_DEPART &&
+	     ci->procedure )
+	  lco(ci, pc0);
+      }
     } else
     { Output_2(ci, mcall(call), ptr2code(tm), ptr2code(proc));
     }
@@ -7807,6 +7838,7 @@ level_start:
 			    assert(0);	/* should never happen */
 			    continue;
       case I_DEPART:
+      case I_CALLLIGHT:
       case I_CALL:        { Procedure proc = code2ptr(Procedure, XR(*PC++));
 			    BUILD_TERM(proc->definition->functor->functor);
 			    pushed++;
