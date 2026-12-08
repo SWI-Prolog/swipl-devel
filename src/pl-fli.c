@@ -667,10 +667,17 @@ PL_unify_atomic(p, a) unifies a term,  represented by a pointer to it,
 with an atomic value. It is intended for foreign language functions.
 
 May call GC/SHIFT
+
+unify_atomic() handles the common case inline: the term reference holds
+a reference to a fresh variable on the global stack.  Binding it needs
+no trailing (above LD->mark_bar) and does not create an old-to-young
+pointer (above LD->gen_bar).  This is what a first-var output argument
+of a foreign predicate looks like (B_FIRSTVAR).
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-bool
-PL_unify_atomic(DECL_LD term_t t, word w)
+#define unify_atomic_slow(t, w) LDFUNC(unify_atomic_slow, t, w)
+static bool
+unify_atomic_slow(DECL_LD term_t t, word w)
 { Word p = valHandleP(t);
 
   deRef(p);
@@ -682,6 +689,30 @@ PL_unify_atomic(DECL_LD term_t t, word w)
     return equalIndirect(w, *p);
 
   return false;
+}
+
+#define unify_atomic(t, w) LDFUNC(unify_atomic, t, w)
+static inline bool
+unify_atomic(DECL_LD term_t t, word w)
+{ Word p = valHandleP(t);
+  word v = *p;
+
+  if ( isRef(v) )
+  { p = unRef(v);
+    v = *p;
+  }
+  if ( isVar(v) && (void*)p < (void*)lBase &&
+       p >= LD->mark_bar && p >= LD->gen_bar )
+  { *p = w;
+    return true;
+  }
+
+  return unify_atomic_slow(t, w);
+}
+
+bool
+PL_unify_atomic(DECL_LD term_t t, word w)
+{ return unify_atomic(t, w);
 }
 
 		 /*******************************
@@ -3538,7 +3569,7 @@ _PL_put_xpce_reference_a(term_t t, atom_t name)
 
 bool
 PL_unify_atom(DECL_LD term_t t, atom_t a)
-{ return PL_unify_atomic(t, atom2word(a));
+{ return unify_atomic(t, atom2word(a));
 }
 
 API_STUB(bool)
@@ -3873,7 +3904,12 @@ PL_unify_int64_ex(DECL_LD term_t t, int64_t i)
 
 bool
 PL_unify_int64(DECL_LD term_t t, int64_t i)
-{ return unify_int64_ex(t, i, false);
+{ word w = consInt(i);
+
+  if ( valInt(w) == i )
+    return unify_atomic(t, w);
+
+  return unify_int64_ex(t, i, false);
 }
 
 bool
@@ -3918,7 +3954,7 @@ PL_unify_integer(DECL_LD term_t t, intptr_t i)
 { word w = consInt(i);
 
   if ( valInt(w) == i )
-    return PL_unify_atomic(t, w);
+    return unify_atomic(t, w);
 
   return unify_int64_ex(t, i, false);
 }
