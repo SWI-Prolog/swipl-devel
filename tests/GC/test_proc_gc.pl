@@ -197,7 +197,9 @@ test(profile, [ condition(current_predicate(system:profiler/2)),
     profiler(_, cputime),               % profile data disables
     profiler(_, false),                 % procedure GC
     collect(P0),
-    abolish_loop(pgc_prof_),
+    gensym(pgc_prof_, Prefix),          % pinned procedures stay: use
+    atom_concat(Prefix, '_', Prefix1),  % new names when run again
+    abolish_loop(Prefix1),
     collect(P1),
     assertion(P1 > P0+4900),
     reset_profiler,                     % until it is freed
