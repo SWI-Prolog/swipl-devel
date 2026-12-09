@@ -119,6 +119,8 @@ option(ENGINES
 option(VMI_FUNCTIONS
        "Create a function for each VM instruction"
        ${DEFAULT_VMI_FUNCTIONS})
+set(VMI_FUSE_LEVEL max CACHE STRING
+    "Fused VM instructions: 0 (none, smallest VM) ... max (fastest VM)")
 option(USE_SIGNALS
        "Enable signal handling"
        ON)

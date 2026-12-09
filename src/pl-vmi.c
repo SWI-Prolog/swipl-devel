@@ -4004,9 +4004,9 @@ VMI(S_LIST, 0, 3, (CA1_INTEGER, CA1_CLAUSEREF, CA1_CLAUSEREF))
   { cref = code2ptr(ClauseRef, PC[2]);
     if ( PC[0] == 0 )
     { Code cp = cref->value.clause->codes;
-      code op = cp[0];
+      code op = decode(cp[0]);	/* H_RLIST may be fused */
 
-      if ( op == encode(H_LIST_FF) )
+      if ( op == H_LIST_FF )
       { TRUST_CLAUSE_PROLOG(cref);
 	Word p = argTermP(w, 0);
 	varFrame(FR, cp[1]) = (needsRef(*p) ? makeRefG(p) : *p);
@@ -4015,12 +4015,12 @@ VMI(S_LIST, 0, 3, (CA1_INTEGER, CA1_CLAUSEREF, CA1_CLAUSEREF))
 	ARGP = argFrameP(FR, 1);
 	PC = cp+3;
 	NEXT_INSTRUCTION;
-      } else if ( op == encode(H_RLIST) )
+      } else if ( op == H_RLIST )
       { TRUST_CLAUSE_PROLOG(cref);
 	ARGP = argTermP(w, 0);
 	PC = cp+1;
 	NEXT_INSTRUCTION;
-      } else if ( op == encode(H_LIST) )
+      } else if ( op == H_LIST )
       { TRUST_CLAUSE_PROLOG(cref);
 	pushArgumentStack(argFrameP(FR, 1));	/* |uread (0) */
 	ARGP = argTermP(w, 0);
@@ -8172,3 +8172,181 @@ VMH(debug_resume, 0, (), ())
   }
 }
 END_VMH
+
+
+		 /*******************************
+		 *     FUSED INSTRUCTIONS	*
+		 *******************************/
+
+/* FUSE(Level, A, B, ...) defines F_A__B__..., which executes A and
+ * continues in B, etc., without a dispatch when an instruction reaches
+ * the next one normally.  mkvmi.c generates it from the bodies of A, B,
+ * ... into vmi-fused.ih, replacing NEXT_INSTRUCTION in all but the last
+ * body by FUSED_NEXT().  The code keeps the opcodes of B, ..., so all
+ * other exits find the next instruction as before.  The fusing itself
+ * is in fuseClauseCodes() (pl-comp.c), which prefers the longest chain.
+ *
+ * Level selects the VM size: the build only creates the fused
+ * instructions whose level is at most VMI_FUSE_LEVEL (CMake), where 0
+ * creates none.  The levels are groups of the most frequent pairs and
+ * chains in the benchmark suite (bench/), whose loop time was measured
+ * as a group:
+ *
+ *   1: 20 pairs   2: 48 more pairs (-3.2%)   3: 49 more pairs (-0.9%)
+ *   4: 23 chains of three instructions (-0.8%)
+ *
+ * Instructions whose body is a macro (e.g., A_VAR, A_FUNC2, H_SMALLINT)
+ * cannot be fused by mkvmi.
+ */
+
+#define FUSE(level, ...)
+#define FUSED_NEXT(at, label) \
+	do { if ( PC == (at) ) goto label; NEXT_INSTRUCTION; } while(0)
+
+FUSE(1, L_NOLCO, L_VAR)
+FUSE(1, H_FIRSTVAR, H_POP)
+FUSE(1, B_VAR, B_VAR)
+FUSE(1, L_VAR, I_TCALL)
+FUSE(1, H_RFUNCTOR, H_FIRSTVAR)
+FUSE(1, L_VAR, L_VAR)
+FUSE(1, H_FIRSTVAR, H_FIRSTVAR)
+FUSE(1, B_FIRSTVAR, I_CALL)
+FUSE(1, I_ENTER, L_NOLCO)
+FUSE(1, H_RLIST, H_VAR)
+FUSE(1, H_FIRSTVAR, I_ENTER)
+FUSE(1, H_VAR, H_FIRSTVAR)
+FUSE(1, L_NOLCO, I_TCALL)
+FUSE(1, H_POP, I_ENTER)
+FUSE(1, I_ENTER, B_VAR0)
+FUSE(1, A_ADD_FC, L_NOLCO)
+FUSE(1, I_ENTER, I_CUT)
+FUSE(1, B_VAR, I_CALL)
+FUSE(1, H_VOID, H_RLIST)
+FUSE(1, B_VAR, B_FIRSTVAR)
+
+FUSE(3, A_ENTER, A_VAR)
+FUSE(3, B_VAR, I_CALLLIGHT)
+FUSE(3, B_VAR, B_VAR0)
+FUSE(3, B_UNIFY_VV, I_EXIT)
+FUSE(3, H_VOID, H_LIST)
+FUSE(3, H_RLIST, H_FIRSTVAR)
+FUSE(3, H_RFUNCTOR, H_FUNCTOR)
+FUSE(3, H_POP, H_VAR)
+FUSE(3, B_VAR2, B_FIRSTVAR)
+FUSE(3, B_RFUNCTOR, H_FIRSTVAR)
+FUSE(3, H_RFUNCTOR, H_VAR)
+FUSE(3, A_MUL, A_FIRSTVAR_IS)
+FUSE(3, H_POP, B_UNIFY_EXIT)
+FUSE(3, I_CUT, A_ADD_FC)
+FUSE(3, A_FIRSTVAR_IS, L_NOLCO)
+FUSE(3, A_INTEGER, A_VAR2)
+FUSE(3, B_VAR2, A_ENTER)
+FUSE(3, B_FIRSTVAR, B_VAR)
+FUSE(3, B_VAR, A_ENTER)
+FUSE(3, A_ADD, A_IS)
+FUSE(3, L_NOLCO, I_LCALL)
+FUSE(3, A_ADD_FC, B_VAR)
+FUSE(3, B_POP, I_CALL)
+FUSE(3, I_ENTER, B_VAR2)
+FUSE(3, H_LIST_FF, H_RLIST)
+FUSE(3, A_INTEGER, A_VAR1)
+FUSE(3, B_UNIFY_FV, I_CUT)
+FUSE(3, A_MUL, A_ADD)
+FUSE(3, I_ENTER, I_NONVAR)
+FUSE(3, H_LIST_FF, H_VOID)
+FUSE(3, B_ATOM, B_POP)
+FUSE(3, B_FIRSTVAR, B_VAR1)
+FUSE(3, B_RFUNCTOR, B_FUNCTOR)
+FUSE(3, B_POP, B_ATOM)
+FUSE(3, H_VOID_N, H_VAR)
+FUSE(3, I_ENTER, A_LT_VV)
+FUSE(3, H_VOID_N, H_RFUNCTOR)
+FUSE(3, B_RFUNCTOR, B_RFUNCTOR)
+FUSE(3, B_FIRSTVAR, I_CALLLIGHT)
+FUSE(3, I_ENTER, A_GT_VV)
+FUSE(3, A_ADD, A_FIRSTVAR_IS)
+FUSE(3, I_ENTER, B_VAR1)
+FUSE(3, A_ENTER, A_VAR2)
+FUSE(3, H_VOID, H_LIST_FF)
+FUSE(3, C_OR, I_CALL)
+FUSE(3, C_FASTCOND, B_EQ_VV)
+FUSE(3, A_FIRSTVAR_IS, A_LE_VV)
+FUSE(3, A_ENTER, A_VAR0)
+FUSE(3, A_ADD_FC, B_VAR0)
+FUSE(2, H_VAR, I_ENTER)
+FUSE(2, H_VOID, H_VAR)
+FUSE(2, B_VAR, B_VAR1)
+FUSE(2, H_VOID, H_RFUNCTOR)
+FUSE(2, H_FIRSTVAR, H_VAR)
+FUSE(2, B_VAR1, B_VAR)
+FUSE(2, A_ENTER, A_INTEGER)
+FUSE(2, H_VAR, H_VAR)
+FUSE(2, L_VAR, I_LCALL)
+FUSE(2, I_ENTER, A_ADD_FC)
+FUSE(2, I_CUT, I_EXIT)
+FUSE(2, B_VAR0, I_CALL)
+FUSE(2, B_ARGVAR, B_ARGVAR)
+FUSE(2, H_VAR, I_EXITFACT)
+FUSE(2, B_FIRSTVAR, B_FIRSTVAR)
+FUSE(2, B_VAR0, B_VAR)
+FUSE(2, H_POP, H_RFUNCTOR)
+FUSE(2, B_RFUNCTOR, H_VAR)
+FUSE(2, H_POP, H_FIRSTVAR)
+FUSE(2, B_ARGVAR, B_POP)
+FUSE(2, B_VAR2, B_VAR)
+FUSE(2, B_VAR0, B_FIRSTVAR)
+FUSE(2, I_ENTER, B_VAR)
+FUSE(2, I_ENTER, A_ENTER)
+FUSE(2, A_IS, I_EXIT)
+FUSE(2, H_VOID, H_FIRSTVAR)
+FUSE(2, B_VAR1, B_VAR2)
+FUSE(2, H_RLIST, H_FUNCTOR)
+FUSE(2, A_INTEGER, A_VAR)
+FUSE(2, B_VAR, I_DEPART)
+FUSE(2, H_VAR, H_POP)
+FUSE(2, I_ENTER, A_LE_VV)
+FUSE(2, H_POP, H_VOID)
+FUSE(2, A_ENTER, A_VAR1)
+FUSE(2, B_VAR0, B_VAR1)
+FUSE(2, I_CUT, L_NOLCO)
+FUSE(2, B_RFUNCTOR, B_ARGVAR)
+FUSE(2, H_LIST_FF, I_ENTER)
+FUSE(2, I_ENTER, C_FASTCOND)
+FUSE(2, I_CUT, B_VAR)
+FUSE(2, B_VAR2, I_DEPART)
+FUSE(2, H_VOID_N, H_RLIST)
+FUSE(2, B_RLIST, B_ARGVAR)
+FUSE(2, H_RLIST, H_VOID)
+FUSE(2, H_VAR, H_SMALLINT)
+FUSE(2, B_VAR1, B_FIRSTVAR)
+FUSE(2, B_VAR, B_VAR2)
+FUSE(2, I_ENTER, B_FIRSTVAR)
+
+FUSE(4, L_NOLCO, L_VAR, L_VAR)
+FUSE(4, L_NOLCO, L_VAR, I_TCALL)
+FUSE(4, H_RLIST, H_VAR, H_FIRSTVAR)
+FUSE(4, H_RFUNCTOR, H_FIRSTVAR, H_FIRSTVAR)
+FUSE(4, I_ENTER, L_NOLCO, I_TCALL)
+FUSE(4, H_FIRSTVAR, H_FIRSTVAR, H_POP)
+FUSE(4, L_VAR, L_VAR, I_TCALL)
+FUSE(4, H_FIRSTVAR, H_POP, I_ENTER)
+FUSE(4, H_FIRSTVAR, I_ENTER, L_NOLCO)
+FUSE(4, A_ADD_FC, L_NOLCO, L_VAR)
+FUSE(4, H_VAR, H_FIRSTVAR, I_ENTER)
+FUSE(4, B_VAR, B_VAR, B_VAR)
+FUSE(4, H_VOID, H_RLIST, H_VAR)
+FUSE(4, B_VAR, B_FIRSTVAR, I_CALL)
+FUSE(4, L_VAR, L_VAR, L_VAR)
+FUSE(4, H_FIRSTVAR, H_FIRSTVAR, H_FIRSTVAR)
+FUSE(4, H_VAR, H_FIRSTVAR, H_POP)
+FUSE(4, H_VOID, H_RFUNCTOR, H_FIRSTVAR)
+FUSE(4, H_RFUNCTOR, H_FIRSTVAR, H_POP)
+FUSE(4, H_RFUNCTOR, H_FIRSTVAR, H_VAR)
+FUSE(4, L_VAR, L_VAR, I_LCALL)
+FUSE(4, H_FIRSTVAR, H_VAR, I_ENTER)
+FUSE(4, H_FIRSTVAR, H_POP, H_FIRSTVAR)
+
+#include "vmi-fused.ih"
+
+#undef FUSED_NEXT
+#undef FUSE

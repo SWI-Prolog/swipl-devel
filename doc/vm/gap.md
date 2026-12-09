@@ -371,6 +371,63 @@ Ciao's (4.7 against 3.7 on nreverse).
      code walkers (pl-comp.c, pl-gc.c, pl-index.c, pl-headsel.c,
      pl-dict.c) decode these instructions and must learn each merged
      one.
+   * **Done: fused instructions (2026-12-09).**  `FUSE(A, B)` in
+     `pl-vmi.c` makes mkvmi generate `F_A__B` from the bodies of A and
+     B (`vmi-fused.ih`): A's `NEXT_INSTRUCTION` continues in B's body
+     when it reaches B.  The code keeps B's opcode word; only A's opcode
+     is replaced, by a pass over finished clause code
+     (`fuseClauseCodes()`, also after loading `.qlf`).  Therefore A's
+     slow exits (write mode `VMI_GOTO`, the globalise and alerted
+     helpers, the overflow call) and jumps into B work unchanged, and
+     `decode()` maps `F_A__B` to A, so no code walker had to change.
+     Dropping B's opcode would have broken those exits.  A breakpoint
+     on B restores A (`unfuseBefore()`).  Not part of the VM
+     signature.
+   * 20 pairs from the counts above.  Instructions: −1.46% geomean
+     (46 programs; mu −3.6%, chrlike −3.1%, qsort −2.8%, nreverse
+     −2.6%, worst sieve +0.1% loop-only).  Time, same binary with and
+     without fusing, best of 7 loop times: nreverse −17.5%, derive
+     −12.8%, chat_parser −12.5%, chrlike −11.4%, mu −11.1%, rules
+     −9.6%, browse −8.0%, qsort −7.6%, boyer −6.0%, tak −4.3%, crypt
+     −1.6%, sieve −0.8%.  A dispatch costs far more cycles than its
+     ~4 instructions.  Fusing costs ~1.5% of the instructions of
+     startup (`boot.prc` and `.qlf` loading).
+   * More pairs, chosen by time (2026-12-09).  Single pairs (0.1–0.5%)
+     are below the ±2–3% per-program noise, so the next pairs by count
+     were timed as groups, on one binary with a temporary per-pair
+     switch (loop CPU time, best of 5, 46 programs):
+     - 48 more pairs (68 in all): −3.16% geomean; tak −10.7%,
+       chat_parser −9.9%, datastruct −8.5%, chrlike −7.4%, poly_10
+       −7.1%.  The 68 fused instructions take 39 KB of code.
+     - 49 more (117 in all): −0.88% geomean, so returns are falling
+       off and we stopped there.
+     mkvmi cannot fuse instructions whose body is a macro, which
+     rejected 19 frequent candidates (`A_VAR*`, `A_FUNC2`, `A_LE_VV`,
+     `A_NE_VV`, `H_SMALLINT`, `H_ATOM`, `B_UNIFY_VAR`).  These sit in
+     hot arithmetic and need a VMI source description that mkvmi can
+     expand.  Two places broke once pairs were added: `skipArgs()`
+     compared a raw opcode, and the `.qlf` loader fused before
+     re-sorting dict keys, which split fused pairs.
+   * Chains (2026-12-09).  `FUSE(Level, A, B, C, ...)` fuses up to 8
+     instructions; the fusing pass picks the longest matching chain.
+     Only a chain saves the dispatch between its 2nd and 3rd
+     instruction: with overlapping pairs A+B and B+C, `F_A__B` runs B's
+     own body and then dispatches C.  Counting instruction triples
+     gave 23 that save ≥ 0.3% of dispatches each, all made of two
+     fused pairs (`l_nolco+l_var+l_var`, `h_firstvar+h_pop+i_enter`,
+     `i_enter+l_nolco+i_tcall`, ...).  Loop time: −0.80% geomean;
+     nreverse −9%, chrlike −9%, ops8 −3.9%.
+   * Layout noise: in one binary the chains made tak 13% slower, which
+     held over reruns; after an unrelated change in pl-comp.c (not VM
+     code) they made it 1% faster.  A single program can swing more
+     than 10% on code layout alone, so only the geomean over the suite
+     says something.
+   * Levels: `FUSE()` declares a level and the CMake setting
+     `VMI_FUSE_LEVEL` (0 ... max) selects the size of the VM: 0 has no
+     fused instructions; 1 adds the first 20 pairs, 2 and 3 the two
+     timed groups of pairs, 4 the chains.  The fused instructions are
+     not part of the VM signature, so `.qlf` files are compatible
+     between levels.
    * Done instead: an instruction per arithmetic comparison
      (`A_LT_VV` ... `A_NE_VI`), removing the `switch` on the operator
      (326c5a33c): −0.41% geomean, sendmore −5.5%, tak −2.6%.  The VM

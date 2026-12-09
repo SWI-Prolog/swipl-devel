@@ -2419,6 +2419,8 @@ checkGCWalk(void)
 
     if ( argc == VM_DYNARGC || gc_walk_ignored(op) )
       continue;
+    if ( decode(encode(op)) != op )	/* fused: walked as its first */
+      continue;
     for(int i=0; i<argc; i++)
     { if ( at[i] == CA1_VAR || at[i] == CA1_FVAR )
 	has_var = true;

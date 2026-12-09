@@ -124,6 +124,19 @@ shared(X,Y) :-
 
 test:c0 :- stress(call).
 
+% B_FIRSTVAR and I_CALL for v(A) are fused into one instruction (see
+% FUSE() in pl-vmi.c).  A breakpoint on the I_CALL must undo that.
+:- '$clausable'(t_fused/0).
+t_fused :- v(A), c1(A), c0.
+
+% H_FIRSTVAR, H_POP and I_ENTER are fused into one instruction.  A
+% breakpoint on the I_ENTER must undo that.
+:- '$clausable'(t_chain/2).
+t_chain(f(A), B) :- v(A), v(B), c0.
+
+:- dynamic
+	hits/1.
+
 % A breakpoint on B_UNIFY_VAR makes the unification a call to =/2,
 % which the hook may replace.
 :- '$clausable'(t_unify/1).
@@ -150,6 +163,36 @@ t_called(L1, L2, L3) :-
 		 /*******************************
 		 *	       TESTS		*
 		 *******************************/
+
+test(fused, Hits == 1) :-
+	clause(t_fused, _, Clause),
+	'$break_pc'(Clause, PC, _),
+	'$fetch_vm'(Clause, PC, _, i_call(v/1)),
+	!,
+	retractall(hits(_)),
+	asserta(hits(0)),
+	set_action(continue),
+	set_stress([], []),
+	setup_call_cleanup(
+	    '$break_at'(Clause, PC, true),
+	    t_fused,
+	    '$break_at'(Clause, PC, false)),
+	retract(hits(Hits)).
+
+test(chain, Hits == 1) :-
+	clause(t_chain(_,_), _, Clause),
+	'$break_pc'(Clause, PC, _),
+	'$fetch_vm'(Clause, PC, _, i_enter),
+	!,
+	retractall(hits(_)),
+	asserta(hits(0)),
+	set_action(continue),
+	set_stress([], []),
+	setup_call_cleanup(
+	    '$break_at'(Clause, PC, true),
+	    t_chain(f(_), _),
+	    '$break_at'(Clause, PC, false)),
+	retract(hits(Hits)).
 
 test(unify_call, X == [a]) :-
 	set_stress([], []),
@@ -290,6 +333,14 @@ prolog:break_hook(Clause, _PC, _FR, _BFR, _What, _Debug, continue) :-
 	!,
 	lshift,
 	gshift.
+prolog:break_hook(Clause, _PC, _FR, _BFR, _What, _Debug, _Action) :-
+	(   clause(t_fused, _, Clause)
+	;   clause(t_chain(_,_), _, Clause)
+	),
+	retract(hits(N)),
+	N1 is N+1,
+	asserta(hits(N1)),
+	fail.
 prolog:break_hook(Clause, PC, FR, BFR, call(What), _Debug, Action) :- !,
 	debug(break_hook, 'Break on ~p@~p ~p ~p ~p', [Clause, PC,FR, BFR, What]),
 	stress(hook),

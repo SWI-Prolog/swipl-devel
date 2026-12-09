@@ -327,11 +327,16 @@ endif()
 
 add_custom_target(
     vmi-metadata
-    DEPENDS vmi-metadata.h
+    DEPENDS vmi-metadata.h vmi-fused.ih
 )
+if(VMI_FUSE_LEVEL STREQUAL "max")
+  set(MKVMI_FUSE_OPTIONS)
+else()
+  set(MKVMI_FUSE_OPTIONS -f ${VMI_FUSE_LEVEL})
+endif()
 add_custom_command(
-    COMMAND ${PROG_MKVMI} ${CMAKE_CURRENT_SOURCE_DIR}
-    OUTPUT vmi-metadata.h
+    COMMAND ${PROG_MKVMI} ${MKVMI_FUSE_OPTIONS} ${CMAKE_CURRENT_SOURCE_DIR}
+    OUTPUT vmi-metadata.h vmi-fused.ih
     DEPENDS ${PROG_MKVMI} pl-vmi.c
     COMMENT "Generating VMI metadata into vmi-metadata.h"
     VERBATIM

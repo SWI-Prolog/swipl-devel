@@ -1749,6 +1749,8 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 	      exit(1);
 	    }
 	  }
+	  fuseClauseCodes(clause->codes,	/* after resorting moved code */
+			  clause->codes+ncodes);
 	  if ( csf )
 	    csf->current_procedure = proc;
 

@@ -98,6 +98,7 @@ and libraries that are built.
   | `-DUSE_GMP=OFF`               | Use bundled LibBF instead of GMP       |
   | `-DUSE_TCMALLOC=OFF`          | Do not link against `-ltcmalloc`       |
   | `-DVMI_FUNCTIONS=ON`          | Use functions for the VM instructions  |
+  | `-DVMI_FUSE_LEVEL=0`          | No fused VM instructions (smaller VM)  |
   | `-DSWIPL_SHARED_LIB=OFF`      | Build Prolog kernel as static lib      |
   | `-DSWIPL_STATIC_LIB=ON`       | Also build `libswipl_static.a`         |
   | `-DSTATIC_EXTENSIONS=ON`      | Include packages into the main system  |

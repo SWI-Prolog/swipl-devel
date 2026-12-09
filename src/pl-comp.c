@@ -73,6 +73,7 @@
 #define valHandleP(h)		valTermRef(h)
 
 static void	initVMIMerge(void);
+static void	initFused(void);
 static void	cleanupMerge(void);
 
 static void
@@ -168,8 +169,15 @@ initWamTable(DECL_LD)
 		 n,		     codeTable[n].name);
     dewam_table[index] = (unsigned short) n;
   }
+					/* fused instructions decode to */
+					/* their first instruction */
+#define FUSED_DEWAM(f, n, a, ...) \
+	dewam_table[wam_table[f]-dewam_table_offset] = (unsigned short)a;
+  FOREACH_FUSED_CALL(FUSED_DEWAM)
+#undef FUSED_DEWAM
 
   checkCodeTable();
+  initFused();
   initSupervisors();
   initVMIMerge();
 }
@@ -2511,6 +2519,138 @@ pushTargetModule(target_module *tm, CompileInfo ci)
 
 
 		 /*******************************
+		 *     FUSING INSTRUCTIONS	*
+		 *******************************/
+
+/* fuseClauseCodes() replaces the opcode of A by F_A__B__... for each
+ * chain declared as FUSE(Level, A, B, ...) in pl-vmi.c, preferring the
+ * longest chain.  The code keeps B, ... and their positions, so jumps
+ * into B, code walkers and saved code are not affected: decode() maps
+ * F_A__B__... to A.  The instruction at B is fused on its own, which
+ * is used if B is reached otherwise.  setBreak() undoes the fusing of
+ * the chains that contain a breakpoint.
+ */
+
+#if VMCODE_IS_ADDRESS
+typedef struct
+{ vmi	f;				/* Fused instruction */
+  int	count;				/* Instructions in the chain */
+  vmi	vmis[FUSED_MAX_CHAIN];		/* The chain */
+} fused_vmi;
+
+static const fused_vmi fused_vmis[] =
+{
+#define FUSED_ENTRY(f, n, ...) { f, n, { __VA_ARGS__ } },
+  FOREACH_FUSED_CALL(FUSED_ENTRY)
+#undef FUSED_ENTRY
+  { I_HIGHEST, 0, { 0 } }
+};
+
+#define FUSED_COUNT (sizeof(fused_vmis)/sizeof(fused_vmis[0]) - 1)
+
+/* For each instruction, the chains that start with it, longest first */
+
+static const fused_vmi **fused_by_first[I_HIGHEST];
+
+static int
+cmp_fused_length(const void *p1, const void *p2)
+{ const fused_vmi *f1 = *(const fused_vmi **)p1;
+  const fused_vmi *f2 = *(const fused_vmi **)p2;
+
+  return f2->count - f1->count;
+}
+
+static void
+initFused(void)
+{ static const fused_vmi *index[FUSED_COUNT + I_HIGHEST];
+  size_t n = 0;
+
+  for(vmi op = 0; op < I_HIGHEST; op++)
+  { size_t start = n;
+
+    for(const fused_vmi *f = fused_vmis; f->f != I_HIGHEST; f++)
+    { if ( f->vmis[0] == op )
+	index[n++] = f;
+    }
+    if ( n > start )
+    { qsort(&index[start], n-start, sizeof(index[0]), cmp_fused_length);
+      index[n++] = NULL;
+      fused_by_first[op] = &index[start];
+    }
+  }
+}
+
+void
+fuseClauseCodes(Code PC, Code end)
+{ while( PC < end )
+  { vmi op = decode(*PC);
+    Code next = stepPC(PC);
+    const fused_vmi **fp = fused_by_first[op];
+
+    if ( fp && next < end )
+    { vmi ops[FUSED_MAX_CHAIN];
+      Code pc = next;
+      int nops = 1;
+
+      ops[0] = op;
+      for( ; *fp; fp++)
+      { const fused_vmi *f = *fp;
+
+	while( nops < f->count && pc < end )
+	{ ops[nops++] = decode(*pc);
+	  pc = stepPC(pc);
+	}
+	if ( nops >= f->count &&
+	     memcmp(ops, f->vmis, sizeof(vmi)*f->count) == 0 )
+	{ *PC = encode(f->f);
+	  break;
+	}
+      }
+    }
+
+    PC = next;
+  }
+}
+
+/* The length of the chain executed by the encoded instruction `op` or
+ * 1 if `op` is not fused.
+ */
+
+static int
+fusedChainLength(code op)
+{ if ( op != encode(decode(op)) )
+  { for(const fused_vmi *f = fused_vmis; f->f != I_HIGHEST; f++)
+    { if ( encode(f->f) == op )
+	return f->count;
+    }
+  }
+
+  return 1;
+}
+
+#else /*VMCODE_IS_ADDRESS*/
+
+static void
+initFused(void)
+{
+}
+
+void
+fuseClauseCodes(Code PC, Code end)
+{ (void)PC;
+  (void)end;
+}
+
+static int
+fusedChainLength(code op)
+{ (void)op;
+  return 1;
+}
+
+#endif /*VMCODE_IS_ADDRESS*/
+
+
+		 /*******************************
 		 *      INSTRUCTION MERGING	*
 		 *******************************/
 
@@ -2933,6 +3073,8 @@ that have an I_CONTEXT because we need to reset the context.
 Finish up the clause.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
   clause.code_size = entriesBuffer(&ci->codes, code);
+  fuseClauseCodes(baseBuffer(&ci->codes, code),
+		  baseBuffer(&ci->codes, code)+clause.code_size);
 
   if ( head )
   { size_t size  = sizeofClause(clause.code_size);
@@ -6406,7 +6548,7 @@ skipArgs(Code PC, ssize_t skip, ssize_t *in_hvoid)
   Code nextPC;
 
   if ( *in_hvoid )
-  { assert(*PC == encode(H_VOID_N));
+  { assert(decode(*PC) == H_VOID_N);	/* may be fused */
     if ( skip > *in_hvoid )
     { skip -= *in_hvoid;
       *in_hvoid = 0;
@@ -9749,6 +9891,8 @@ PRED_IMPL("$vm_assert", 3, vm_assert, PL_FA_TRANSPARENT)
 
   m = def->module;
   clause.code_size = entriesBuffer(&ci.codes, code);
+  fuseClauseCodes(baseBuffer(&ci.codes, code),
+		  baseBuffer(&ci.codes, code)+clause.code_size);
   size   = sizeofClause(clause.code_size);
   clsize = size + SIZEOF_CREF_CLAUSE;
   if ( m->code_limit && clsize + m->code_size > m->code_limit )
@@ -10256,6 +10400,59 @@ typedef enum
   BRK_EXISTS = 2
 } rc_brk_t;
 
+/* An instruction before a breakpoint may be fused with it (see
+   fuseClauseCodes()), skipping its opcode.  Restore the plain
+   instructions of the chains that contain the breakpoint.
+*/
+
+static void
+unfuse(Code pc)
+{ GET_LD
+  code op = *pc;
+
+  if ( decode(op) == D_BREAK )
+  { BreakPoint bp = lookupHTablePP(breakTable, pc);
+    code sop = bp->saved_instruction;
+
+    bp->saved_instruction = encode(decode(sop));
+  } else if ( op != encode(decode(op)) )
+  { *pc = encode(decode(op));
+  }
+}
+
+static int
+chainLength(Code pc)
+{ GET_LD
+  code op = *pc;
+
+  if ( decode(op) == D_BREAK )
+    op = ((BreakPoint)lookupHTablePP(breakTable, pc))->saved_instruction;
+
+  return fusedChainLength(op);
+}
+
+static void				/* must hold L_BREAK */
+unfuseBefore(Clause clause, Code PC)
+{ Code prev[FUSED_MAX_CHAIN];		/* ring of the previous instructions */
+  int n = 0;
+  Code pc = clause->codes;
+
+  while( pc < PC )
+  { prev[n++%FUSED_MAX_CHAIN] = pc;
+    pc = stepPC_unlocked(pc);
+  }
+
+  if ( pc == PC )
+  { for(int i=1; i<FUSED_MAX_CHAIN && i <= n; i++)
+    { Code p = prev[(n-i)%FUSED_MAX_CHAIN];
+
+      if ( chainLength(p) > i )
+	unfuse(p);
+    }
+  }
+}
+
+
 static rc_brk_t				/* must hold L_BREAK */
 setBreak(Clause clause, size_t offset)	/* offset is already verified */
 { GET_LD
@@ -10279,6 +10476,7 @@ set_second:
   if ( (codeTable[dop].flags & VIF_BREAK) || second_bp )
   { BreakPoint bp = allocHeapOrHalt(sizeof(break_point));
 
+    unfuseBefore(clause, PC);
     bp->clause = clause;
     bp->offset = offset;
     bp->saved_instruction = op;
