@@ -134,7 +134,7 @@ initWamTable(DECL_LD)
 { unsigned int n;
   code maxcoded, mincoded;
 
-  assert(I_HIGHEST < 255);	/* need short for dewam_table on overflow */
+  assert(I_HIGHEST < 0xffff);	/* dewam_table is unsigned short */
 
   if ( interpreter_jmp_table == NULL )
   { if ( !PL_next_solution(QID_EXPORT_WAM_TABLE) )
@@ -153,12 +153,12 @@ initWamTable(DECL_LD)
   }
   dewam_table_offset = mincoded;
 
-  dewam_table = (unsigned char *)PL_malloc_atomic(((maxcoded-dewam_table_offset) + 1) *
-						  sizeof(char));
+  dewam_table = PL_malloc_atomic(((maxcoded-dewam_table_offset) + 1) *
+				 sizeof(*dewam_table));
 
   for(n = 0; n < I_HIGHEST; n++)
   { size_t index = wam_table[n]-dewam_table_offset;
-    dewam_table[index] = (unsigned char) 0;
+    dewam_table[index] = 0;
   }
   for(n = 0; n < I_HIGHEST; n++)
   { size_t index = wam_table[n]-dewam_table_offset;
@@ -166,7 +166,7 @@ initWamTable(DECL_LD)
       fatalError("WAM Table mismatch: wam_table[%d(%s)] == wam_table[%d(%s)]\n",
 		 dewam_table[index], codeTable[dewam_table[index]].name,
 		 n,		     codeTable[n].name);
-    dewam_table[index] = (unsigned char) n;
+    dewam_table[index] = (unsigned short) n;
   }
 
   checkCodeTable();
@@ -3733,8 +3733,8 @@ try_fast_condition(CompileInfo ci, size_t tc_or)
       case A_GE:
       case A_EQ:
       case A_NE:
-      case A_CMP_VV:
-      case A_CMP_VI:
+      CASE_A_CMP_VV:
+      CASE_A_CMP_VI:
 	break;
       default:
 	return false;
@@ -4790,9 +4790,14 @@ arithCompilable(DECL_LD Word arg)
 	LDFUNC(arithVarOffset, arg, ci, offp)
 static int arithVarOffset(DECL_LD Word arg, compileInfo *ci, int *offp);
 
-/* Compile Var1 <cmp> Var2 and Var <cmp> SmallInt as A_CMP_VV and
- * A_CMP_VI.  Returns true if compiled, false if not and -1 on an error.
+/* Compile Var1 <cmp> Var2 and Var <cmp> SmallInt as A_<cmp>_VV and
+ * A_<cmp>_VI.  Returns true if compiled, false if not and -1 on an error.
  */
+
+static const vmi a_cmp_vv[] =		/* indexed by LT..EQ */
+{ 0, A_LT_VV, A_GT_VV, A_LE_VV, A_GE_VV, A_NE_VV, A_EQ_VV };
+static const vmi a_cmp_vi[] =
+{ 0, A_LT_VI, A_GT_VI, A_LE_VI, A_GE_VI, A_NE_VI, A_EQ_VI };
 
 #define compileArithCmpVar(arg, cmp, ci) \
 	LDFUNC(compileArithCmpVar, arg, cmp, ci)
@@ -4808,7 +4813,7 @@ compileArithCmpVar(DECL_LD Word arg, int cmp, compileInfo *ci)
   if ( (rc=arithVarOffset(a1, ci, &i1)) != true )
     return rc;
   if ( (rc=arithVarOffset(a2, ci, &i2)) == true )
-  { Output_3(ci, A_CMP_VV, cmp, VAROFFSET(i1), VAROFFSET(i2));
+  { Output_3(ci, a_cmp_vv[cmp], cmp, VAROFFSET(i1), VAROFFSET(i2));
     return true;
   }
   if ( rc < 0 )
@@ -4817,7 +4822,7 @@ compileArithCmpVar(DECL_LD Word arg, int cmp, compileInfo *ci)
   { sword i = valInt(*a2);
 
     if ( (scode)i == i )
-    { Output_3(ci, A_CMP_VI, cmp, VAROFFSET(i1), (code)i);
+    { Output_3(ci, a_cmp_vi[cmp], cmp, VAROFFSET(i1), (code)i);
       return true;
     }
   }
@@ -4879,7 +4884,7 @@ compileArith(DECL_LD Word arg, compileInfo *ci)
 }
 
 
-/* The comparison functor for the `cmp` operand of A_CMP_VV and A_CMP_VI
+/* The comparison functor for the `cmp` operand of A_<cmp>_VV and A_<cmp>_VI
  */
 
 functor_t
@@ -7907,12 +7912,12 @@ level_start:
 	case A_GE:	    f = FUNCTOR_larger_equal2;	goto f_common;
 	case A_EQ:	    f = FUNCTOR_ar_equals2;	goto f_common;
 	case A_NE:	    f = FUNCTOR_ar_not_equal2;	goto f_common;
-	case A_CMP_VV:
-	case A_CMP_VI:
+	CASE_A_CMP_VV:
+	CASE_A_CMP_VI:
 			  { int cmp = (int)*PC++;
 
 			    *ARGP++ = makeVarRef((int)*PC++);
-			    if ( op == A_CMP_VV )
+			    if ( isACmpVV(op) )
 			      *ARGP++ = makeVarRef((int)*PC++);
 			    else
 			      *ARGP++ = consInt((sword)(scode)*PC++);

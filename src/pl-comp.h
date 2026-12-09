@@ -124,6 +124,26 @@ fetchop_unlocked(Code PC)
   return op;
 }
 
+/* The A_<cmp>_VV and A_<cmp>_VI instructions differ only in the
+   comparison, which is also their first argument.
+*/
+#define CASE_A_CMP_VV \
+	case A_LT_VV: case A_GT_VV: case A_LE_VV: \
+	case A_GE_VV: case A_NE_VV: case A_EQ_VV
+#define CASE_A_CMP_VI \
+	case A_LT_VI: case A_GT_VI: case A_LE_VI: \
+	case A_GE_VI: case A_NE_VI: case A_EQ_VI
+
+static inline bool
+isACmpVV(code op)
+{ switch(op)
+  { CASE_A_CMP_VV:
+      return true;
+    default:
+      return false;
+  }
+}
+
 static inline Code
 stepPC(Code PC)
 { code op = fetchop(PC++);

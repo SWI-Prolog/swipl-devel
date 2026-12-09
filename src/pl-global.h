@@ -65,7 +65,7 @@ that is related to a Prolog thread.
 typedef struct
 {
 #if VMCODE_IS_ADDRESS
-  unsigned char   *_dewam_table;	/* decoding table */
+  unsigned short  *_dewam_table;	/* decoding table */
   intptr_t	  _dewam_table_offset;	/* offset of 1st */
   void  **_interpreter_jmp_table;	/* interpreters table */
 					/* must be last! (why?) */

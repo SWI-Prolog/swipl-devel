@@ -1403,8 +1403,8 @@ put_vm_call(DECL_LD term_t t, term_t frref, Code PC, code op, int has_firstvar,
 
       return true;
     }
-    case A_CMP_VV:
-    case A_CMP_VI:
+    CASE_A_CMP_VV:
+    CASE_A_CMP_VI:
     { Word gt       = allocGlobal(3+2);		/* call(A <cmp> B) */
       LocalFrame fr = (LocalFrame)valTermRef(frref);
       Word A        = varFrameP(fr, (int)PC[2]);
@@ -1414,7 +1414,7 @@ put_vm_call(DECL_LD term_t t, term_t frref, Code PC, code op, int has_firstvar,
 
       gt[0] = cmpFunctor((int)PC[1]);
       unify_gl(&gt[1], A, has_firstvar);
-      if ( op == A_CMP_VV )
+      if ( isACmpVV(op) )
 	unify_gl(&gt[2], varFrameP(fr, (int)PC[3]), has_firstvar);
       else
 	gt[2] = consInt((sword)(scode)PC[3]);

@@ -4891,61 +4891,102 @@ VMI(A_NE, VIF_BREAK, 0, ())		/* A \=:= B */
 END_VMI
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-A_CMP_VV <cmp> <var1> <var2> and A_CMP_VI <cmp> <var> <int> compile
+A_<cmp>_VV <cmp> <var1> <var2> and A_<cmp>_VI <cmp> <var> <int> compile
 Var1 <cmp> Var2 and Var <cmp> SmallInt, where <cmp> is one of LT, GT,
-LE, GE, NE or EQ.  Small integers are compared inline.  Anything else is
-handled by a_cmp_slow, which evaluates the arguments as compareNumbers()
-does for the predicates.
+LE, GE, NE or EQ.  There is an instruction per comparison, so small
+integers are compared without a switch.  The <cmp> argument is kept for
+the slow path and for the code walkers, which handle all of them as
+A_CMP_VV and A_CMP_VI (see CASE_A_CMP_VV in pl-comp.h).  Anything else
+is handled by a_cmp_slow, which evaluates the arguments as
+compareNumbers() does for the predicates.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-#define CMP_SMALLINT(cmp, i1, i2) \
-  switch(cmp) \
-  { case LT: if ( i1 <  i2 ) NEXT_INSTRUCTION; break; \
-    case GT: if ( i1 >  i2 ) NEXT_INSTRUCTION; break; \
-    case LE: if ( i1 <= i2 ) NEXT_INSTRUCTION; break; \
-    case GE: if ( i1 >= i2 ) NEXT_INSTRUCTION; break; \
-    case NE: if ( i1 != i2 ) NEXT_INSTRUCTION; break; \
-    case EQ: if ( i1 == i2 ) NEXT_INSTRUCTION; break; \
+#define A_CMP_VV_BODY(op) \
+  Word p1 = varFrameP(FR, PC[1]); \
+  Word p2 = varFrameP(FR, PC[2]); \
+  deRef(p1); \
+  deRef(p2); \
+  if ( likely(isTaggedInt(*p1) && isTaggedInt(*p2)) ) \
+  { PC += 3; \
+    if ( valInt(*p1) op valInt(*p2) ) \
+      NEXT_INSTRUCTION; \
+    FASTCOND_FAILED; \
   } \
-  FASTCOND_FAILED
+  VMH_GOTO(a_cmp_slow, true)
 
-VMI(A_CMP_VV, VIF_BREAK, 3, (CA1_INTEGER,CA1_VAR,CA1_VAR))
-{ Word p1 = varFrameP(FR, PC[1]);
-  Word p2 = varFrameP(FR, PC[2]);
+#define A_CMP_VI_BODY(op) \
+  Word p1 = varFrameP(FR, PC[1]); \
+  deRef(p1); \
+  if ( likely(isTaggedInt(*p1)) ) \
+  { sword i2 = (sword)(scode)PC[2]; \
+    PC += 3; \
+    if ( valInt(*p1) op i2 ) \
+      NEXT_INSTRUCTION; \
+    FASTCOND_FAILED; \
+  } \
+  VMH_GOTO(a_cmp_slow, false)
 
-  deRef(p1);
-  deRef(p2);
-  if ( likely(isTaggedInt(*p1) && isTaggedInt(*p2)) )
-  { int cmp = (int)PC[0];
-    sword i1 = valInt(*p1);
-    sword i2 = valInt(*p2);
-
-    PC += 3;
-    CMP_SMALLINT(cmp, i1, i2);
-  }
-
-  VMH_GOTO(a_cmp_slow, true);
+VMI(A_LT_VV, VIF_BREAK, 3, (CA1_INTEGER,CA1_VAR,CA1_VAR))
+{ A_CMP_VV_BODY(<);
 }
 END_VMI
 
-VMI(A_CMP_VI, VIF_BREAK, 3, (CA1_INTEGER,CA1_VAR,CA1_INTEGER))
-{ Word p1 = varFrameP(FR, PC[1]);
-
-  deRef(p1);
-  if ( likely(isTaggedInt(*p1)) )
-  { int cmp = (int)PC[0];
-    sword i1 = valInt(*p1);
-    sword i2 = (sword)(scode)PC[2];
-
-    PC += 3;
-    CMP_SMALLINT(cmp, i1, i2);
-  }
-
-  VMH_GOTO(a_cmp_slow, false);
+VMI(A_GT_VV, VIF_BREAK, 3, (CA1_INTEGER,CA1_VAR,CA1_VAR))
+{ A_CMP_VV_BODY(>);
 }
 END_VMI
 
-/* PC points at the <cmp> argument of A_CMP_VV or A_CMP_VI */
+VMI(A_LE_VV, VIF_BREAK, 3, (CA1_INTEGER,CA1_VAR,CA1_VAR))
+{ A_CMP_VV_BODY(<=);
+}
+END_VMI
+
+VMI(A_GE_VV, VIF_BREAK, 3, (CA1_INTEGER,CA1_VAR,CA1_VAR))
+{ A_CMP_VV_BODY(>=);
+}
+END_VMI
+
+VMI(A_NE_VV, VIF_BREAK, 3, (CA1_INTEGER,CA1_VAR,CA1_VAR))
+{ A_CMP_VV_BODY(!=);
+}
+END_VMI
+
+VMI(A_EQ_VV, VIF_BREAK, 3, (CA1_INTEGER,CA1_VAR,CA1_VAR))
+{ A_CMP_VV_BODY(==);
+}
+END_VMI
+
+VMI(A_LT_VI, VIF_BREAK, 3, (CA1_INTEGER,CA1_VAR,CA1_INTEGER))
+{ A_CMP_VI_BODY(<);
+}
+END_VMI
+
+VMI(A_GT_VI, VIF_BREAK, 3, (CA1_INTEGER,CA1_VAR,CA1_INTEGER))
+{ A_CMP_VI_BODY(>);
+}
+END_VMI
+
+VMI(A_LE_VI, VIF_BREAK, 3, (CA1_INTEGER,CA1_VAR,CA1_INTEGER))
+{ A_CMP_VI_BODY(<=);
+}
+END_VMI
+
+VMI(A_GE_VI, VIF_BREAK, 3, (CA1_INTEGER,CA1_VAR,CA1_INTEGER))
+{ A_CMP_VI_BODY(>=);
+}
+END_VMI
+
+VMI(A_NE_VI, VIF_BREAK, 3, (CA1_INTEGER,CA1_VAR,CA1_INTEGER))
+{ A_CMP_VI_BODY(!=);
+}
+END_VMI
+
+VMI(A_EQ_VI, VIF_BREAK, 3, (CA1_INTEGER,CA1_VAR,CA1_INTEGER))
+{ A_CMP_VI_BODY(==);
+}
+END_VMI
+
+/* PC points at the <cmp> argument of A_<cmp>_VV or A_<cmp>_VI */
 
 VMH(a_cmp_slow, 1, (bool), (isvv))
 { int cmp = (int)PC[0];

@@ -1141,6 +1141,14 @@ test(cmp_vi_neg) :-
 	cmp_vi_neg(-5.5).
 test(cmp_vi_unbound, error(instantiation_error)) :-
 	cmp_vi_pos(_).
+test(cmp_ops, L == [ lt-[t,f,f], gt-[f,f,t], le-[t,t,f],
+		     ge-[f,t,t], eq-[f,t,f], ne-[t,f,t] ]) :-
+	findall(C-Rs,
+		( member(C, [lt,gt,le,ge,eq,ne]),
+		  findall(R, ( member(X, [1,2,3]),
+			       cmp_outcome(C, X, R)
+			     ), Rs)
+		), L).
 test(cmp_cond, L == [lt,eq,gt,lt]) :-
 	findall(R, (member(X-Y, [1-2, 2-2, 3-2, 1.0-2]), cmp_cond(X, Y, R)), L).
 
@@ -1167,6 +1175,20 @@ cmp_vv(le, X, Y) :- X =< Y.
 cmp_vv(ge, X, Y) :- X >= Y.
 cmp_vv(eq, X, Y) :- X =:= Y.
 cmp_vv(ne, X, Y) :- X =\= Y.
+
+% cmp_outcome(+Cmp, +X, -R) compares X to 2 as Var-Var and as Var-Int
+% and fails if both disagree.
+cmp_outcome(C, X, R) :-
+	Y = 2,
+	(cmp_vv(C, X, Y) -> R = t ; R = f),
+	(cmp_vi2(C, X) -> R = t ; R = f).
+
+cmp_vi2(lt, X) :- X < 2.
+cmp_vi2(gt, X) :- X > 2.
+cmp_vi2(le, X) :- X =< 2.
+cmp_vi2(ge, X) :- X >= 2.
+cmp_vi2(eq, X) :- X =:= 2.
+cmp_vi2(ne, X) :- X =\= 2.
 
 cmp_vi_pos(X) :- X > 0.
 cmp_vi_neg(X) :- X < -5.

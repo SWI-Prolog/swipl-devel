@@ -323,12 +323,58 @@ Ciao's (4.7 against 3.7 on nreverse).
      as much as the `L_VAR` moves it avoids.
    * For body calls, avoid the globalise test when the compiler knows
      that the variable is already global or bound.
-3. **Cheaper head unification: 5–8%.**
-   * Read/write mode in code instead of the `UMODE` variable.
-   * One space check per clause instead of per construction.
-   * More fused head instructions, driven by the counts in
-     `tmp/callstats/` (`h_firstvar`, `h_var`, `h_rfunctor`, `h_pop`
-     are the most frequent).
+3. **Cheaper head unification: estimated 5–8%, measured at most
+   1–3% (2026-12-09).**
+   * Callgrind line costs of all `ENSURE_GLOBAL_SPACE`/`hasGlobalSpace`
+     lines and all mode tests (`IF_WRITE_MODE_GOTO`, `UMODE ==`) in
+     `pl-vmi.c`, head and body instructions together:
+
+     | program | space checks | mode tests | dereferencing |
+     |---|---:|---:|---:|
+     | nreverse | 1.5% | 1.4% | 7.1% |
+     | browse | 0.6% | 0.8% | 3.0% |
+     | chat_parser | 0.8% | 0.7% | 1.6% |
+     | boyer | 0.8% | 0.2% | 1.4% |
+
+     Removing them entirely is the upper bound; a per-clause space
+     check and mode-in-code would recover part of it.  Mode-in-code
+     means compiling each head compound twice (read and write stream)
+     and touches the decompiler, `clause_info/4` and the head
+     selection and argument reuse code.
+   * Rejected: passing `UMODE` as a sixth VMI argument (register).
+     The mode test is a single `cmpl $1,(%r15)` either way, while the
+     extra argument must be saved around every C call in a VMI:
+     +2–4% instructions (nreverse +3.1%, qsort +4.0%).
+   * Fused head instructions remain, driven by the counts in
+     `tmp/callstats/` (`h_firstvar` 5.2%, `h_var` 3.5%, `h_rfunctor`
+     2.9%, `h_pop` 2.5%, `h_void` 2.4% of executed VMIs).  Head
+     instructions are 26% of all executed VMIs.
+   * **Instruction pairs (2026-12-09).**  Counted with a build that
+     records consecutive VMIs within straight-line code
+     (`tmp/callstats/r2`, `pairs.py`).  The distribution is flat: the
+     most frequent pairs are `l_nolco+l_var` 2.1%, `h_firstvar+h_pop`
+     2.1%, `b_var+b_var` 1.8%, `l_var+i_tcall` 1.7%,
+     `h_rfunctor+h_firstvar` 1.6% of executed VMIs.
+   * Ciao's merged instructions (`absmach_def.pl`, 203 entries) cover
+     the same groups: `u2` pairs of unify-argument instructions
+     (`un_var+un_var`, ...), move pairs (`revmove`, `init2s`),
+     `deallocate+execute` and one `heapmargin_call` per clause.
+   * The dispatch is not the bottleneck: IPC is 4.7–5 and there are
+     15–25 branch mispredictions per 1000 VMIs (nreverse, boyer,
+     queens_8, browse, tak); chat_parser's 131 come from failing
+     unifications.  Each VMI has its own indirect jump, so merged
+     instructions save executed instructions (dispatch, PC update,
+     repeated tests: ~4 of 25–39 per VMI), not pipeline stalls.
+   * Estimate for merging all these groups: −3.5% geomean (up to −7%:
+     datastruct, xref, rules).  `put` pairs −1.0%, head argument pairs
+     −0.6%, functor+argument −0.5%, the rest ≤ 0.35% each.  About 30
+     code walkers (pl-comp.c, pl-gc.c, pl-index.c, pl-headsel.c,
+     pl-dict.c) decode these instructions and must learn each merged
+     one.
+   * Done instead: an instruction per arithmetic comparison
+     (`A_LT_VV` ... `A_NE_VI`), removing the `switch` on the operator
+     (326c5a33c): −0.41% geomean, sendmore −5.5%, tak −2.6%.  The VM
+     now has more than 255 instructions.
 4. **Shallow choicepoints: 2–4% on programs with many failing heads
    or guards**, such as tak, derive and qsort.
 5. **Data representation (self-referencing variables, high-bit tags,

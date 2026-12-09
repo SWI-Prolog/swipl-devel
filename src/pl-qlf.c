@@ -212,10 +212,10 @@ first. The last byte has its 0x80 mask set.
 #define XR_STRING_UTF8 13		/* Wide character string */
 #define XR_NULL	       14		/* NULL pointer */
 
-#define V_LABEL	      256		/* Label pseudo opcode */
-#define V_H_INTEGER   257		/* Abstract various H_INT variations */
-#define V_B_INTEGER   258		/* Abstract various B_INT variations */
-#define V_A_INTEGER   259		/* Abstract various A_INT variations */
+#define V_LABEL	      0x10000		/* Label pseudo opcode */
+#define V_H_INTEGER   0x10001		/* Abstract various H_INT variations */
+#define V_B_INTEGER   0x10002		/* Abstract various B_INT variations */
+#define V_A_INTEGER   0x10003		/* Abstract various A_INT variations */
 
 #define PRED_SYSTEM	   0x01		/* system predicate */
 #define PRED_HIDE_CHILDS   0x02		/* hide my childs */
