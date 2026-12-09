@@ -310,7 +310,7 @@ VMI(D_BREAK, 0, 0, ())
   }
 
 
-  switch(c)
+  switch(decode(c))			/* c is the saved, encoded VMI */
   { case I_ENTER:
       ARGP = argFrameP(lTop, 0);	/* enter body mode */
       break;
