@@ -140,6 +140,14 @@ test('dict_pairs/3') :-
 	dict_pairs(a{k1:v1, k2:v2}, A, P),
 	A == a,
 	P == [k1-v1, k2-v2].
+test('dict_pairs/3', Keys == [A,B]) :-
+	% B is created first and has the lower handle, so the pairs
+	% must be sorted.  Failed on big endian (SWI-Prolog/swipl#35).
+	atom_codes(B, "dict_pairs_order_b"),
+	atom_codes(A, "dict_pairs_order_a"),
+	dict_pairs(D, t, [B-1, A-2]),
+	dict_pairs(D, _, Pairs),
+	pairs_keys(Pairs, Keys).
 test('dict_pairs_duplicate_key', error(duplicate_key(k))) :-
 	dict_pairs(_, #, [k-v1, k-v2]).
 test('dict_pairs/3') :-

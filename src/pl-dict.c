@@ -958,7 +958,8 @@ typedef struct cmp_dict_index_data
 } cmp_dict_index_data;
 
 #define cmp_dict_index(ip1, ip2, ctx) LDFUNC(cmp_dict_index, ip1, ip2, ctx)
-static inline cmp_t cmp_dict_index(DECL_LD const int *ip1, const int *ip2,
+static inline cmp_t cmp_dict_index(DECL_LD const size_t *ip1,
+				   const size_t *ip2,
 				   cmp_dict_index_data *ctx);
 
 static int
@@ -967,7 +968,8 @@ static int
 }
 
 static inline cmp_t
-cmp_dict_index(DECL_LD const int *ip1, const int *ip2, cmp_dict_index_data *ctx)
+cmp_dict_index(DECL_LD const size_t *ip1, const size_t *ip2,
+	       cmp_dict_index_data *ctx)
 { Word p = &ctx->data[*ip1*2+1];
   Word q = &ctx->data[*ip2*2+1];
   cmp_t rc;
