@@ -99,6 +99,7 @@ typedef struct
 		 *******************************/
 
 void		printCrashContext(const char *btname);
+void		set_cleanup_timeout(int sec);
 COLD bool		sysError(const char *fm, ...);
 void		fatalError(const char *fm, ...) NORETURN;
 bool		warning(const char *fm, ...);
