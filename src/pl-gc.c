@@ -5735,8 +5735,53 @@ This function should be called *after*  the  stacks have been relocated.
   }
 
 
+/* Outer queries can have arguments pushed for a call that has not
+ * started, as D_BREAK has while calling the break hook.  get_vmi_state()
+ * finds them, as mark_stacks() does for GC.  They are collected before
+ * the stacks move, as byte offsets from lBase.
+ */
+
+typedef struct
+{ size_t	offset;			/* Byte offset of first from lBase */
+  int		slots;			/* Number of arguments */
+} pending_args;
+
 static void
-update_stacks(vm_state *state, void *lb, void *gb, void *tb)
+get_outer_pending_args(Buffer b)
+{ GET_LD
+
+  for(QueryFrame qf = LD->query ? LD->query->parent : NULL;
+      qf;
+      qf = qf->parent)
+  { if ( qf->registers.fr )
+    { vm_state s;
+
+      get_vmi_state(qf, &s);
+      if ( s.lNext && s.new_args > 0 )
+      { pending_args pa = { (char*)argFrameP(s.lNext, 0) - (char*)lBase,
+			    s.new_args };
+	addBuffer(b, pa, pending_args);
+      }
+    }
+  }
+}
+
+static void
+update_outer_pending_args(Buffer b, void *lb, intptr_t gs)
+{ pending_args *pa  = baseBuffer(b, pending_args);
+  pending_args *end = topBuffer(b, pending_args);
+
+  for( ; pa < end; pa++ )
+  { Word sp = addPointer(lb, pa->offset);
+
+    for(int slots = pa->slots; slots-- > 0; sp++)
+      update_gpointer(sp, gs);
+  }
+}
+
+static void
+update_stacks(vm_state *state, Buffer outer_args,
+	      void *lb, void *gb, void *tb)
 { GET_LD
   intptr_t ls, gs, ts;
 
@@ -5802,6 +5847,8 @@ update_stacks(vm_state *state, void *lb, void *gb, void *tb)
 
     if ( gs || ls )
     { update_new_arguments(state, gs);
+      if ( gs )
+	update_outer_pending_args(outer_args, lb, gs);
       update_argument(ls, gs);
       update_trail(tb, ls, gs);
       update_global(gb, gs);
@@ -6060,6 +6107,9 @@ grow_stacks(DECL_LD size_t l, size_t g, size_t t)
   PL_clearsig(SIG_GC);
 
   get_vmi_state(LD->query, &state);
+  tmp_buffer outer_args;
+  initBuffer(&outer_args);
+  get_outer_pending_args((Buffer)&outer_args);
 
   { TrailEntry tb = tBase;
     Word gb = gBase;
@@ -6160,7 +6210,7 @@ grow_stacks(DECL_LD size_t l, size_t g, size_t t)
     }
 
     gBase++; gb++;
-    update_stacks(&state, lb, gb, tb);
+    update_stacks(&state, (Buffer)&outer_args, lb, gb, tb);
     gBase--; gb--;
 
     LD->stacks.local.max  = addPointer(LD->stacks.local.base,  lsize);
@@ -6206,6 +6256,7 @@ grow_stacks(DECL_LD size_t l, size_t g, size_t t)
 	  gBase--;
 	});
   restore_vmi_state(&state);
+  discardBuffer(&outer_args);
   unblockGC(0);
   unblockSignals(&mask);
   leaveGC();

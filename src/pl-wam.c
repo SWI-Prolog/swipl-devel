@@ -1442,9 +1442,7 @@ callBreakHook(DECL_LD LocalFrame frame, Choice bfr,
 
   *pop = 0;
   if (op == B_UNIFY_VAR || op == B_UNIFY_FIRSTVAR)
-  { LD->slow_unify = true;
-    goto default_action;
-  }
+    goto default_action;		/* D_BREAK sets slow_unify */
   proc = _PL_predicate("break_hook", 7, "prolog",
 		       &GD->procedures.prolog_break_hook7);
   if ( !getProcDefinition(proc)->impl.any.defined )
