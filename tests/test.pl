@@ -294,6 +294,20 @@ depth_limit(ndet-1) :-
     L = [5, depth_limit_exceeded].
 depth_limit(fail-1) :-
     \+ call_with_depth_limit(dl_fail(2), 10, _).
+depth_limit(level-1) :-			% levels are computed lazily
+    level_parent(L0, L),
+    L =:= L0+1.
+
+level_parent(L0, L) :-
+    prolog_current_frame(F),
+    prolog_frame_attribute(F, level, L0),
+    level_child(L),
+    true.
+
+level_child(L) :-
+    prolog_current_frame(F),
+    prolog_frame_attribute(F, level, L),
+    true.
 
 
                  /*******************************

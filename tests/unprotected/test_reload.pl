@@ -53,6 +53,15 @@ test_reload :-
     run_tests([ reconsult
               ]).
 
+%!  reload_and_gc(+File, +Version) is det.
+%
+%   Reload File and reclaim the old clauses.  The goals running the old
+%   clauses must keep them.
+
+reload_and_gc(File, Version) :-
+    reload(File, Version),
+    garbage_collect_clauses.
+
 %!  reload(+File, +Version) is det.
 %
 %   Reload file in given Version, but  pretending we are loading the
@@ -103,6 +112,10 @@ test(add_clause_running, Xs == [1,2]) :- % logical update view
                  ;   true
                  )
                ), Xs).
+test(running_clause_gc, L == [old,old,old,new,new]) :-
+    reload(running_clause_gc, 1),               % loop2/2 runs its clause
+    length(L, 5),                               % after it was reloaded,
+    running_clause_gc:loop(5, L).               % selected by S_LIST
 test(del_clause, all(X == [a,c])) :-
     reload(del_clause, 1),
     reload(del_clause, 2),

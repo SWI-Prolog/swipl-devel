@@ -558,21 +558,35 @@ push_fli_frame(DECL_LD FliFrame ffr)
   fli_context = ffr;
 }
 
+#ifdef O_DEBUGGER
+/* vmi_fopen_debug() is the debug mode part of vmi_fopen(), kept out of
+   line so the common case is inlined.
+*/
+
+#define vmi_fopen_debug(fr, def) LDFUNC(vmi_fopen_debug, fr, def)
+
+static FliFrame
+vmi_fopen_debug(DECL_LD LocalFrame fr, Definition def)
+{ lTop = (LocalFrame)argFrameP(fr, def->functor->arity);
+  BFR = newChoice(CHP_DEBUG, fr);
+  return (FliFrame)lTop;
+}
+#endif
+
 #define vmi_fopen(fr, def) LDFUNC(vmi_fopen, fr, def)
 
-static void
+static inline void
 vmi_fopen(DECL_LD LocalFrame fr, Definition def)
 { FliFrame ffr;
 
+  setGenerationFrame(fr);
+
 #ifdef O_DEBUGGER
-  if ( debugstatus.debugging )
-  { lTop = (LocalFrame)argFrameP(fr, def->functor->arity);
-    BFR = newChoice(CHP_DEBUG, fr);
-    ffr = (FliFrame)lTop;
-  } else
+  if ( unlikely(debugstatus.debugging) )
+    ffr = vmi_fopen_debug(fr, def);
+  else
 #endif
-  { ffr = (FliFrame)argFrameP(fr, def->functor->arity);
-  }
+    ffr = (FliFrame)argFrameP(fr, def->functor->arity);
 
 #if O_DEBUG
   if ( exception_term )
@@ -1813,6 +1827,28 @@ getProcDefinedDefinition(DECL_LD Definition def)
 #endif
 
   return def;
+}
+
+
+/* computeLevelFrame() computes the level of a frame that has no valid
+   level (see setLevelFrame()).  We walk to the nearest ancestor that has
+   one and set the level of the frames in between.  A frame without
+   ancestors is at level 0.
+*/
+
+unsigned int
+computeLevelFrame(LocalFrame fr)
+{ size_t n = 0;
+  LocalFrame f;
+
+  for(f = fr; f && isoff(f, FR_LEVEL); f = parentFrame(f))
+    n++;
+
+  unsigned int level = (f ? f->level+1 : 0) + (unsigned int)n - 1;
+  for(f = fr; n-- > 0; f = parentFrame(f), level--)
+    setLevelFrame(f, level);
+
+  return fr->level;
 }
 
 
@@ -3122,18 +3158,18 @@ PL_open_query(Module ctx, int flags, Procedure proc, term_t args)
   top->programPointer= NULL;
   top->clause        = &GD->clauses.top_cref;
 #ifdef O_PROFILE
-  if ( LD->profile.active )
-    top->prof_node = profCall(top->predicate);
-  else
-    top->prof_node = NULL;
 #endif
   if ( environment_frame )
   { setNextFrameFlags(top, environment_frame);
     clear(top, FR_INRESET);		/* shift/1 can't pass callbacks */
   } else
   { top->flags	     = FR_MAGIC;
-    top->level	     = 0;
+    setLevelFrame(top, 0);
   }
+#ifdef O_PROFILE
+  if ( LD->profile.active )
+    setProfNodeFrame(top, profCall(top->predicate));
+#endif
   fr                 = &qf->frame;
   IS_WORD_ALIGNED(fr);
   fr->parent         = top;

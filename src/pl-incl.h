@@ -1184,6 +1184,7 @@ with one operation, it turns out to be faster as well.
 
 #define DDI_MARKING		0x0001	 /* Actively using the DDI */
 #define DDI_INTERVALS		0x0002	 /* DDI collects an interval */
+#define DDI_KEEP_ALL		0x0004	 /* A goal of unknown generation */
 
 /* Flags on module.  Most of these flags are copied to the read context
    in pl-read.c.
@@ -1252,11 +1253,15 @@ Macros for environment frames (local stack frames)
 #define FR_DETGUARD		(0x1000) /* Frame is guarded for determinism */
 #define FR_DETGUARD_SET		(0x2000) /* Flag was set on this frame */
 #define FR_TBL_RESUMED		(0x4000) /* Resumed by tabling: no cut */
+#define FR_PROF_NODE		(0x8000) /* fr->prof_node is valid */
 #define FR_WATCHED (FR_CLEANUP|FR_NOTIFY)
 
-#define FR_MAGIC_MASK		(0xffff0000)
+#define FR_LEVEL		(0x00010000) /* fr->level is valid */
+#define FR_GEN			(0x00020000) /* fr->generation is valid */
+
+#define FR_MAGIC_MASK		(0xfffc0000)
 #define FR_MAGIC_MASK2		(0xfff00000)
-#define FR_MAGIC		(0xc9d50000)
+#define FR_MAGIC		(0xc9d40000)
 
 #define isFrame(fr)		(((fr)->flags&FR_MAGIC_MASK) == FR_MAGIC)
 #define wasFrame(fr)		(((fr)->flags&FR_MAGIC_MASK2) == \
@@ -1267,8 +1272,20 @@ Macros for environment frames (local stack frames)
 #define VAROFFSET(var)		((var)+(ARGOFFSET/sizeof(word)))
 #define VARNUM(i)		((int)((i) - (ARGOFFSET / (int) sizeof(word))))
 
-#define setLevelFrame(fr, l)	do { (fr)->level = (l); } while(0)
-#define levelFrame(fr)		((fr)->level)
+/* The level (depth) of a frame is only valid if FR_LEVEL is set.  A new
+   frame does not compute it: setNextFrameFlags() clears FR_LEVEL and
+   levelFrame() computes it from the parent frames when needed.  Last
+   calls keep FR_LEVEL and the level.  In debug mode and with a depth
+   limit all calls take depart_alerted.  This computes the level of a
+   new frame and increments the level of a frame that is reused by a
+   last call, so recursion through last calls counts as before.  Other
+   last calls are not counted.
+*/
+#define setLevelFrame(fr, l) \
+	do { (fr)->level = (l); setLocal(fr, FR_LEVEL); } while(0)
+#define levelFrame(fr) \
+	(ison(fr, FR_LEVEL) ? (fr)->level : computeLevelFrame(fr))
+COLD unsigned int computeLevelFrame(LocalFrame fr);
 #define argFrameP(f, n)		((Word)((f)+1) + (n))
 #define argFrame(f, n)		(*argFrameP((f), (n)) )
 #define varFrameP(f, n)		((Word)(f) + (n))
@@ -1315,40 +1332,67 @@ typedef struct lgen_t
   uint32_t	gen_u;
 } lgen_t;
 
-#define generationFrame(f) \
+#define generationFrameVal(f) \
 	((gen_t)(f)->generation.gen_u<<32 | (gen_t)(f)->generation.gen_l)
 #define setGenerationFrameVal(f, g) \
 	do { gen_t __gen = (g); \
 	     (f)->generation.gen_u = (uint32_t)(__gen>>32); \
 	     (f)->generation.gen_l = (uint32_t)(__gen); \
+	     setLocal(f, FR_GEN); \
 	   } while(0)
 #else
 typedef uint64_t lgen_t;
-#define generationFrame(f)	((f)->generation)
+#define generationFrameVal(f)	((f)->generation)
 #define setGenerationFrameVal(f, gen) \
-	do { (f)->generation = (gen); } while(0)
+	do { (f)->generation = (gen); setLocal(f, FR_GEN); } while(0)
 #endif
 
+/* The generation of a frame is only valid if FR_GEN is set.  It is set
+   by the supervisors that select clauses based on the generation and
+   the ones that create a clause choicepoint, by foreign predicates and
+   on the slow (alerted) call path.  A new frame and a last call clear
+   it, so clauses selected by the dedicated supervisors (S_TRUSTME,
+   S_LIST, head selection leaves without alternatives) run without a
+   generation.  Such a frame reports the current generation.  Clause
+   GC keeps all erased clauses of its predicate (see DDI_KEEP_ALL).
+*/
+#define generationFrame(f) \
+	(ison(f, FR_GEN) ? generationFrameVal(f) : global_generation())
+
 #define FR_LCO_CLEAR	(FR_SKIPPED|FR_WATCHED|FR_CAUGHT|\
-			 FR_HIDE_CHILDS|FR_CLEANUP|FR_SSU_DET|FR_TBL_RESUMED)
+			 FR_HIDE_CHILDS|FR_CLEANUP|FR_SSU_DET|FR_TBL_RESUMED|\
+			 FR_PROF_NODE|FR_GEN)
+
+/* The profiler node of a frame is only valid if FR_PROF_NODE is set.
+   Creating a frame or calling in an existing one (last call) clears the
+   flag through the masks above, so the call path does not need to
+   reset fr->prof_node.
+*/
+#ifdef O_PROFILE
+#define profNodeFrame(fr) \
+	(ison(fr, FR_PROF_NODE) ? (fr)->prof_node : NULL)
+#define setProfNodeFrame(fr, node) \
+	do { (fr)->prof_node = (node); setLocal(fr, FR_PROF_NODE); } while(0)
+#endif
 #define FR_CLEAR_NEXT	(FR_LCO_CLEAR|FR_DET|FR_DETGUARD)
 #define FR_CLEAR_ALWAYS (FR_CONTEXT|FR_DETGUARD_SET)
-#define FR_CLEAR_FLAGS	(FR_CLEAR_NEXT|FR_CLEAR_ALWAYS)
+#define FR_CLEAR_FLAGS	(FR_CLEAR_NEXT|FR_CLEAR_ALWAYS|FR_LEVEL)
 
 #define setNextFrameFlags(next, fr) \
 	do \
-	{ (next)->level = (fr)->level+1; \
-	  (next)->flags = ((fr)->flags) & ~FR_CLEAR_FLAGS; \
+	{ (next)->flags = ((fr)->flags) & ~FR_CLEAR_FLAGS; \
 	} while(0)
 
 #define lcoSetNextFrameFlags2(next, fr) \
 	do \
-	{ (next)->level = (fr)->level+1; \
-	  (next)->flags = ((fr)->flags) & ~(FR_LCO_CLEAR|FR_CLEAR_ALWAYS); \
+	{ (next)->flags = ((fr)->flags) & ~(FR_LCO_CLEAR|FR_CLEAR_ALWAYS| \
+					  FR_LEVEL); \
 	} while(0)
 
 #define lcoSetNextFrameFlags(fr) \
-	lcoSetNextFrameFlags2(fr,fr)
+	do \
+	{ (fr)->flags = ((fr)->flags) & ~(FR_LCO_CLEAR|FR_CLEAR_ALWAYS); \
+	} while(0)
 
 /* For a tail call we must not clear FR_CONTEXT.  The combination
  * of FR->context and FR_CONTEXT is always correct.
@@ -1356,8 +1400,7 @@ typedef uint64_t lgen_t;
 
 #define tcallSetNextFrameFlags(fr) \
 	do \
-	{ (fr)->level = (fr)->level+1; \
-	  (fr)->flags = ((fr)->flags) & ~(FR_LCO_CLEAR|FR_DETGUARD_SET); \
+	{ (fr)->flags = ((fr)->flags) & ~(FR_LCO_CLEAR|FR_DETGUARD_SET); \
 	} while(0)
 
 #define setFramePredicate(fr, def) \

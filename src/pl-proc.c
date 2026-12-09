@@ -3830,9 +3830,25 @@ ddi_add_access_gen(DirtyDefInfo ddi, gen_t access)
   }
 }
 
+/* ddi_keep_all() is used for a goal whose generation is unknown (see
+   generationFrame()).  Such a goal may access any clause of the
+   predicate, so we keep all of them.
+*/
+
+void
+ddi_keep_all(DirtyDefInfo ddi)
+{ if ( ison(ddi, DDI_MARKING) && isoff(ddi, DDI_KEEP_ALL) )
+  { PL_LOCK(L_CGCGEN);
+    set(ddi, DDI_KEEP_ALL);
+    PL_UNLOCK(L_CGCGEN);
+  }
+}
+
 bool
 ddi_is_garbage(DirtyDefInfo ddi, gen_t start, Buffer tr_starts, Clause cl)
 { assert(ison(ddi, DDI_MARKING));
+  if ( ison(ddi, DDI_KEEP_ALL) )
+    return false;
 				/* A clause erased at `start` is invisible */
 				/* at `start` (GLOBALLY_VISIBLE_CLAUSE()) */
   if ( cl->generation.erased > start )
@@ -3875,6 +3891,9 @@ ddi_is_garbage(DirtyDefInfo ddi, gen_t start, Buffer tr_starts, Clause cl)
 static gen_t
 ddi_oldest_generation(DirtyDefInfo ddi)
 { gen_t oldest = GEN_MAX;
+
+  if ( ison(ddi, DDI_KEEP_ALL) )
+    return 0;
 
   if ( isoff(ddi, DDI_INTERVALS) )
   { int i;
@@ -4121,6 +4140,15 @@ local_add_access_gen(DECL_LD TablePP ddis, Definition def, gen_t gen)
     ddi_add_access_gen(ddi, gen);
 }
 
+#define local_keep_all(ddis, def) LDFUNC(local_keep_all, ddis, def)
+static void
+local_keep_all(DECL_LD TablePP ddis, Definition def)
+{ DirtyDefInfo ddi;
+
+  if ( is_pointer_like_def(def) && (ddi=lookupHTablePP(ddis, def)) )
+    ddi_keep_all(ddi);
+}
+
 #define markLocalPredicateAccess(ddis) \
 	LDFUNC(markLocalPredicateAccess, ddis)
 
@@ -4134,7 +4162,11 @@ markLocalPredicateAccess(DECL_LD TablePP ddis)
   { LocalFrame fr = (LocalFrame)current;
 
     if ( isFrame(fr) )
-      local_add_access_gen(ddis, fr->predicate, generationFrame(fr));
+    { if ( ison(fr, FR_GEN) )
+	local_add_access_gen(ddis, fr->predicate, generationFrameVal(fr));
+      else
+	local_keep_all(ddis, fr->predicate);	/* see generationFrame() */
+    }
   }
 
   for(size_t i=1; i<=refs->top; i++)

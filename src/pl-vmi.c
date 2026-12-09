@@ -138,8 +138,12 @@ Virtual machine instruction names.  Prefixes:
 
 /* Note that lTop can be > lMax when calling ENSURE_LOCAL_SPACE() */
 
+/* lacksLocalSpace() is !hasLocalSpace(), also if lTop is above lMax */
+#define lacksLocalSpace(bytes) \
+	((char*)lMax - (char*)lTop < (ssize_t)(bytes))
+
 #define ENSURE_LOCAL_SPACE(bytes, ifnot) \
-	if ( unlikely(lTop > lMax || !hasLocalSpace(bytes)) ) \
+	if ( unlikely(lacksLocalSpace(bytes)) ) \
 	{ boolex_t rc; \
 	  SAVE_REGISTERS(QID); \
 	  rc = growLocalSpace(bytes, ALLOW_SHIFT); \
@@ -429,7 +433,7 @@ VMH(retry, 0, (), ())
     rframe->clause = NULL;
     environment_frame = FR = rframe;
     DEF = FR->predicate;
-    clearLocal(FR, FR_SKIPPED);
+    clearLocal(FR, FR_SKIPPED|FR_PROF_NODE|FR_GEN|FR_LEVEL);
     exception_term = 0;
 
     VMH_GOTO(depart_or_retry_continue);
@@ -2074,12 +2078,7 @@ VMH(normal_call_grow, 0, (), ())
 END_VMH
 
 VMH(depart_or_retry_continue, 0, (), ())
-{
-  setGenerationFrame(FR);
-#ifdef O_PROFILE
-  FR->prof_node = NULL;
-#endif
-  LD->statistics.inferences++;
+{ LD->statistics.inferences++;
 
 #ifdef O_DEBUGLOCAL
 { Word ap = argFrameP(FR, DEF->functor->arity);
@@ -2098,9 +2097,20 @@ VMH(depart_or_retry_continue, 0, (), ())
 }
 END_VMH
 
+/* LEVEL_MODE() is true if depart_alerted maintains the level of frames
+   (see setLevelFrame()).
+*/
+#define LEVEL_MODE() (LD->alerted & (ALERT_DEPTHLIMIT|ALERT_DEBUG))
+#define UNDO_LEVEL_UPDATE() \
+	do \
+	{ if ( LEVEL_MODE() && ison(FR, FR_LEVEL) ) \
+	    FR->level--; \
+	} while(0)
+
 VMH(depart_alerted, 0, (), ())
 {					/* play safe */
   lTop = (LocalFrame) argFrameP(FR, DEF->functor->arity);
+  setGenerationFrame(FR);
   PC = DEF->codes;
 
 				      /* we need the autoloader and get back */
@@ -2147,11 +2157,17 @@ VMH(depart_alerted, 0, (), ())
     setGenerationFrame(FR);	/* see the database as the undo left it */
   }
 
-  Profile(FR->prof_node = profCall(DEF));
+  Profile(setProfNodeFrame(FR, profCall(DEF)));
   Coverage(FR, CALL_PORT);
 
 #ifdef O_LIMIT_DEPTH
-  { size_t depth = levelFrame(FR);
+  if ( LEVEL_MODE() )
+  { size_t depth;			/* see setLevelFrame() */
+
+    if ( ison(FR, FR_LEVEL) )		/* last call */
+      depth = ++FR->level;
+    else
+      depth = computeLevelFrame(FR);
 
     if ( depth > LD->depth_info.reached )
       LD->depth_info.reached = depth;
@@ -2188,9 +2204,10 @@ VMH(depart_alerted, 0, (), ())
     { setFramePredicate(FR, DEF);
       setGenerationFrame(FR);
 #ifdef O_PROFILE
-      if ( FR->prof_node )
+      if ( profNodeFrame(FR) )
 	profSetHandle(FR->prof_node, DEF);
 #endif
+      UNDO_LEVEL_UPDATE();		/* we pass the level update again */
       VMH_GOTO(depart_or_retry_continue);
     }
     setLocal(FR, FR_INBOX);
@@ -2243,7 +2260,6 @@ VMI(I_DEPART, VIF_BREAK, 1, (CA1_LPROC))
     DEF = proc->definition;
     if ( ison(DEF, P_TRANSPARENT) )
     { FR->context = contextModule(FR); /* must be  before setting FR_CONTEXT */
-      FR->level++;
       FR->flags = ((FR->flags & ~(FR_LCO_CLEAR|FR_CLEAR_ALWAYS)) | FR_CONTEXT);
     } else
     { lcoSetNextFrameFlags(FR);
@@ -2420,7 +2436,7 @@ VMH(exit_watched, 0, (), ())
   leaveDefinition(DEF);			/* dynamic pred only */
   lTop = FR;
   RETURN_TO_PARENT();
-  Profile(profResumeParent(FR->prof_node));
+  Profile(profResumeParent(profNodeFrame(FR)));
   SAVE_REGISTERS(QID);
   frameFinished(leave, FINISH_EXIT);
   LOAD_REGISTERS(QID);
@@ -2432,7 +2448,7 @@ VMH(exit_watched, 0, (), ())
 END_VMH
 
 VMH(exit_profile, 0, (), ())
-{ Profile(profResumeParent(FR->prof_node));
+{ Profile(profResumeParent(profNodeFrame(FR)));
   NEXT_INSTRUCTION;
 }
 END_VMH
@@ -2540,7 +2556,7 @@ VMI(I_EXITQUERY, 0, 0, ())
   { LocalFrame parent = parentFrame(FR);
 
     if ( parent )
-      profResumeParent(parent->prof_node);
+      profResumeParent(profNodeFrame(parent));
     else
       profResumeParent(NULL);
   }
@@ -2745,7 +2761,6 @@ VMI(I_LCALL, 0, 1, (CA1_LPROC))
 
   if ( ison(DEF, P_TRANSPARENT) )
   { FR->context = ctx0;
-    FR->level++;
     clearLocal(FR, FR_CLEAR_NEXT);
     setLocal(FR, FR_CONTEXT);
   } else
@@ -3529,11 +3544,13 @@ VMI(S_VIRGIN, 0, 0, ())
     setFramePredicate(FR, DEF);
     setGenerationFrame(FR);
 #ifdef O_PROFILE
-    if ( FR->prof_node )
+    if ( profNodeFrame(FR) )
       profSetHandle(FR->prof_node, DEF);
 #endif
     if ( DEF->impl.any.defined )
+    { UNDO_LEVEL_UPDATE();		/* we pass depart_alerted again */
       VMH_GOTO(depart_or_retry_continue);
+    }
 #ifdef O_PLMT
   } else if ( ison(DEF, P_THREAD_LOCAL) )
   { DEF = getLocalProcDefinition(DEF);
@@ -3639,6 +3656,7 @@ VMI(S_STATIC, 0, 0, ())
   struct clause_choice chp;
   Word ltop;
 
+  setGenerationFrame(FR);
   ARGP = argFrameP(FR, 0);
 
   DEBUG(9, Sdprintf("Searching clause ... "));
@@ -3859,6 +3877,7 @@ setStartOfVMI().
 VMI(S_CALLWRAPPER, 0, 3, (CA1_CLAUSEREF,CA1_DATA,CA1_DATA))
 { ClauseRef cref = code2ptr(ClauseRef, *PC);
 
+  setGenerationFrame(FR);
   PC += 3;
   ARGP = argFrameP(FR, 0);
   FR->predicate = DEF = cref->value.clause->predicate;
@@ -3881,6 +3900,7 @@ When debugging we always use the wrapper, so ports are as before.
 VMI(S_TABLED, 0, 3, (CA1_CLAUSEREF,CA1_DATA,CA1_DATA))
 { atom_t clref;
 
+  setGenerationFrame(FR);
   if ( unlikely(debugstatus.debugging) )
     VMI_GOTO(S_CALLWRAPPER);
 
@@ -3925,7 +3945,7 @@ there if a break point replaced it (D_BREAK).
 	UMODE = uread; \
 	CL    = cref; \
 	lTop  = (LocalFrame)(argFrameP(FR, 0) + cref->value.clause->variables); \
-	if ( unlikely(lTop > lMax || !hasLocalSpace(LOCAL_MARGIN)) ) \
+	if ( unlikely(lacksLocalSpace(LOCAL_MARGIN)) ) \
 	{ boolex_t rc; \
 	  SAVE_REGISTERS(QID); \
 	  rc = growLocalSpace(LOCAL_MARGIN, ALLOW_SHIFT); \
@@ -4117,6 +4137,7 @@ VMI(S_HSEL_TRY, 0, 3, (CA1_CLAUSEREF, CA1_CLAUSEREF, CA1_INTEGER))
 
   chp.cref = code2ptr(ClauseRef, PC[1]);
   chp.key  = mkHselKey(PC[2]);	/* remaining candidates */
+  setGenerationFrame(FR);		/* see next_clause_hsel() */
   ARGP  = argFrameP(FR, 0);
   UMODE = uread;
   CL    = cref;
@@ -5233,7 +5254,8 @@ to the I_FCALLNDETVA (PC -= 4);
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 VMI(I_FOPENNDET, 0, 0, ())
-{ FNDET_CONTEXT.control   = FRG_FIRST_CALL;
+{ setGenerationFrame(FR);
+  FNDET_CONTEXT.control   = FRG_FIRST_CALL;
   FNDET_CONTEXT.context   = 0L;
   FNDET_CONTEXT.predicate = DEF;
 
@@ -5866,6 +5888,7 @@ VMH(b_throw_unwind_debug, 4, (term_t, Stack, bool, int), (catchfr_ref, outofstac
 	  LOAD_REGISTERS(QID);
 	  DEF = FR->predicate;
 	  FR->clause = NULL;
+	  clearLocal(FR, FR_PROF_NODE|FR_GEN|FR_LEVEL);
 	  VMH_GOTO(depart_or_retry_continue);
 	case PL_TRACE_ACTION_ABORT:
 	  THROW_EXCEPTION;
@@ -6284,7 +6307,8 @@ VMH(i_metacall_common, 3, (Word, int, bool), (a, callargs, is_call0))
 	NFR->parent	  = FR;
 	NFR->programPointer = PC;
 #ifdef O_PROFILE
-	NFR->prof_node      = FR->prof_node;
+	if ( ison(FR, FR_PROF_NODE) )
+	  setProfNodeFrame(NFR, FR->prof_node);
 #endif
 #ifdef O_LOGICAL_UPDATE
 	cl->generation.erased = GEN_INFINITE;
@@ -6631,7 +6655,8 @@ achieve thread-safe deletion of answer tries.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 VMI(S_TRIE_GEN, 0, 0, ())
-{ Word tp = argFrameP(FR, 0);
+{ setGenerationFrame(FR);
+  Word tp = argFrameP(FR, 0);
   atom_t dbref;
   Clause cl;
 
@@ -7516,7 +7541,7 @@ next_choice:
 	{ case PL_TRACE_ACTION_RETRY:
 	    environment_frame = FR;
 	    DEF = FR->predicate;
-	    clearLocal(FR, FR_CAUGHT|FR_SKIPPED);
+	    clearLocal(FR, FR_CAUGHT|FR_SKIPPED|FR_PROF_NODE|FR_GEN|FR_LEVEL);
 	    VMH_GOTO(depart_or_retry_continue);
 	  case PL_TRACE_ACTION_ABORT:
 	    THROW_EXCEPTION;
@@ -7833,8 +7858,8 @@ VMH(debug_redo_continue, 1, (int), (action))
     case PL_TRACE_ACTION_RETRY:
       if ( LD->trace.yield.redo.is_jump )
 	TRACE_RETRY;
-      else
-	VMH_GOTO(depart_or_retry_continue);
+      clearLocal(FR, FR_PROF_NODE|FR_GEN|FR_LEVEL);
+      VMH_GOTO(depart_or_retry_continue);
     case PL_TRACE_ACTION_ABORT:
       THROW_EXCEPTION;
     case PL_TRACE_ACTION_YIELD:

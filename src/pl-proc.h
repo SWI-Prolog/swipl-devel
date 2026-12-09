@@ -168,6 +168,7 @@ bool		setThreadLocalDefinition(Definition def, bool isdyn);
 bool		setAttrDefinition(Definition def, uint64_t attr, bool val);
 bool		PL_meta_predicate(predicate_t def, const char*);
 void		ddi_add_access_gen(DirtyDefInfo ddi, gen_t access);
+void		ddi_keep_all(DirtyDefInfo ddi);
 bool		ddi_contains_gen(DirtyDefInfo ddi, gen_t access);
 bool		ddi_is_garbage(DirtyDefInfo ddi,
 			       gen_t start, Buffer tr_starts,

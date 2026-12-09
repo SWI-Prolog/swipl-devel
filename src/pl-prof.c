@@ -1711,6 +1711,7 @@ prof_clear_environments(DECL_LD LocalFrame fr)
     LD->gc._local_frames++;
 
     fr->prof_node = NULL;
+    clear(fr, FR_PROF_NODE);
 
     if ( fr->parent )
       fr = fr->parent;

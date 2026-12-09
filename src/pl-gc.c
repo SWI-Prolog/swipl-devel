@@ -6632,9 +6632,10 @@ markPredicatesInEnvironments(PL_local_data_t *ld, void *ctx)
 
       if ( is_pointer_like(def) &&
 	   (ddi=lookupHTablePP(GD->procedures.dirty, def)) )
-      { gen_t gen = generationFrame(fr);
-
-	ddi_add_access_gen(ddi, gen);
+      { if ( ison(fr, FR_GEN) )
+	  ddi_add_access_gen(ddi, generationFrameVal(fr));
+	else
+	  ddi_keep_all(ddi);		/* see generationFrame() */
       }
     }
   }
