@@ -428,6 +428,33 @@ Ciao's (4.7 against 3.7 on nreverse).
      timed groups of pairs, 4 the chains.  The fused instructions are
      not part of the VM signature, so `.qlf` files are compatible
      between levels.
+   * Done: no AGC marking for atoms from clause code (2026-12-09,
+     25c9a981f).  `H_ATOM`, `B_ATOM`, `L_ATOM` and `T_ATOM` called
+     `pushVolatileAtom()`, a store into `LD` and a test of
+     `GD->atoms.gc_active`, to protect the atom from a running AGC that
+     had already scanned the stack.  That is not needed: the clause
+     (also a compiled trie) holds a reference to its atoms and is only
+     freed after no frame runs it.  If AGC runs at that moment,
+     `PL_unregister_atom()` marks the atom; otherwise AGC starts later
+     and finds the atom on the stacks.  Instructions: −0.49% geomean
+     (46 programs; query −1.9%, chat_parser −1.6%, nlp −1.6%, xref
+     −1.3%; the atom instructions are 1.65% of the executed VMIs, up
+     to 7% in query).
+     - `pushVolatileAtom()` also overwrote `LD->atoms.unregistering`,
+       the slot through which `PL_unregister_atom()` protects an atom
+       from an AGC that starts during the decrement.  Without these
+       calls the last unregistered atom stayed in the slot and
+       survived the next AGC (found by `xpce:object_reference`).
+       `PL_unregister_atom()` now clears the slot if AGC is still not
+       running after the decrement.
+     - A stress test (`tmp/agc-stress/stress.pl`: atoms only
+       referenced by a clause reach the stack through the head and
+       body, the clause is retracted and freed while another thread
+       runs AGC continuously) passes, but also passes when the marking
+       in `PL_unregister_atom()` is removed: it does not hit the
+       window.  The change rests on the argument above.
+     - `H_ATOM` still ends in `VMH_GOTO(h_const)`, so it still cannot
+       be the first instruction of a fused chain.
    * Done instead: an instruction per arithmetic comparison
      (`A_LT_VV` ... `A_NE_VI`), removing the `switch` on the operator
      (326c5a33c): −0.41% geomean, sendmore −5.5%, tak −2.6%.  The VM

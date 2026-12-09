@@ -185,10 +185,13 @@ concurrently with atom garbage collection.
 
 Atom-GC asynchronously walks  the  stacks  of   all  threads  and  marks
 everything  that  looks  `atom-like',   i.e.,    our   collector   is  a
-`conservative' collector. While agc is running the VM will mark atoms as
-it pushes them onto the stacks. See e.g.,   the H_ATOM VMI. An atom that
-is unregistered (PL_unregister_atom()) just before   AGC  starts may not
-get marked this way. This is fixed by setting LD->atoms.unregistering.
+`conservative' collector. While agc is running, code that pushes an
+atom that is not otherwise protected marks it (pushVolatileAtom()).
+Atoms in clause code are protected by the clause; PL_unregister_atom()
+marks them if the clause is freed while AGC is running (see the H_ATOM
+VMI). An atom that is unregistered (PL_unregister_atom()) just before
+AGC starts may not get marked this way. This is fixed by setting
+LD->atoms.unregistering.
 
 Note that threads can mark their atoms and continue execution because:
 
@@ -2978,8 +2981,10 @@ collection afterwards.  So, basically we must do something like this:
 
 But, this fails because AGC might kick in between agc_running was tested
 false the atomic decrement. This is  fixed   by  putting the atom we are
-unregistering  in  LD->atoms.unregistered  and  mark    this  atom  from
-markAtomsOnStacks().
+unregistering  in  LD->atoms.unregistering  and  mark  this  atom  from
+markAtomsOnStacks().  If AGC is still not running after the decrement,
+no AGC can have missed it and we clear LD->atoms.unregistering again;
+otherwise the atom would survive the next AGC.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -3027,6 +3032,7 @@ unregister_atom(volatile Atom p)
 #endif
   } else			/* no AGC in progress */
   { unsigned int oldref;
+    atom_t published = 0;
 
 #ifdef O_DEBUG_ATOMGC
     if ( atomLogFd && tracking(p) )
@@ -3042,7 +3048,7 @@ unregister_atom(volatile Atom p)
       { GET_LD
 
         if ( HAS_LD )
-	  LD->atoms.unregistering = p->atom;
+	  LD->atoms.unregistering = published = p->atom;
 	if ( !ATOM_IS_LOCAL(newref) )	/* local atoms are not counted */
 	{ ATOMIC_INC(&GD->atoms.unregistered);
 	  add_type_units(p);
@@ -3050,6 +3056,13 @@ unregister_atom(volatile Atom p)
 	}
       }
     } while( !COMPARE_AND_SWAP_UINT(&p->references, oldref, newref) );
+
+					/* No AGC started before the */
+    if ( published &&			/* decrement: it need not mark */
+	 !LOAD_SEQ_CST(GD->atoms.gc_active) )
+    { GET_LD
+      COMPARE_AND_SWAP_ATOM(&LD->atoms.unregistering, published, 0);
+    }
   }
 
   if ( unlikely(ATOM_REF_COUNT(newref) == ATOM_REF_COUNT((unsigned int)-1)) )

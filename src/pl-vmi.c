@@ -489,9 +489,15 @@ END_VMI
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 H_ATOM is used for an atom in the head of the clause. ARGP points to the
 current argument to be matched. ARGP is   derefenced  and unified with a
-constant argument. This is the same as   H_SMALLINT, except that we must
-mark atoms if AGC is in progress because the AGC marker may already have
-visited our stack.
+constant argument. This is the same as H_SMALLINT.
+
+Atoms in clause code need not be marked for a running AGC as we push
+them (pushVolatileAtom()): the clause holds a reference to its atoms
+(register_clause_symbols()) and a clause is only freed after no frame
+runs it.  If AGC runs when the clause is freed, PL_unregister_atom()
+marks the atom.  Otherwise AGC starts later and finds the atom on the
+stacks.  This also applies to B_ATOM, L_ATOM and T_ATOM: compiled tries
+are clauses that own their atoms.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 VMI(H_ATOM, 0, 1, (CA1_DATA))
@@ -499,7 +505,6 @@ VMI(H_ATOM, 0, 1, (CA1_DATA))
   IF_WRITE_MODE_GOTO(B_ATOM);
 
   c = code2atom(*PC++);
-  pushVolatileAtom(word2atom(c));
   VMH_GOTO(h_const, c);
 }
 END_VMI
@@ -995,8 +1000,7 @@ this is above the stack anyway.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 VMI(B_ATOM, VIF_LCO, 1, (CA1_DATA))
-{ word c = code2atom(*PC++);
-  pushVolatileAtom(word2atom(c));
+{ word c = code2atom(*PC++);			/* see H_ATOM about AGC */
   *ARGP++ = c;
   NEXT_INSTRUCTION;
 }
@@ -2712,8 +2716,7 @@ END_VMI
 
 VMI(L_ATOM, 0, 2, (CA1_FVAR,CA1_DATA))
 { Word v1 = varFrameP(FR, (size_t)*PC++);
-  word  c = code2atom(*PC++);
-  pushVolatileAtom(word2atom(c));
+  word  c = code2atom(*PC++);		/* see H_ATOM about AGC */
   *v1 = c;
   NEXT_INSTRUCTION;
 }
@@ -7465,8 +7468,7 @@ END_VMI
 VMI(T_ATOM, 0, 1, (CA1_DATA))
 { atom_t c = code2atom(*PC++);
   DEBUG(MSG_TRIE_VM, Sdprintf("T_ATOM %s\n", PL_atom_chars(c)));
-  pushVolatileAtom(c);
-  VMH_GOTO(t_const, c);
+  VMH_GOTO(t_const, c);			/* see H_ATOM about AGC */
 }
 END_VMI
 
