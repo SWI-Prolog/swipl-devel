@@ -455,6 +455,49 @@ Open:
   - `==`/`\==` between two head variables and type tests on bodies
     that bind first (`X = f(Y), atom(Y)`) are not scanned.
 
+## 12a. Arithmetic guards (L2)
+
+Comparisons that start a body are tests too: `A_LT_VV` .. `A_EQ_VI`
+(`<`, `>`, `=<`, `>=`, `=\=`, `=:=` between two variables, or a
+variable and a small integer), rendered as `Path-cmp(Op, Value)`.
+The value of a two-variable comparison is the path of the second
+variable.  Order matters because arithmetic raises errors: after the
+first arithmetic guard only comparisons on the same paths are
+scanned, and a type guard after an arithmetic guard ends the scan.
+A clause excluded by `X > 0` would otherwise lose the type error for
+`X = a`.
+
+The tree gets a node `S_HSEL_CMP_VI(Path, Int, Ord, True/False,
+Other)` or `S_HSEL_CMP_VV(Path1, Path2, ...)`.  When both operands
+are tagged integers it compares them and jumps to the true or false
+child; otherwise (unbound, float, bigint, expression, ...) it goes to
+*other*, which keeps the clauses as before, so floats, errors and
+evaluation stay with the clause body.  Each node carries up to eight
+*facts* (path, value, set of orderings) from the comparisons above
+it.  They decide later guards (`N =< 5` false decides `N >= 6`) and
+mark a clause dead when its guard is certainly false.  A switch key
+that is a small integer decides `cmp` tests on that path statically.
+When both operands are known small integers, *other* is unreachable
+and shares the false child.
+
+A comparison is tested only if it pays (`cmp_pays()`): both its
+outcomes must exclude a clause, and one of them, possibly after more
+comparisons (bounded lookahead of 64 nodes, no recursion), must leave
+at most one clause.  Outcomes are judged as the leaves will be built:
+arguments not seen bound are unbound.  The first version tested any
+comparison that excluded something and lost on guards that exclude a
+clause only in their rare outcome: `D > 0` in `meta` (+1.2%), the
+loop end `Y < X` in `perfect` (+1.3%), `X >= 32, X < 127` in `json`
+(+0.9%, the tree tested the guards and then still tried the clauses).
+Two-variable comparisons are the main target (tak, qsort's
+partition/4); comparisons to a constant pay when they split ranges
+(`hex_val/2`-like code, `s37` in the tests).
+
+Result (instruction counts, s15 = before, s16 = this, 46 programs):
+geomean **−2.04%**; qsort −24.9%, tak −23.0%, unify −5.7%, flatten
+−5.2%, reader −4.4%, nand −4.1%, simple_analyzer −3.7%, log10
+−3.7%, fast_mu and ops8 −2.8%; worst +0.06% (queens_8).
+
 ## 13. Smaller trees and S_HSEL_KEY
 
 d7d09529e … 7303349f5.

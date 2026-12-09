@@ -4163,6 +4163,54 @@ VMI(S_HSEL_KEY, 0, 4, (CA1_INTEGER, CA1_INTEGER, CA1_INTEGER, CA1_INTEGER))
 }
 END_VMI
 
+/* S_HSEL_CMP_VI(Path, Int, Ord, True/False, Other) and
+   S_HSEL_CMP_VV(Path, Path2, Ord, True/False, Other) test an
+   arithmetic guard (see emit_cmp() in pl-headsel.c).  If the subterms
+   are small integers, they continue at True if their ordering is in
+   the HSEL_ORD_* mask Ord and at False otherwise.  Anything else
+   continues at Other, whose candidates run the guard themselves.
+   True/False holds two targets as S_HSEL_KEY; Other is the low half.
+*/
+
+VMI(S_HSEL_CMP_VI, 0, 5, (CA1_INTEGER, CA1_INTEGER, CA1_INTEGER, CA1_INTEGER, CA1_INTEGER))
+{ Code ip = PC-1;
+  scode target;
+
+  ARGP = argFrameP(FR, 0);
+  word w = *hsel_subterm(ARGP, PC[0]);
+  if ( isTaggedInt(w) )
+  { int ord = hsel_ord(valInt(w), (sword)(scode)PC[1]);
+
+    target = ( (PC[2]>>ord)&1 ? HSEL_PAIR_LO(PC[3]) : HSEL_PAIR_HI(PC[3]) );
+  } else
+  { target = HSEL_PAIR_LO(PC[4]);
+  }
+
+  PC = ip + target;
+  NEXT_INSTRUCTION;
+}
+END_VMI
+
+VMI(S_HSEL_CMP_VV, 0, 5, (CA1_INTEGER, CA1_INTEGER, CA1_INTEGER, CA1_INTEGER, CA1_INTEGER))
+{ Code ip = PC-1;
+  scode target;
+
+  ARGP = argFrameP(FR, 0);
+  word w1 = *hsel_subterm(ARGP, PC[0]);
+  word w2 = *hsel_subterm(ARGP, PC[1]);
+  if ( isTaggedInt(w1) && isTaggedInt(w2) )
+  { int ord = hsel_ord(valInt(w1), valInt(w2));
+
+    target = ( (PC[2]>>ord)&1 ? HSEL_PAIR_LO(PC[3]) : HSEL_PAIR_HI(PC[3]) );
+  } else
+  { target = HSEL_PAIR_LO(PC[4]);
+  }
+
+  PC = ip + target;
+  NEXT_INSTRUCTION;
+}
+END_VMI
+
 #define HSEL_TRY(hkey) \
 	{ ClauseRef cref = code2ptr(ClauseRef, PC[0]); \
 	  struct clause_choice chp; \

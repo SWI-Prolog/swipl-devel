@@ -150,6 +150,23 @@ test(no_guard, P == head_pattern([exact], [])) :-
 %   head_selection set to false.  Both must give the same answers in the
 %   same order and leave a choicepoint for at most the same calls.
 
+%   Arithmetic guards are only compiled to A_<cmp>_VV and A_<cmp>_VI with
+%   optimise=true.  The copies of these are defined at the end of this
+%   file.
+
+sel_optimised(s28).
+sel_optimised(s29).
+sel_optimised(s30).
+sel_optimised(s31).
+sel_optimised(s32).
+sel_optimised(s33).
+sel_optimised(s34).
+sel_optimised(s35).
+sel_optimised(s36).
+sel_optimised(s37).
+sel_optimised(s38).
+sel_optimised(s39).
+
 sel_clauses(s1, [ s1(a, x, 1), s1(a, y, 2), s1(b, _, 3), s1(f(z), w, 4),
                   s1(_, y, 5), s1(g(a, h(b)), _, 6), s1(g(a, h(c)), q, 7),
                   s1(g(_, k), _, 8), s1([a|_], _, 9), s1([], [], 10),
@@ -266,6 +283,54 @@ sel_clauses(s7, [ (s7(X, Y, 1) :- X == a, Y \== b, !),
                   s7(_, _, 3)
                 ]).
 
+sel_clauses(s28, [ (s28(X, Y, R) :- X =< Y, R = le),	% tak/4
+                   (s28(X, Y, R) :- X > Y, R = gt)
+                 ]).
+sel_clauses(s29, [ (s29(N, R) :- N < 0, R = neg),
+                   (s29(N, R) :- N =:= 0, R = zero),
+                   (s29(N, R) :- N > 0, N =< 9, R = digit),
+                   (s29(N, R) :- N >= 10, R = big),
+                   (s29(N, R) :- N =\= 5, R = not5)
+                 ]).
+sel_clauses(s30, [ (s30(X, Y, R) :- X > 0, Y > 0, R = a), % X > 0 may raise:
+                   (s30(_, Y, R) :- Y =< 0, R = b)	  % Y > 0 not used
+                 ]).
+sel_clauses(s31, [ (s31(X, Y, R) :- X > 0, atom(Y), R = a),
+                   s31(_, _, b)
+                 ]).
+sel_clauses(s32, [ (s32(X, R) :- X < 5, !, R = small),
+                   s32(_, big)
+                 ]).
+sel_clauses(s33, [ (s33(f(X), R) :- X > 0, R = pos),
+                   (s33(f(X), R) :- X =< 0, R = nonpos),
+                   s33(g, g)
+                 ]).
+sel_clauses(s34, [ (s34(X, Y, R) :- X < Y, R = lt),
+                   (s34(X, Y, R) :- Y < X, R = gt),
+                   (s34(X, Y, R) :- X =:= Y, R = eq)
+                 ]).
+sel_clauses(s36, [ s36(0, zero),			% keys decide guards
+                   s36(1, one),
+                   (s36(N, R) :- N > 0, R = pos),
+                   (s36(N, R) :- N < 0, R = neg)
+                 ]).
+sel_clauses(s37, [ (s37(N, R) :- N < 0, R = neg),	% s29 without overlap
+                   (s37(N, R) :- N =:= 0, R = zero),
+                   (s37(N, R) :- N > 0, N =< 9, R = digit),
+                   (s37(N, R) :- N >= 10, R = big)
+                 ]).
+sel_clauses(s38, [ s38(X, X, same),		% as term_add/3 of poly_10:
+                   (s38(X, Y, R) :- X < Y, !, R = lt), % never one clause
+                   s38(_, _, other)
+                 ]).
+sel_clauses(s39, [ (s39(N, R) :- N =< 5, !, R = small), % N >= 6 is certain
+                   (s39(N, R) :- N >= 6, !, R = big),	  % if N =< 5 fails
+                   s39(_, other)
+                 ]).
+sel_clauses(s35, [ (s35(X, X, R) :- X > 0, R = pos),
+                   s35(_, _, other)
+                 ]).
+
 s22_g(B, g(B)).
 
 s13_s18(H13, H) :-
@@ -275,7 +340,16 @@ s13_s18(H13, H) :-
     H =.. [s18|Args18].
 
 term_expansion(sel_preds, Clauses) :-
-    findall(C, ( sel_clauses(_, Cs),
+    findall(C, ( sel_clauses(P, Cs),
+                 \+ sel_optimised(P),
+                 member(Copy, [on, off]),
+                 member(C0, Cs),
+                 rename(C0, Copy, C)
+               ), Clauses).
+
+term_expansion(sel_preds_optimised, Clauses) :-
+    findall(C, ( sel_optimised(P),
+                 sel_clauses(P, Cs),
                  member(Copy, [on, off]),
                  member(C0, Cs),
                  rename(C0, Copy, C)
@@ -376,6 +450,38 @@ sel_calls(s25, [ s25(1,_), s25(33554433,_), s25(-1,_), s25(-33554433,_),
                ]).
 sel_calls(s26, [ s26(1,_), s26(33554433,_), s26(2,_), s26(_,_) ]).
 sel_calls(s27, [ s27(_), s27(3), s27(a) ]).
+sel_calls(s28, [ s28(1,2,_), s28(2,1,_), s28(2,2,_), s28(a,1,_), s28(1,a,_),
+                 s28(1.5,1,_), s28(1,1.0,_), s28(_,1,_), s28(X,X,_),
+                 s28(100000000000000000000,1,_)
+               ]).
+sel_calls(s29, [ s29(-3,_), s29(0,_), s29(5,_), s29(7,_), s29(9,_),
+                 s29(10,_), s29(100000000000000000000,_), s29(2.0,_),
+                 s29(a,_), s29(_,_), s29(5,digit), s29(4,not5)
+               ]).
+sel_calls(s30, [ s30(a,-1,_), s30(1,-1,_), s30(-1,1,_), s30(1,1,_),
+                 s30(1,a,_)
+               ]).
+sel_calls(s31, [ s31(a,1,_), s31(1,1,_), s31(1,x,_), s31(-1,x,_) ]).
+sel_calls(s32, [ s32(1,_), s32(7,_), s32(5,_), s32(a,_), s32(_,_),
+                 s32(1,big)
+               ]).
+sel_calls(s33, [ s33(f(1),_), s33(f(0),_), s33(f(a),_), s33(g,_),
+                 s33(_,_), s33(f(_),_), s33(f(1),nonpos)
+               ]).
+sel_calls(s34, [ s34(1,2,_), s34(2,1,_), s34(2,2,_), s34(1,2.0,_),
+                 s34(a,b,_), s34(3,_,_)
+               ]).
+sel_calls(s36, [ s36(0,_), s36(1,_), s36(2,_), s36(-1,_), s36(a,_), s36(_,_),
+                 s36(1,pos)
+               ]).
+sel_calls(s37, [ s37(-3,_), s37(0,_), s37(5,_), s37(9,_), s37(10,_),
+                 s37(2.0,_), s37(a,_), s37(_,_)
+               ]).
+sel_calls(s38, [ s38(1,1,_), s38(1,2,_), s38(2,1,_), s38(a,1,_) ]).
+sel_calls(s39, [ s39(5,_), s39(6,_), s39(a,_), s39(5.5,_), s39(6,other) ]).
+sel_calls(s35, [ s35(1,1,_), s35(1,2,_), s35(-1,-1,_), s35(_,3,_),
+                 s35(3,_,_), s35(X,X,_)
+               ]).
 sel_calls(s19, [ s19(_,_,_), s19(a,x,_), s19(_,y,_), s19(_,_,4) ]).
 sel_calls(s17, [ s17(a,_,_), s17(_,_,_), s17(a,y,_), s17(_,y,_), s17(_,_,3),
                  s17(F,y,_)-freeze(F, true)
@@ -951,6 +1057,38 @@ missing_labels(PI, Missing) :-
                  \+ sub_string(S, _, _, _, Def)
                ), Missing).
 
+test(cmp_tree, Tests == [s_hsel_cmp([1]=<[2])]) :-
+    once(s28_on(1, 2, _)),
+    raw_supervisor(s28_on(_,_,_), 0, VMIs),
+    findall(s_hsel_cmp(T), member(s_hsel_cmp(T, _), VMIs), Tests).
+test(cmp_ranges, Tests == Expected) :-
+    once(s37_on(7, _)),
+    raw_supervisor(s37_on(_,_), 0, VMIs),
+    findall(T, member(s_hsel_cmp(T, _), VMIs), Tests0),
+    sort(Tests0, Tests),
+    sort([[1]<0, [1]=:=0, [1]=<9], Expected).
+test(cmp_range_facts, Tests == [[1]=<5]) :- % N =< 5 false decides N >= 6
+    once(s39_on(7, _)),
+    raw_supervisor(s39_on(_,_), 0, VMIs),
+    findall(T, member(s_hsel_cmp(T, _), VMIs), Tests).
+test(cmp_no_gain, Tests == []) :-	% never leaves one clause: no tests
+    once(s38_on(1, 2, _)),
+    raw_supervisor(s38_on(_,_,_), 0, VMIs),
+    findall(T, member(s_hsel_cmp(T, _), VMIs), Tests).
+test(cmp_det, Det == [true,true,true,true,true,true,true,true,true,
+                      true,true,true,true,true,true]) :-
+    findall(D, ( member(C, [ s28(1,2,_), s28(2,1,_), s28(2,2,_), s36(0,_),
+                             s37(-3,_), s37(0,_), s37(5,_), s37(10,_),
+                             s39(5,_), s39(6,_),
+                             s32(1,_), s32(7,_),
+                             s33(f(1),_), s34(2,1,_), s34(2,2,_)
+                           ]),
+                 rename(C, on, G),
+                 (call_cleanup(G, D0=true) -> D = D0 ; D = fail)
+               ), Det).
+test(cmp_labels, Missing == []) :-
+    once(s37_on(7, _)),
+    missing_labels(test_headsel:s37_on/2, Missing).
 test(try_rest, [ Leaf == wait([1], s_hsel_try(C1, C2, [C3, C4, C5])),
                  L == [0,1,2,3,4]
                ]) :-
@@ -962,3 +1100,10 @@ test(try_rest, [ Leaf == wait([1], s_hsel_try(C1, C2, [C3, C4, C5])),
     findall(X, s27_on(X), L).
 
 :- end_tests(head_select).
+
+% Arithmetic guards need optimise=true (see sel_optimised/1).  Nothing
+% after this may need the unoptimised compiler.
+
+:- set_prolog_flag(optimise, true).
+
+sel_preds_optimised.

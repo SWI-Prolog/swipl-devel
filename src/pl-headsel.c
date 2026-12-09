@@ -119,7 +119,8 @@ hsel_test_fits(const hsel_test *t, hsel_test_kind kind, word value)
       return false;
   }
 
-  return ( (kind != HT_CONST && kind != HT_EQ && kind != HT_NEQ) ||
+  return ( (kind != HT_CONST && kind != HT_EQ && kind != HT_NEQ &&
+	    kind != HT_ACMP_VI) ||
 	   hselCodeKey(value) != 0 );
 }
 
@@ -134,6 +135,70 @@ add_guard(hsel_pattern *p, const hsel_test *where, hsel_test_kind kind,
   t->kind   = (uint8_t)kind;
   t->value  = value;
   t->approx = approx;
+  t->cmp    = 0;
+
+  return true;
+}
+
+static code	test_path(const hsel_test *t);
+
+/* The orderings for which a comparison (LT ... EQ, see pl-incl.h)
+ * succeeds.
+ */
+
+static const uint8_t cmp_ord[] =
+{ 0,
+  HSEL_ORD_LT,				/* LT */
+  HSEL_ORD_GT,				/* GT */
+  HSEL_ORD_LT|HSEL_ORD_EQ,		/* LE */
+  HSEL_ORD_EQ|HSEL_ORD_GT,		/* GE */
+  HSEL_ORD_LT|HSEL_ORD_GT,		/* NE */
+  HSEL_ORD_EQ				/* EQ */
+};
+
+/* Add an arithmetic guard A_<cmp>_VI or A_<cmp>_VV at PC.  It only
+ * selects if both sides are small integers; anything else runs the
+ * clause, which raises the error.  A guard may only exclude a clause
+ * if no guard before it can raise an error.  The guards after the
+ * first arithmetic guard are therefore only used if they compare the
+ * same variables: then they cannot raise an error if the first did not.
+ * `first` holds the paths of the first, or is 0.
+ */
+
+static bool
+add_acmp_guard(hsel_walk *w, Code PC, size_t arity, bool vv, code first[2])
+{ hsel_test tmp1, tmp2;
+  const hsel_test *where, *where2 = NULL;
+  int cmp = (int)PC[1];
+  word value;
+
+  if ( cmp < LT || cmp > EQ ||
+       !(where=slot_path(w, VARNUM(PC[2]), arity, &tmp1)) )
+    return false;
+  if ( vv )
+  { if ( !(where2=slot_path(w, VARNUM(PC[3]), arity, &tmp2)) ||
+	 !hsel_test_fits(where2, HT_TYPE, 0) )
+      return false;
+    value = (word)test_path(where2);
+  } else
+  { value = consInt((sword)(scode)PC[3]);
+  }
+
+  code p1 = test_path(where);
+  code p2 = vv ? (code)value : 0;
+  if ( first[0] )
+  { if ( !(p1 == first[0] || p1 == first[1]) ||
+	 !(!p2 || p2 == first[0] || p2 == first[1]) )
+      return false;
+  } else
+  { first[0] = p1;
+    first[1] = p2 ? p2 : p1;
+  }
+
+  hsel_pattern *p = w->pattern;
+  if ( !add_guard(p, where, vv ? HT_ACMP_VV : HT_ACMP_VI, value, false) )
+    return false;
+  p->tests[p->ntests-1].cmp = cmp_ord[cmp];
 
   return true;
 }
@@ -172,6 +237,7 @@ type_test_mask(code op, bool *approx)
 static void
 scan_guards(hsel_walk *w, Code PC, size_t arity)
 { hsel_pattern *p = w->pattern;
+  code first[2] = {0, 0};		/* paths of first arithmetic guard */
 
   for(;;)
   { code op = fetchop(PC);
@@ -180,9 +246,26 @@ scan_guards(hsel_walk *w, Code PC, size_t arity)
     hsel_test tmp;
     const hsel_test *where;
 
+    switch(op)
+    { CASE_A_CMP_VV:
+	if ( !add_acmp_guard(w, PC, arity, true, first) )
+	  return;
+	PC = stepPC(PC);
+	continue;
+      CASE_A_CMP_VI:
+	if ( !add_acmp_guard(w, PC, arity, false, first) )
+	  return;
+	PC = stepPC(PC);
+	continue;
+      default:
+	break;
+    }
+
     if ( op == I_CUT )
     { p->commits = true;
       return;
+    } else if ( first[0] )
+    { return;				/* see add_acmp_guard() */
     } else if ( (mask=type_test_mask(op, &approx)) )
     { if ( !(where=slot_path(w, VARNUM(PC[1]), arity, &tmp)) ||
 	   !add_guard(p, where, HT_TYPE, (word)mask, approx) )
@@ -426,9 +509,26 @@ typedef struct hsel_known
 } hsel_known;
 
 #define HSEL_MAX_PATCH	 16		/* slots per node; more: copy */
+#define HSEL_MAX_FACTS	 8		/* comparisons tested on the way */
+
+/* A fact is the outcome of S_HSEL_CMP_VI or S_HSEL_CMP_VV on the way to
+ * a node: the comparison of the subterm at `p1` with `arg`, a small
+ * integer or the subterm at path `arg`.  `ord` holds the orderings that
+ * are still possible, or is 0 if the subterms are not both small
+ * integers.
+ */
+
+typedef struct hsel_fact
+{ code		p1;
+  word		arg;
+  uint8_t	kind;			/* HT_ACMP_VI or HT_ACMP_VV */
+  uint8_t	ord;			/* HSEL_ORD_*; 0: not compared */
+} hsel_fact;
 
 typedef struct hsel_node
 { uint64_t	cand;			/* candidate clauses */
+  unsigned int	nfacts;
+  hsel_fact	facts[HSEL_MAX_FACTS];
   unsigned int	nknown;
   unsigned int	nunbound;		/* known[] that are unbound */
   bool		leaf;			/* do not switch below */
@@ -557,6 +657,10 @@ accepts(const hsel_pattern *p, code path, const hsel_outcome *o)
       case HT_TYPE:
 	ok = (t->value & o->cls) != 0;
 	break;
+      case HT_ACMP_VI:			/* a small integer key decides */
+	ok = ( !(o->has_key && isTaggedInt(o->key)) ||
+	       (t->cmp & (1<<hsel_ord(valInt(o->key), valInt(t->value)))) );
+	break;
       default:
 	ok = true;
     }
@@ -620,8 +724,11 @@ choose_path(const hsel_compiler *c, const hsel_node *n, uint64_t *wait)
       unsigned int k;
       bool seen = false;
 
+      if ( HT_IS_ACMP(pi->tests[t].kind) )
+	continue;			/* see choose_cmp() */
       for(unsigned int t2=0; t2<t; t2++)
-      { if ( test_path(&pi->tests[t2]) == path )
+      { if ( test_path(&pi->tests[t2]) == path &&
+	     !HT_IS_ACMP(pi->tests[t2].kind) )
 	  seen = true;
       }
       if ( seen || !testable(n, path) )
@@ -740,6 +847,137 @@ ssu_binds(const hsel_node *n, const hsel_pattern *p)
   return false;
 }
 
+/* guard_outcome() decides an arithmetic guard from the facts of `n`.
+ * The subterms it compares are bound small integers if a fact compared
+ * them, so head unification cannot change them.  HSEL_G_DEAD means
+ * that a fact found that they are not both small integers: testing the
+ * guard again is useless.
+ */
+
+typedef enum
+{ HSEL_G_UNKNOWN,
+  HSEL_G_TRUE,
+  HSEL_G_FALSE,
+  HSEL_G_DEAD
+} hsel_guard;
+
+static int
+swap_ord(int ord)
+{ return ( (ord & HSEL_ORD_EQ) |
+	   ((ord & HSEL_ORD_LT) ? HSEL_ORD_GT : 0) |
+	   ((ord & HSEL_ORD_GT) ? HSEL_ORD_LT : 0) );
+}
+
+/* True if a fact proves that the subterm at `p` is a small integer */
+
+static bool
+proven_int(const hsel_node *n, code p)
+{ for(unsigned int i=0; i<n->nfacts; i++)
+  { const hsel_fact *f = &n->facts[i];
+
+    if ( f->ord && ( f->p1 == p ||
+		     (f->kind == HT_ACMP_VV && (code)f->arg == p) ) )
+      return true;
+  }
+
+  return false;
+}
+
+/* The range of the small integer at `p` according to the facts that
+ * compare it with a constant.
+ */
+
+static void
+int_range(const hsel_node *n, code p, int64_t *lo, int64_t *hi)
+{ *lo = INT64_MIN;
+  *hi = INT64_MAX;
+
+  for(unsigned int i=0; i<n->nfacts; i++)
+  { const hsel_fact *f = &n->facts[i];
+
+    if ( f->kind != HT_ACMP_VI || f->p1 != p || !f->ord )
+      continue;
+    int64_t c = valInt(f->arg);
+    if ( !(f->ord & HSEL_ORD_LT) )
+    { int64_t l = (f->ord & HSEL_ORD_EQ) ? c : c+1;
+      if ( l > *lo ) *lo = l;
+    }
+    if ( !(f->ord & HSEL_ORD_GT) )
+    { int64_t h = (f->ord & HSEL_ORD_EQ) ? c : c-1;
+      if ( h < *hi ) *hi = h;
+    }
+  }
+}
+
+/* The possible orderings of a value in [lo1,hi1] and one in [lo2,hi2] */
+
+static int
+range_ord(int64_t lo1, int64_t hi1, int64_t lo2, int64_t hi2)
+{ int ord = 0;
+
+  if ( lo1 < hi2 )
+    ord |= HSEL_ORD_LT;
+  if ( (lo1 > lo2 ? lo1 : lo2) <= (hi1 < hi2 ? hi1 : hi2) )
+    ord |= HSEL_ORD_EQ;
+  if ( hi1 > lo2 )
+    ord |= HSEL_ORD_GT;
+
+  return ord;
+}
+
+static hsel_guard
+cmp_outcome(const hsel_node *n, int kind, code p1, word arg, int cmp)
+{ code p2 = ( kind == HT_ACMP_VV ? (code)arg : 0 );
+
+  for(unsigned int i=0; i<n->nfacts; i++)
+  { const hsel_fact *f = &n->facts[i];
+
+    if ( f->ord )
+      continue;
+    if ( f->kind == HT_ACMP_VI )
+    { if ( f->p1 == p1 || (p2 && f->p1 == p2) )
+	return HSEL_G_DEAD;
+    } else if ( p2 && ( (f->p1 == p1 && (code)f->arg == p2) ||
+			(f->p1 == p2 && (code)f->arg == p1) ) )
+    { return HSEL_G_DEAD;
+    }
+  }
+  if ( !proven_int(n, p1) || (p2 && !proven_int(n, p2)) )
+    return HSEL_G_UNKNOWN;
+
+  int64_t lo1, hi1, lo2, hi2;
+  int ord;
+
+  int_range(n, p1, &lo1, &hi1);
+  if ( p2 )
+    int_range(n, p2, &lo2, &hi2);
+  else
+    lo2 = hi2 = valInt(arg);
+  ord = range_ord(lo1, hi1, lo2, hi2);
+
+  for(unsigned int i=0; i<n->nfacts; i++)
+  { const hsel_fact *f = &n->facts[i];
+
+    if ( f->kind != kind )
+      continue;
+    if ( f->p1 == p1 && f->arg == arg )
+      ord &= f->ord;
+    else if ( p2 && f->p1 == p2 && (code)f->arg == p1 )
+      ord &= swap_ord(f->ord);
+  }
+
+  if ( !(ord & ~cmp) )
+    return HSEL_G_TRUE;
+  if ( !(ord & cmp) )
+    return HSEL_G_FALSE;
+  return HSEL_G_UNKNOWN;
+}
+
+static hsel_guard
+guard_outcome(const hsel_node *n, const hsel_test *t)
+{ return cmp_outcome(n, t->kind, test_path(t), t->value, t->cmp);
+}
+
 static hsel_status
 clause_status(const hsel_node *n, const hsel_pattern *p)
 { const hsel_known *var_used = NULL;
@@ -784,6 +1022,15 @@ clause_status(const hsel_node *n, const hsel_pattern *p)
 
     if ( !HT_IS_GUARD(t->kind) )
       continue;
+    if ( HT_IS_ACMP(t->kind) )
+    { hsel_guard g = guard_outcome(n, t);
+
+      if ( g == HSEL_G_FALSE )
+	return HSEL_EXCLUDED;
+      if ( g != HSEL_G_TRUE )
+	certain = false;
+      continue;
+    }
     if ( t->approx )
       certain = false;
     for(int d=1; ; d++)
@@ -922,6 +1169,8 @@ push_child(hsel_compiler *c, const hsel_node *parent, uint64_t cand,
 
   n->cand   = cand;
   n->leaf   = false;
+  n->nfacts = parent->nfacts;
+  memcpy(n->facts, parent->facts, parent->nfacts*sizeof(hsel_fact));
   n->nknown = parent->nknown;
   n->nunbound = parent->nunbound + (kind != HSEL_K_VALUE);
   memcpy(n->known, parent->known, parent->nknown*sizeof(hsel_known));
@@ -1344,7 +1593,8 @@ emit_switch(hsel_compiler *c, const hsel_node *n, code path)
     { const hsel_test *tst = &p->tests[t];
       size_t k;
 
-      if ( test_path(tst) != path || tst->kind == HT_TYPE )
+      if ( test_path(tst) != path || tst->kind == HT_TYPE ||
+	   HT_IS_ACMP(tst->kind) )
 	continue;
       for(k=0; k<nkeys; k++)
       { if ( keys[k] == tst->value )
@@ -1403,6 +1653,217 @@ emit_switch(hsel_compiler *c, const hsel_node *n, code path)
   free(children);
 }
 
+/* choose_cmp() chooses an arithmetic guard to test if no path can be
+ * switched on: the first guard of the candidates that the facts of `n`
+ * do not decide.  Its subterms must be reachable: an argument that
+ * calls bind (see arg_bound()), or a sub-argument of a compound that was
+ * switched on and is not known to be unbound.
+ */
+
+static bool
+cmp_reachable(const hsel_compiler *c, const hsel_node *n, code path,
+	      uint64_t *wait)
+{ const hsel_known *k = known_path(n, path);
+
+  if ( k && (k->var || k->attvar) )
+    return false;
+  if ( HSEL_PATH_DEPTH(path) == 1 )
+  { if ( !arg_bound(c, path) )
+    { *wait |= (uint64_t)1 << HSEL_PATH_ARG(path, 0);
+      return false;
+    }
+    return true;
+  }
+
+  k = known_path(n, parent_path(path));
+  return k && k->open;
+}
+
+/* next_cmp() returns the next guard after test `*ti` of clause `*ci`
+ * that a comparison at `n` can test, or NULL.  Start with *ci = 0 and
+ * *ti = 0.
+ */
+
+static const hsel_test *
+next_cmp(const hsel_compiler *c, const hsel_node *n, uint64_t *wait,
+	 size_t *ci, unsigned int *ti)
+{ if ( n->nfacts >= HSEL_MAX_FACTS )
+    return NULL;
+
+  for(; *ci<c->nclauses; (*ci)++, *ti = 0)
+  { if ( !(n->cand & ((uint64_t)1<<*ci)) )
+      continue;
+    const hsel_pattern *p = &c->patterns[*ci];
+
+    while( *ti < p->ntests )
+    { const hsel_test *tst = &p->tests[(*ti)++];
+
+      if ( !HT_IS_ACMP(tst->kind) ||
+	   guard_outcome(n, tst) != HSEL_G_UNKNOWN )
+	continue;
+      bool r1 = cmp_reachable(c, n, test_path(tst), wait);
+      bool r2 = ( tst->kind == HT_ACMP_VI ||
+		  cmp_reachable(c, n, (code)tst->value, wait) );
+      if ( r1 && r2 )
+	return tst;
+    }
+  }
+
+  return NULL;
+}
+
+static void
+add_fact(hsel_node *n, const hsel_test *t, int ord)
+{ hsel_fact *f = &n->facts[n->nfacts++];
+
+  f->p1   = test_path(t);
+  f->arg  = t->value;
+  f->kind = t->kind;
+  f->ord  = (uint8_t)ord;
+}
+
+static void
+push_branches(tmp_buffer *agenda, const hsel_node *n, const hsel_test *t)
+{ for(int b=0; b<2; b++)
+  { hsel_node *child = allocFromBuffer(agenda, sizeof(hsel_node));
+
+    *child = *n;
+    add_fact(child, t, b == 0 ? t->cmp : HSEL_ORD_ALL & ~t->cmp);
+  }
+}
+
+/* A comparison pays if both its outcomes for small integers exclude a
+ * clause, and one of them, possibly after more comparisons, leaves at
+ * most one clause: no choicepoint.  An outcome that excludes nothing
+ * only adds the test, and is often the common one: the end of a loop
+ * (`Y < X`) or a depth limit (`D > 0`) excludes a clause in the rare
+ * outcome only.
+ *
+ * Outcomes are judged as their leaves will be: the arguments calls were
+ * not seen to bind are unbound (see wait_unbound()) and occurs_check is
+ * false.  Then a clause such as qsort's partition([X|L],Y,[X|L1],L2) :-
+ * X =< Y, ! certainly commits.  The search is bounded by
+ * HSEL_CMP_LOOKAHEAD nodes.
+ */
+
+static uint64_t
+outcome_cand(const hsel_compiler *c, const hsel_node *n)
+{ hsel_node tmp = *n;
+  size_t arity = c->def->functor->arity;
+  uint64_t args = ( arity >= 64 ? ~(uint64_t)0 : ((uint64_t)1<<arity)-1 );
+  uint64_t unbound = args & ~c->bound;
+
+  if ( unbound )
+    wait_unbound(c, &tmp, unbound, false);
+  return leaf_cand(c, &tmp, true);
+}
+
+#define HSEL_CMP_LOOKAHEAD 64
+
+static bool
+cmp_pays(const hsel_compiler *c, const hsel_node *n, const hsel_test *t)
+{ tmp_buffer agenda;
+  bool pays = false;
+  unsigned int budget = HSEL_CMP_LOOKAHEAD;
+  uint64_t cand = leaf_cand(c, n, false);
+  hsel_node node;
+
+  initBuffer(&agenda);
+  push_branches(&agenda, n, t);
+  cand = outcome_cand(c, n);
+  for(int b=0; b<2; b++)
+  { if ( outcome_cand(c, &baseBuffer(&agenda, hsel_node)[b]) == cand )
+    { discardBuffer(&agenda);
+      return false;
+    }
+  }
+  while( !isEmptyBuffer(&agenda) && budget-- > 0 )
+  { size_t nn = entriesBuffer(&agenda, hsel_node);
+
+    node = baseBuffer(&agenda, hsel_node)[nn-1];
+    seekBuffer(&agenda, nn-1, hsel_node);
+    uint64_t oc = outcome_cand(c, &node);
+    if ( !(oc & (oc-1)) )
+    { pays = true;
+      break;
+    }
+    node.cand = leaf_cand(c, &node, false);
+
+    uint64_t wait = 0;
+    size_t ci = 0;
+    unsigned int ti = 0;
+    const hsel_test *t2;
+    while( (t2=next_cmp(c, &node, &wait, &ci, &ti)) )
+      push_branches(&agenda, &node, t2);
+  }
+  discardBuffer(&agenda);
+
+  return pays;
+}
+
+/* choose_cmp() returns the first guard that pays (see cmp_pays()) */
+
+static const hsel_test *
+choose_cmp(const hsel_compiler *c, const hsel_node *n, uint64_t *wait)
+{ size_t ci = 0;
+  unsigned int ti = 0;
+  const hsel_test *t;
+
+  while( (t=next_cmp(c, n, wait, &ci, &ti)) )
+  { if ( cmp_pays(c, n, t) )
+      return t;
+  }
+
+  return NULL;
+}
+
+static void
+push_cmp_child(hsel_compiler *c, const hsel_node *parent,
+	       const hsel_test *t, int ord, size_t from,
+	       const size_t *slots, unsigned int nslots)
+{ hsel_node *n = allocFromBuffer(&c->agenda, sizeof(hsel_node));
+
+  *n = *parent;
+  n->leaf   = false;
+  n->from   = from;
+  n->npatch = nslots;
+  memcpy(n->patch, slots, nslots*sizeof(*slots));
+  add_fact(n, t, ord);
+}
+
+/* emit_cmp() emits S_HSEL_CMP_VI(Path, Int, Ord, True/False, Other) or
+ * S_HSEL_CMP_VV(Path, Path2, Ord, True/False, Other) for the guard `t`.
+ * The targets True and False are taken if both subterms are small
+ * integers whose ordering is or is not in Ord, Other otherwise.  If
+ * facts prove that both are small integers, Other cannot be reached and
+ * shares the subtree of False.
+ */
+
+static void
+emit_cmp(hsel_compiler *c, const hsel_node *n, const hsel_test *t)
+{ bool vv = ( t->kind == HT_ACMP_VV );
+  size_t ipos = emit(&c->code, encode(vv ? S_HSEL_CMP_VV : S_HSEL_CMP_VI));
+
+  emit(&c->code, test_path(t));
+  emit(&c->code, vv ? (code)t->value : (code)(scode)valInt(t->value));
+  emit(&c->code, (code)t->cmp);
+  size_t tf    = emit(&c->code, 0);
+  size_t other = emit(&c->code, 0);
+  c->switches++;
+
+  bool proven = ( proven_int(n, test_path(t)) &&
+		  (!vv || proven_int(n, (code)t->value)) );
+  size_t slots[2] = { HSEL_PATCH_CODE|HSEL_PATCH_HI|tf,
+		      HSEL_PATCH_CODE|other };
+
+  push_cmp_child(c, n, t, t->cmp, ipos,
+		 (size_t[]){HSEL_PATCH_CODE|tf}, 1);
+  push_cmp_child(c, n, t, HSEL_ORD_ALL & ~t->cmp, ipos, slots,
+		 proven ? 2 : 1);
+  if ( !proven )
+    push_cmp_child(c, n, t, 0, ipos, slots+1, 1);
+}
+
 /* Drop the tests on arguments that mode/1 declares unbound: these may
  * not be used for clause selection.
  */
@@ -1412,7 +1873,10 @@ drop_moded_tests(Definition def, hsel_pattern *p)
 { unsigned int to = 0;
 
   for(unsigned int i=0; i<p->ntests; i++)
-  { if ( mode_arg_is_unbound(def, p->tests[i].path[0]) )
+  { if ( mode_arg_is_unbound(def, p->tests[i].path[0]) ||
+	 ( p->tests[i].kind == HT_ACMP_VV &&
+	   mode_arg_is_unbound(def,
+			       HSEL_PATH_ARG((code)p->tests[i].value, 0)) ) )
     { p->exact = false;
       p->inexact = true;
     } else
@@ -1481,7 +1945,8 @@ isHselSupervisor(Code codes)
 { code op = fetchop(skipWrapperPrefix(codes));	/* S_SSU_DET, ... */
 
   return ( op == S_HSEL_SWITCH || op == S_HSEL_KEY || op == S_HSEL_WAIT ||
-	   op == S_HSEL_WTRUST || op == S_HSEL_WTRUST_OC );
+	   op == S_HSEL_WTRUST || op == S_HSEL_WTRUST_OC ||
+	   op == S_HSEL_CMP_VI || op == S_HSEL_CMP_VV );
 }
 
 static bool
@@ -1571,12 +2036,14 @@ hsel_build(Definition def, unsigned int rebuilds, uint64_t bound)
   root->cand   = (nclauses == 64 ? ~(uint64_t)0
 			         : ((uint64_t)1<<nclauses)-1);
   root->nknown = 0;
+  root->nfacts = 0;
   root->nunbound = 0;
   root->leaf = false;
   root->npatch = 0;
   root->from = 0;
   uint64_t wait;
   if ( !choose_path(&c, root, &wait) &&
+       !choose_cmp(&c, root, &wait) &&
        !(wait && c.rebuilds < HSEL_MAX_REBUILDS) )
     goto out;				/* nothing to select on */
 
@@ -1589,8 +2056,11 @@ hsel_build(Definition def, unsigned int rebuilds, uint64_t bound)
     node.cand = leaf_cand(&c, &node, false); /* drop dead clauses */
     uint64_t rest = node.cand & (node.cand-1);
     wait = 0;
+    const hsel_test *cmp = NULL;
     bool can = ( rest && !node.leaf && (path = choose_path(&c, &node, &wait)) );
-    bool sw  = ( can && c.switches < HSEL_MAX_SWITCHES(nclauses) );
+    if ( rest && !node.leaf && !path )
+      cmp = choose_cmp(&c, &node, &wait);
+    bool sw  = ( (can || cmp) && c.switches < HSEL_MAX_SWITCHES(nclauses) );
 
     if ( !sw )
     { bool learn = ( c.rebuilds < HSEL_MAX_REBUILDS );
@@ -1638,8 +2108,10 @@ hsel_build(Definition def, unsigned int rebuilds, uint64_t bound)
     }
     for(unsigned int i=0; i<node.npatch; i++)
       patch_slot(&c, node.patch[i], (scode)(pos-node.from));
-    if ( sw )
+    if ( sw && path )
       emit_switch(&c, &node, path);
+    else if ( sw )
+      emit_cmp(&c, &node, cmp);
   }
 
   size_t ninstr = entriesBuffer(&c.code, code);
@@ -1870,11 +2342,58 @@ unify_path(term_t t, code path)
   return PL_unify_nil(tail);
 }
 
+/* S_HSEL_CMP_VI and S_HSEL_CMP_VV are rendered as
+ * s_hsel_cmp(Path1 Op Int-or-Path2, [true-T, false-F, other-O])
+ */
+
+static const char *
+ord_cmp_name(code ord)
+{ switch(ord)
+  { case HSEL_ORD_LT:		 return "<";
+    case HSEL_ORD_GT:		 return ">";
+    case HSEL_ORD_LT|HSEL_ORD_EQ: return "=<";
+    case HSEL_ORD_EQ|HSEL_ORD_GT: return ">=";
+    case HSEL_ORD_LT|HSEL_ORD_GT: return "=\\=";
+    case HSEL_ORD_EQ:		 return "=:=";
+    default:			 return "?";
+  }
+}
+
+static Code
+unify_hsel_cmp(term_t t, code op, Code ip)
+{ GET_LD
+  term_t av   = PL_new_term_refs(4);
+  term_t tail = PL_copy_term_ref(av+1);
+  term_t h    = PL_new_term_ref();
+  term_t c    = PL_new_term_ref();
+
+  if ( !unify_path(av+2, ip[1]) ||
+       !( op == S_HSEL_CMP_VV ? unify_path(av+3, ip[2])
+			      : PL_unify_int64(av+3, (int64_t)(scode)ip[2]) ) ||
+       !PL_unify_term(av+0, PL_FUNCTOR_CHARS, ord_cmp_name(ip[3]), 2,
+			      PL_TERM, av+2, PL_TERM, av+3) ||
+       !PL_put_atom_chars(c, "true") ||
+       !add_case_size(tail, h, c, HSEL_PAIR_LO(ip[4]), 6) ||
+       !PL_put_atom_chars(c, "false") ||
+       !add_case_size(tail, h, c, HSEL_PAIR_HI(ip[4]), 6) ||
+       !PL_put_atom_chars(c, "other") ||
+       !add_case_size(tail, h, c, HSEL_PAIR_LO(ip[5]), 6) ||
+       !PL_unify_nil(tail) ||
+       !PL_unify_term(t, PL_FUNCTOR_CHARS, "s_hsel_cmp", 2,
+			   PL_TERM, av+0, PL_TERM, av+1) )
+    return NULL;
+
+  return ip+6;
+}
+
 Code
 unify_hsel_vmi(term_t t, code op, Code ip)
 { GET_LD
   const char *name = ( op == S_HSEL_SWITCH ? "s_hsel_switch" : "s_hsel_key" );
   term_t av = PL_new_term_refs(2);
+
+  if ( op == S_HSEL_CMP_VI || op == S_HSEL_CMP_VV )
+    return unify_hsel_cmp(t, op, ip);
 
   if ( op == S_HSEL_KEY )
   { term_t tail = PL_copy_term_ref(av+1);
@@ -1944,6 +2463,15 @@ unify_test(term_t t, const hsel_test *test)
     return PL_unify_term(t, PL_FUNCTOR, FUNCTOR_minus2,
 			      PL_TERM, path,
 			      PL_FUNCTOR_CHARS, name, 1, PL_TERM, v);
+  } else if ( HT_IS_ACMP(test->kind) )
+  { if ( !( test->kind == HT_ACMP_VV ? unify_path(v, (code)test->value)
+				     : PL_unify_atomic(v, test->value) ) )
+      return false;
+    return PL_unify_term(t, PL_FUNCTOR, FUNCTOR_minus2,
+			      PL_TERM, path,
+			      PL_FUNCTOR_CHARS, "cmp", 2,
+			        PL_CHARS, ord_cmp_name(test->cmp),
+			        PL_TERM, v);
   } else if ( test->kind == HT_TYPE )
   { static const char *classes[] =
       { "var", "attvar", "atom", "blob", "integer", "rational",

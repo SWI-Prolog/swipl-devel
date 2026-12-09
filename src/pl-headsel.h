@@ -70,10 +70,27 @@ typedef enum
   HT_FUNCTOR,				/* head: compound with functor */
   HT_TYPE,				/* guard: class in value (mask) */
   HT_EQ,				/* guard: == value */
-  HT_NEQ				/* guard: \== value */
+  HT_NEQ,				/* guard: \== value */
+  HT_ACMP_VI,				/* guard: <cmp> small integer value */
+  HT_ACMP_VV				/* guard: <cmp> subterm at path value */
 } hsel_test_kind;
 
 #define HT_IS_GUARD(kind) ((kind) >= HT_TYPE)
+#define HT_IS_ACMP(kind)  ((kind) >= HT_ACMP_VI)
+
+/* Arithmetic guards (HT_ACMP_*) compare two small integers.  Their `cmp`
+ * holds the orderings for which the comparison succeeds.  hsel_ord()
+ * returns the ordering of `a` and `b` as a bit number: 0, 1 or 2.
+ */
+#define HSEL_ORD_LT	0x1
+#define HSEL_ORD_EQ	0x2
+#define HSEL_ORD_GT	0x4
+#define HSEL_ORD_ALL	0x7
+
+static inline int
+hsel_ord(sword a, sword b)
+{ return (a > b) - (a < b) + 1;
+}
 
 /* Classes of a subterm, as distinguished by S_HSEL_SWITCH.  HSEL_C_ATOM
  * is a text atom (atom/1), HSEL_C_BLOB any other atom, including [].
@@ -98,6 +115,7 @@ typedef struct hsel_test
 { uint8_t	depth;			/* # valid path elements */
   uint8_t	kind;			/* hsel_test_kind */
   bool		approx;			/* guard: class does not decide */
+  uint8_t	cmp;			/* HT_ACMP_*: HSEL_ORD_* that pass */
   uint16_t	path[HSEL_MAX_DEPTH];	/* 0-based argument numbers */
   word		value;			/* constant, functor_t or mask */
 } hsel_test;

@@ -319,6 +319,7 @@ new_labels_([_|TT], [A|AT], [A|LT], LI0, LI, End, Labels0, Labels) :-
 
 hsel_switch(s_hsel_switch(Path, Cases), s_hsel_switch, Path, Cases).
 hsel_switch(s_hsel_key(Path, Cases), s_hsel_key, Path, Cases).
+hsel_switch(s_hsel_cmp(Test, Cases), s_hsel_cmp, Test, Cases).
 
 case_label(End, Case-Offset, Case-Label, LI0-Labels0, LI-Labels) :-
     To is End+Offset,
