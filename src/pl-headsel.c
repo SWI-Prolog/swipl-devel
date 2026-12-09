@@ -1012,11 +1012,18 @@ emit_new_leaf(hsel_compiler *c, uint64_t cand, bool ssu)
     } else
     { int second = __builtin_ctzll(rest);
       uint64_t more = (rest & (rest-1)) >> (second+1);
+      uint64_t all = ((uint64_t)1 << (c->nclauses-second-1)) - 1;
 
-      emit(&c->code, encode(S_HSEL_TRY));
-      emit(&c->code, ptr2code(c->crefs[first]));
-      emit(&c->code, ptr2code(c->crefs[second]));
-      emit(&c->code, (code)more);		/* < HSEL_MAX_CLAUSES-2 bits */
+      if ( more && more == all )	/* all later clauses */
+      { emit(&c->code, encode(S_HSEL_TRY_REST));
+	emit(&c->code, ptr2code(c->crefs[first]));
+	emit(&c->code, ptr2code(c->crefs[second]));
+      } else
+      { emit(&c->code, encode(S_HSEL_TRY));
+	emit(&c->code, ptr2code(c->crefs[first]));
+	emit(&c->code, ptr2code(c->crefs[second]));
+	emit(&c->code, (code)more);	/* < HSEL_MAX_CLAUSES-2 bits */
+      }
     }
   }
 

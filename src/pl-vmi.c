@@ -4071,8 +4071,9 @@ pl-headsel.h).
 
 S_HSEL_TRY(Clause, Next, Key) runs Clause and pushes a clause
 choicepoint for Next with Key holding the other candidates (see
-next_clause_hsel()).  S_HSEL_FAIL fails as S_STATIC does if no clause
-matches.
+next_clause_hsel()).  S_HSEL_TRY_REST(Clause, Next) does the same if
+all clauses after Next are candidates.  S_HSEL_FAIL fails as S_STATIC
+does if no clause matches.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 VMI(S_HSEL_SWITCH, 0, 2, (CA1_INTEGER, CA1_INTEGER))
@@ -4162,26 +4163,43 @@ VMI(S_HSEL_KEY, 0, 4, (CA1_INTEGER, CA1_INTEGER, CA1_INTEGER, CA1_INTEGER))
 }
 END_VMI
 
-VMI(S_HSEL_TRY, 0, 3, (CA1_CLAUSEREF, CA1_CLAUSEREF, CA1_INTEGER))
-{ ClauseRef cref = code2ptr(ClauseRef, PC[0]);
-  struct clause_choice chp;
-  Choice ch;
+#define HSEL_TRY(hkey) \
+	{ ClauseRef cref = code2ptr(ClauseRef, PC[0]); \
+	  struct clause_choice chp; \
+	  Choice ch; \
+	  \
+	  chp.cref = code2ptr(ClauseRef, PC[1]); \
+	  chp.key  = (hkey); \
+	  setGenerationFrame(FR);		/* see next_clause_hsel() */ \
+	  ARGP  = argFrameP(FR, 0); \
+	  UMODE = uread; \
+	  CL    = cref; \
+	  lTop  = (LocalFrame)(ARGP + cref->value.clause->variables); \
+	  ENSURE_LOCAL_SPACE(LOCAL_MARGIN, THROW_EXCEPTION); \
+	  ch = newChoice(CHP_CLAUSE, FR); \
+	  copyClauseChoice(ch->value.clause, chp); \
+	  SAVE_ARGS_CHP(ch, cref->value.clause); \
+	  PC = cref->value.clause->codes; \
+	  NEXT_INSTRUCTION; \
+	}
 
-  chp.cref = code2ptr(ClauseRef, PC[1]);
-  chp.key  = mkHselKey(PC[2]);	/* remaining candidates */
-  setGenerationFrame(FR);		/* see next_clause_hsel() */
-  ARGP  = argFrameP(FR, 0);
-  UMODE = uread;
-  CL    = cref;
-  lTop  = (LocalFrame)(ARGP + cref->value.clause->variables);
-  ENSURE_LOCAL_SPACE(LOCAL_MARGIN, THROW_EXCEPTION);
-  ch = newChoice(CHP_CLAUSE, FR);
-  copyClauseChoice(ch->value.clause, chp);
-  SAVE_ARGS_CHP(ch, cref->value.clause);
-  PC = cref->value.clause->codes;
-  NEXT_INSTRUCTION;
+VMI(S_HSEL_TRY, 0, 3, (CA1_CLAUSEREF, CA1_CLAUSEREF, CA1_INTEGER))
+{ HSEL_TRY(mkHselKey(PC[2]));		/* remaining candidates */
 }
 END_VMI
+
+/* S_HSEL_TRY_REST(Clause, Next) is S_HSEL_TRY for a leaf whose
+   candidates after Next are all later clauses (at least two).  Its
+   choicepoint is a plain clause choicepoint (key 0), which is cheaper to
+   continue than a mask.
+*/
+
+VMI(S_HSEL_TRY_REST, 0, 2, (CA1_CLAUSEREF, CA1_CLAUSEREF))
+{ HSEL_TRY(0);
+}
+END_VMI
+
+#undef HSEL_TRY
 
 /* S_HSEL_WAIT Args Record Var AttVar waits for calls that bind one of
  * the arguments in the bitmask Args, which the tree does not switch on.
@@ -7451,6 +7469,79 @@ END_VMH
    body goal is translated into a VM instruction and this instruction
    fails.
  */
+/* retry_clause_choice continues the clause choicepoint BFR of FR after
+   Undo(BFR->mark).  It keeps the choicepoint, moving it if the next
+   clause has a different number of variables.  Its mark is still
+   valid: Undo() reset the stacks to it.  Used by shallow_backtrack and,
+   if no alert is pending, by deep_backtrack.
+*/
+
+VMH(retry_clause_choice, 0, (), ())
+{ Choice ch = BFR;
+
+  if ( ch->type == CHP_CLAUSE_ARGS )
+  { restoreArgsFrame(FR);
+    ch->type = CHP_CLAUSE;
+  }
+  ARGP = argFrameP(FR, 0);
+  if ( !(CL = nextClause(&ch->value.clause, ARGP, FR, DEF)) )
+  { DiscardMark(ch->mark);	/* can happen if scan-ahead was too short */
+    BFR = ch->parent;
+    FRAME_FAILED;
+  }
+  Word nTop = argFrameP(FR, CL->value.clause->variables);
+  PC = CL->value.clause->codes;
+  UMODE = uread;
+
+  if ( f_hasSpace(nTop, lMax, LOCAL_MARGIN, 1) )
+  { if ( ch->value.clause.cref || unlikely(debugstatus.debugging) )
+    { if ( (Word)ch != nTop ) /* Choice point needs to move */
+      { Choice nch = (Choice)nTop;
+			    /* not memmove(): see copyWordsScalarUp() */
+	if ( nch < ch )
+	  copyWordsScalarUp(nch, ch, sizeof(*ch)/sizeof(word));
+	else
+	  copyWordsScalarDown(nch, ch, sizeof(*ch)/sizeof(word));
+	BFR = ch = nch;
+      }
+
+      lTop = (LocalFrame)(ch+1);
+      if ( ch->value.clause.cref )
+      { SAVE_ARGS_CHP(ch, CL->value.clause); /* after moving the choice */
+      } else
+      { ch->type = CHP_DEBUG;
+	SAVE_ARGS(CL->value.clause);
+      }
+      NEXT_INSTRUCTION;
+    }
+
+    DiscardMark(ch->mark);		/* last clause */
+    BFR = ch->parent;
+    lTop = (LocalFrame)nTop;
+    NEXT_INSTRUCTION;
+  } else			/* We need GC/shift to move the choice point */
+  { struct clause_choice chp;
+
+    DiscardMark(ch->mark);
+    BFR = ch->parent;
+    copyClauseChoice(chp, ch->value.clause);
+    lTop = (LocalFrame)nTop;
+    ENSURE_LOCAL_SPACE(LOCAL_MARGIN, THROW_EXCEPTION);
+
+    if ( chp.cref )
+    { ch = newChoice(CHP_CLAUSE, FR);
+      copyClauseChoice(ch->value.clause, chp);
+      SAVE_ARGS_CHP(ch, CL->value.clause);
+    } else if ( unlikely(debugstatus.debugging) )
+    { ch = newChoice(CHP_DEBUG, FR);
+      SAVE_ARGS(CL->value.clause);
+    }
+    NEXT_INSTRUCTION;
+  }
+}
+END_VMH
+
+
 VMH(shallow_backtrack, 0, (), ())
 { Choice ch = BFR;
 
@@ -7467,64 +7558,8 @@ VMH(shallow_backtrack, 0, (), ())
       ARGP = argFrameP(lTop, 0);
 
       NEXT_INSTRUCTION;
-    } else if ( ch->type == CHP_CLAUSE )
-    { clause_choice:
-      ARGP = argFrameP(FR, 0);
-      if ( !(CL = nextClause(&ch->value.clause, ARGP, FR, DEF)) )
-	FRAME_FAILED;		/* can happen if scan-ahead was too short */
-      Word nTop = argFrameP(FR, CL->value.clause->variables);
-      PC = CL->value.clause->codes;
-      UMODE = uread;
-
-      if ( f_hasSpace(nTop, lMax, LOCAL_MARGIN, 1) )
-      { if ( (Word)ch != nTop ) /* Choice point needs to move */
-	{ Choice nch = (Choice)nTop;
-				/* not memmove(): see copyWordsScalarUp() */
-	  if ( nch < ch )
-	    copyWordsScalarUp(nch, ch, sizeof(*ch)/sizeof(word));
-	  else
-	    copyWordsScalarDown(nch, ch, sizeof(*ch)/sizeof(word));
-	  BFR = ch = nch;
-	}
-
-	if ( ch->value.clause.cref )
-	{ lTop = (LocalFrame)(ch+1);
-	  SAVE_ARGS_CHP(ch, CL->value.clause); /* after moving the choice */
-	  NEXT_INSTRUCTION;
-	} else if ( unlikely(debugstatus.debugging) )
-	{ ch->type = CHP_DEBUG;
-	  lTop = (LocalFrame)(ch+1);
-	  SAVE_ARGS(CL->value.clause);
-	  NEXT_INSTRUCTION;
-	}
-
-	DiscardMark(ch->mark);
-	BFR = ch->parent;
-	lTop = (LocalFrame)ch;
-	NEXT_INSTRUCTION;
-      } else	       /* We need GC/shift to move the choice point */
-      { struct clause_choice chp;
-
-	DiscardMark(ch->mark);
-	BFR = ch->parent;
-	copyClauseChoice(chp, ch->value.clause);
-	lTop = (LocalFrame)nTop;
-	ENSURE_LOCAL_SPACE(LOCAL_MARGIN, THROW_EXCEPTION);
-
-	if ( chp.cref )
-	{ ch = newChoice(CHP_CLAUSE, FR);
-	  copyClauseChoice(ch->value.clause, chp);
-	  SAVE_ARGS_CHP(ch, CL->value.clause);
-	} else if ( unlikely(debugstatus.debugging) )
-	{ ch = newChoice(CHP_DEBUG, FR);
-	  SAVE_ARGS(CL->value.clause);
-	}
-	NEXT_INSTRUCTION;
-      }
-    } else if ( ch->type == CHP_CLAUSE_ARGS )
-    { restoreArgsFrame(FR);
-      ch->type = CHP_CLAUSE;
-      goto clause_choice;
+    } else if ( ch->type == CHP_CLAUSE || ch->type == CHP_CLAUSE_ARGS )
+    { VMH_GOTO(retry_clause_choice);
     }
   }
   VMH_GOTO(deep_backtrack, PL_TRACE_ACTION_NONE);
@@ -7687,12 +7722,15 @@ next_choice:
 #endif
       }
       NEXT_INSTRUCTION;
-    case CHP_CLAUSE_ARGS:		/* restore the arguments */
-      restoreArgsFrame(FR);
-      /*FALLTHROUGH*/
+    case CHP_CLAUSE_ARGS:
     case CHP_CLAUSE:			/* try next clause */
     { Clause clause;
       struct clause_choice chp;
+
+      if ( likely(!LD->alerted) )	/* reuse the choicepoint */
+	VMH_GOTO(retry_clause_choice);
+      if ( BFR->type == CHP_CLAUSE_ARGS )
+	restoreArgsFrame(FR);
 
       copyClauseChoice(chp, BFR->value.clause);
 

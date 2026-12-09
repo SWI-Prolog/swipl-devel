@@ -255,6 +255,8 @@ sel_clauses(s25, [ s25(1, one), s25(33554433, big), s25(-1, minus),
                  ]).
 sel_clauses(s26, [ s26(1, one), s26(33554433, big), s26(_, other)
                  ]).			% as s25, linear table
+sel_clauses(s27, [ s27(0), s27(1), s27(2), s27(3), s27(4)
+                 ]).			% unbound: try all, plain choicepoint
 sel_clauses(s19, [ s19(a, x, 1), s19(a, y, 2), s19(b, x, 3), s19(b, y, 4)
                  ]).
 sel_clauses(s17, [ s17(a, x, 1), s17(a, y, 2), s17(b, x, 3), s17(b, y, 4)
@@ -373,6 +375,7 @@ sel_calls(s25, [ s25(1,_), s25(33554433,_), s25(-1,_), s25(-33554433,_),
                  s25(2,_), s25(_,_), s25(F,_)-freeze(F, true)
                ]).
 sel_calls(s26, [ s26(1,_), s26(33554433,_), s26(2,_), s26(_,_) ]).
+sel_calls(s27, [ s27(_), s27(3), s27(a) ]).
 sel_calls(s19, [ s19(_,_,_), s19(a,x,_), s19(_,y,_), s19(_,_,4) ]).
 sel_calls(s17, [ s17(a,_,_), s17(_,_,_), s17(a,y,_), s17(_,y,_), s17(_,_,3),
                  s17(F,y,_)-freeze(F, true)
@@ -897,6 +900,10 @@ fetch_vm(Head, PC, NPC, VMI) :-
                      nth_clause(Head, N, C)
                    ), More),
         VMI = s_hsel_try(C1, C2, More)
+    ;   VMI0 = s_hsel_try_rest(C1, C2)	% all clauses after C2
+    ->  nth_clause(Head, N2, C2),
+        findall(C, ( nth_clause(Head, N, C), N > N2 ), More),
+        VMI = s_hsel_try(C1, C2, More)
     ;   VMI0 =.. [Name, Mask|Rest],
         memberchk(Name, [s_hsel_wait, s_hsel_wtrust, s_hsel_wtrust_oc])
     ->  findall(A, ( mask_bit(Mask, I), A is I+1 ), Args),
@@ -913,6 +920,16 @@ supervisor(Head, PC, [VMI|VMIs]) :-
     !,
     supervisor(Head, NPC, VMIs).
 supervisor(_, _, []).
+
+%   raw_supervisor(+Head, +PC, -VMIs)
+%
+%   As supervisor/3, but the VMIs as '$fetch_vm'/4 returns them.
+
+raw_supervisor(Head, PC, [VMI|VMIs]) :-
+    '$fetch_vm'(Head, PC, NPC, VMI),
+    !,
+    raw_supervisor(Head, NPC, VMIs).
+raw_supervisor(_, _, []).
 
 %   missing_labels(+PI, -Missing)
 %
@@ -933,5 +950,15 @@ missing_labels(PI, Missing) :-
                  format(string(Def), "~n~w:", [L]),
                  \+ sub_string(S, _, _, _, Def)
                ), Missing).
+
+test(try_rest, [ Leaf == wait([1], s_hsel_try(C1, C2, [C3, C4, C5])),
+                 L == [0,1,2,3,4]
+               ]) :-
+    once(s27_on(1)),
+    findall(C, nth_clause(s27_on(_), _, C), [C1,C2,C3,C4,C5]),
+    hsel_leaf(s27_on(_), s27_on(_), Leaf),
+    raw_supervisor(s27_on(_), 0, VMIs),
+    memberchk(s_hsel_try_rest(C1, C2), VMIs),
+    findall(X, s27_on(X), L).
 
 :- end_tests(head_select).
