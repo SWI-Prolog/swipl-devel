@@ -363,6 +363,12 @@ VMI(D_BREAK, 0, 0, ())
   updateAlerted(LD);
   if ( a == BRK_ERROR )
     VMH_GOTO(b_throw);
+  switch(decode(c))
+  { case B_UNIFY_VAR:			/* break on B_UNIFY_EXIT gets the */
+    case B_UNIFY_FIRSTVAR:		/* unification as a call to =/2 */
+      LD->slow_unify = true;		/* after updateAlerted() */
+      break;
+  }
 
   VMI_GOTO_CODE(c);
 }

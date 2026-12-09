@@ -124,6 +124,15 @@ shared(X,Y) :-
 
 test:c0 :- stress(call).
 
+% A breakpoint on B_UNIFY_VAR makes the unification a call to =/2,
+% which the hook may replace.
+:- '$clausable'(t_unify/1).
+t_unify(A) :- v(A), A = [a].
+
+% Arguments pushed for shared/2 must survive stack shifts in the hook.
+:- '$clausable'(t_shift/0).
+t_shift :- shared(A,A), c1.
+
 :- meta_predicate test:c1(:).
 
 test:c1(M:M).
@@ -141,6 +150,28 @@ t_called(L1, L2, L3) :-
 		 /*******************************
 		 *	       TESTS		*
 		 *******************************/
+
+test(unify_call, X == [a]) :-
+	set_stress([], []),
+	clause(t_unify(_), _, Clause),
+	'$break_pc'(Clause, PC, _),
+	'$fetch_vm'(Clause, PC, _, b_unify_var(_)),
+	!,
+	setup_call_cleanup(
+	    '$break_at'(Clause, PC, true),
+	    t_unify(X),
+	    '$break_at'(Clause, PC, false)).
+
+test(shift_in_hook) :-
+	set_stress([], []),
+	clause(t_shift, _, Clause),
+	'$break_pc'(Clause, PC, _),
+	'$fetch_vm'(Clause, PC, _, i_call(shared/2)),
+	!,
+	setup_call_cleanup(
+	    '$break_at'(Clause, PC, true),
+	    t_shift,
+	    '$break_at'(Clause, PC, false)).
 
 test(call) :-
 	set_action(call),
@@ -251,14 +282,22 @@ run(Head) :-
 		   assert(error(Head))
 	       )).
 
-prolog:break_hook(Clause, PC, FR, BFR, call(What), Action) :- !,
+prolog:break_hook(Clause, _PC, _FR, _BFR, call(Goal), _Debug, call(Goal)) :-
+	clause(t_unify(_), _, Clause),
+	!.
+prolog:break_hook(Clause, _PC, _FR, _BFR, _What, _Debug, continue) :-
+	clause(t_shift, _, Clause),
+	!,
+	lshift,
+	gshift.
+prolog:break_hook(Clause, PC, FR, BFR, call(What), _Debug, Action) :- !,
 	debug(break_hook, 'Break on ~p@~p ~p ~p ~p', [Clause, PC,FR, BFR, What]),
 	stress(hook),
 	(   action(call)
 	->  Action = call(wrap(What))
 	;   Action = continue
 	).
-prolog:break_hook(Clause, PC, FR, BFR, What, continue) :-
+prolog:break_hook(Clause, PC, FR, BFR, What, _Debug, continue) :-
 	debug(break_hook, 'Break on ~p@~p ~p ~p ~p', [Clause, PC,FR, BFR, What]),
 	stress(hook).
 
