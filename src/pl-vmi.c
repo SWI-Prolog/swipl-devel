@@ -3910,19 +3910,85 @@ END_VMI
 S_LIST(ArgN, NilClause, ListClause):
 Predicate consisting of two clauses, one of them using [] and
 the other [_|_] for argument ArgN (0-based)
+
+If ArgN is 0, the first instruction of the clause unifies the
+argument we have just dereferenced and tested.  If this is H_NIL,
+H_LIST_FF, H_RLIST or H_LIST, we do its (read mode) work here and enter
+the clause after it, as indexing in Ciao does.  The instruction is not
+there if a break point replaced it (D_BREAK).
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+/* As TRUST_CLAUSE(), but ARGP is not yet set.  Growing the local stack
+   may shift the stacks, so we dereference argument 0 again into `w`.
+*/
+#define TRUST_CLAUSE_PROLOG(cref) \
+	UMODE = uread; \
+	CL    = cref; \
+	lTop  = (LocalFrame)(argFrameP(FR, 0) + cref->value.clause->variables); \
+	if ( unlikely(lTop > lMax || !hasLocalSpace(LOCAL_MARGIN)) ) \
+	{ boolex_t rc; \
+	  SAVE_REGISTERS(QID); \
+	  rc = growLocalSpace(LOCAL_MARGIN, ALLOW_SHIFT); \
+	  LOAD_REGISTERS(QID); \
+	  if ( rc != true ) \
+	  { raiseStackOverflow(rc); \
+	    THROW_EXCEPTION; \
+	  } \
+	  deRef2(argFrameP(FR, 0), k); \
+	  w = *k; \
+	} \
+	if ( debugstatus.debugging ) \
+	  newChoice(CHP_DEBUG, FR);
 
 VMI(S_LIST, 0, 3, (CA1_INTEGER, CA1_CLAUSEREF, CA1_CLAUSEREF))
 { ClauseRef cref;
   Word k;
+  word w;
 
   ARGP = argFrameP(FR, 0);
   deRef2(ARGP+PC[0], k);
-  if ( isList(*k) )
-    cref = code2ptr(ClauseRef, PC[2]);
-  else if ( isNil(*k) )
-    cref = code2ptr(ClauseRef, PC[1]);
-  else if ( canBind(*k) )
+  w = *k;
+  if ( isList(w) )
+  { cref = code2ptr(ClauseRef, PC[2]);
+    if ( PC[0] == 0 )
+    { Code cp = cref->value.clause->codes;
+      code op = cp[0];
+
+      if ( op == encode(H_LIST_FF) )
+      { TRUST_CLAUSE_PROLOG(cref);
+	Word p = argTermP(w, 0);
+	varFrame(FR, cp[1]) = (needsRef(*p) ? makeRefG(p) : *p);
+	p++;
+	varFrame(FR, cp[2]) = (needsRef(*p) ? makeRefG(p) : *p);
+	ARGP = argFrameP(FR, 1);
+	PC = cp+3;
+	NEXT_INSTRUCTION;
+      } else if ( op == encode(H_RLIST) )
+      { TRUST_CLAUSE_PROLOG(cref);
+	ARGP = argTermP(w, 0);
+	PC = cp+1;
+	NEXT_INSTRUCTION;
+      } else if ( op == encode(H_LIST) )
+      { TRUST_CLAUSE_PROLOG(cref);
+	pushArgumentStack(argFrameP(FR, 1));	/* |uread (0) */
+	ARGP = argTermP(w, 0);
+	PC = cp+1;
+	NEXT_INSTRUCTION;
+      }
+    }
+  } else if ( isNil(w) )
+  { cref = code2ptr(ClauseRef, PC[1]);
+    if ( PC[0] == 0 )
+    { Code cp = cref->value.clause->codes;
+
+      if ( cp[0] == encode(H_NIL) )
+      { TRUST_CLAUSE_PROLOG(cref);
+	ARGP = argFrameP(FR, 1);
+	PC = cp+1;
+	NEXT_INSTRUCTION;
+      }
+    }
+  } else if ( canBind(w) )
   { PC = SUPERVISOR(staticp) + 1;
     VMI_GOTO(S_STATIC);
   } else
