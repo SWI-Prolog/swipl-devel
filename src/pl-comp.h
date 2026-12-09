@@ -82,6 +82,7 @@ COLD bool		det_goal_error(LocalFrame fr, Code PC,
 			       atom_t found);
 Code		skipArgs(Code PC, ssize_t skip, ssize_t *in_hvoid);
 void		fuseClauseCodes(Code PC, Code end);
+void		fuseDefinition(Definition def);
 bool		argKey(Code PC, size_t skip, word *key);
 functor_t	cmpFunctor(int cmp);
 bool		arg1Key(Code PC, word *key);

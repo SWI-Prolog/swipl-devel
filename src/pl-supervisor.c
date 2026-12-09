@@ -522,6 +522,8 @@ setDefaultSupervisor(Definition def, Word argv)
       freeSupervisor(def, old, true);
     }
     PL_UNLOCK(L_PREDICATE);
+    if ( isoff(def, P_FUSED) )
+      fuseDefinition(def);
   }
 
   return true;

@@ -1159,6 +1159,7 @@ with one operation, it turns out to be faster as well.
 #define P_CHECK_SSU		FLAG64(39) /* Check mixed => and :- */
 #define P_SHIFT_BARRIER		FLAG64(40) /* shift/1 cannot capture through */
 #define P_LIGHT			FLAG64(41) /* Foreign: call without a frame */
+#define P_FUSED			FLAG64(42) /* Clauses are fused (fuseDefinition()) */
 
 /* Flags on clauses (unsigned int) */
 

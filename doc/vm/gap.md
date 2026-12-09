@@ -453,8 +453,43 @@ Ciao's (4.7 against 3.7 on nreverse).
        runs AGC continuously) passes, but also passes when the marking
        in `PL_unregister_atom()` is removed: it does not hit the
        window.  The change rests on the argument above.
-     - `H_ATOM` still ends in `VMH_GOTO(h_const)`, so it still cannot
-       be the first instruction of a fused chain.
+     - `H_ATOM` still ended in `VMH_GOTO(h_const)`, so it could not
+       be the first instruction of a fused chain (see below).
+   * Done: `h_const` inline in `H_ATOM` and `H_SMALLINT`, so both can
+     start a fused chain (2026-12-09).  The question was the trade-off
+     between fewer instructions and a larger VM.  Measured against the
+     previous commit (46 programs, loop time best of 7, CPU 6):
+     - Inline only: `pl-wam.o` text +2.2 KB (each instruction now
+       ~600 bytes instead of a 37-byte jump to the 566-byte helper),
+       loop time −0.21% geomean.  The hot path (argument already
+       equal) is ~100 bytes, two cache lines; the rest is the binding
+       path and `.cold` code, which does not compete for i-cache.  No
+       cost measurable.
+     - Plus 5 pairs at level 5 (`H_SMALLINT`+`I_EXITFACT`,
+       `H_SMALLINT`+`I_ENTER`, `H_ATOM`+`I_ENTER`,
+       `H_ATOM`+`I_EXITFACT`, `H_ATOM`+`H_SMALLINT`; together 1.2% of
+       the executed VMIs): text +5.5 KB more, loop time −0.25%,
+       instructions −0.22% (query −1.9%, nlp −1.1%, boyer −0.9%).  The
+       pairs add nothing measurable to the inlining in time.
+     So at this size the i-cache cost does not show; the gain is also
+     at the noise floor.  The pairs are kept at their own level, so
+     `VMI_FUSE_LEVEL=4` drops them.  The inlining is unconditional.
+   * Done: fuse lazily (2026-12-09).  Fusing every clause at compile
+     time and `.qlf` load cost 3.7% of the time to load a set of large
+     libraries from `.qlf` (perf).  Now the first call of a predicate
+     fuses its clauses (`S_VIRGIN` → `setDefaultSupervisor()` →
+     `fuseDefinition()`, which sets `P_FUSED`) and clauses added to a
+     `P_FUSED` predicate are fused before they are published.  In one
+     binary, eager against lazy: `.qlf` load −4.3% instructions, −5.3%
+     time; source load −0.6%; startup −3.4% instructions, 29.3 → 24.9
+     ms.  Loop instructions are the same (xref +0.004%, boyer +0.03%;
+     sieve −1.5%, as it asserts clauses that are never called).
+     - `fuseDefinition()` holds `L_BREAK`, as running clauses may get
+       a breakpoint meanwhile, and skips clauses with breakpoints:
+       `stepPC()` over a `D_BREAK` takes `L_BREAK`, which first
+       deadlocked the debug tests.
+     - Static predicates reset to `S_VIRGIN` on each added clause;
+       `P_FUSED` stops re-fusing all clauses each time.
    * Done instead: an instruction per arithmetic comparison
      (`A_LT_VV` ... `A_NE_VI`), removing the `switch` on the operator
      (326c5a33c): −0.41% geomean, sendmore −5.5%, tak −2.6%.  The VM

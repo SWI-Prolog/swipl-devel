@@ -126,6 +126,8 @@ test:c0 :- stress(call).
 
 % B_FIRSTVAR and I_CALL for v(A) are fused into one instruction (see
 % FUSE() in pl-vmi.c).  A breakpoint on the I_CALL must undo that.
+% Clauses are fused on the first call (see fuseDefinition()), so the
+% tests call the predicate before setting the breakpoint.
 :- '$clausable'(t_fused/0).
 t_fused :- v(A), c1(A), c0.
 
@@ -173,6 +175,7 @@ test(fused, Hits == 1) :-
 	asserta(hits(0)),
 	set_action(continue),
 	set_stress([], []),
+	t_fused,				% fuse the clause
 	setup_call_cleanup(
 	    '$break_at'(Clause, PC, true),
 	    t_fused,
@@ -188,6 +191,7 @@ test(chain, Hits == 1) :-
 	asserta(hits(0)),
 	set_action(continue),
 	set_stress([], []),
+	t_chain(f(_), _),			% fuse the clause
 	setup_call_cleanup(
 	    '$break_at'(Clause, PC, true),
 	    t_chain(f(_), _),

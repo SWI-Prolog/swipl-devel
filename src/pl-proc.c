@@ -2488,6 +2488,8 @@ assertDefinition_(DECL_LD Definition def, Clause clause, ClauseRef where,
   { freeClause(clause);
     return NULL;
   }
+  if ( ison(def, P_FUSED) )		/* see fuseDefinition() */
+    fuseClauseCodes(clause->codes, clause->codes+clause->code_size);
 
   argKey(clause->codes, def->impl.clauses.primary_index, &key);
   if ( !(cref=newClauseRef(clause, key)) )
@@ -4274,7 +4276,7 @@ localClauseGC(DECL_LD)
 static bool
 isPristineStub(Definition def)
 { return ( !def->impl.any.defined &&
-	   (def->flags&~TRACE_ME) == 0 &&
+	   (def->flags&~(TRACE_ME|P_FUSED)) == 0 &&
 	   def->shared == 1 &&
 	   LOAD_SEQ_CST(def->clause_refs) <= 1 &&
 	   !(def->events && def->events->head) &&

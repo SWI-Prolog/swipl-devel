@@ -489,7 +489,9 @@ END_VMI
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 H_ATOM is used for an atom in the head of the clause. ARGP points to the
 current argument to be matched. ARGP is   derefenced  and unified with a
-constant argument. This is the same as H_SMALLINT.
+constant argument. This is the same as H_SMALLINT.  Both have the code
+of h_const inline: an instruction that jumps to a helper cannot be the
+first of a fused chain (see FUSE()).
 
 Atoms in clause code need not be marked for a running AGC as we push
 them (pushVolatileAtom()): the clause holds a reference to its atoms
@@ -502,10 +504,23 @@ are clauses that own their atoms.
 
 VMI(H_ATOM, 0, 1, (CA1_DATA))
 { word c;
+  Word k;
+
   IF_WRITE_MODE_GOTO(B_ATOM);
 
   c = code2atom(*PC++);
-  VMH_GOTO(h_const, c);
+  deRef2(ARGP, k);
+  if ( *k == c )
+  { ARGP++;
+    NEXT_INSTRUCTION;
+  }
+  if ( canBind(*k) )
+  { ENSURE_GLOBAL_SPACE(0, deRef2(ARGP, k));
+    bindConstVM(k, c);
+    ARGP++;
+    NEXT_INSTRUCTION;
+  }
+  CLAUSE_FAILED;
 }
 END_VMI
 
@@ -521,8 +536,21 @@ The argument is the raw value
 VMI(H_SMALLINT, 0, 1, (CA1_INTEGER))
 { IF_WRITE_MODE_GOTO(B_SMALLINT);
 
-  scode i = (scode)*PC++;
-  VMH_GOTO(h_const, consInt(i));
+  word c = consInt((scode)*PC++);
+  Word k;
+
+  deRef2(ARGP, k);
+  if ( *k == c )
+  { ARGP++;
+    NEXT_INSTRUCTION;
+  }
+  if ( canBind(*k) )
+  { ENSURE_GLOBAL_SPACE(0, deRef2(ARGP, k));
+    bindConstVM(k, c);
+    ARGP++;
+    NEXT_INSTRUCTION;
+  }
+  CLAUSE_FAILED;
 }
 END_VMI
 
@@ -8196,9 +8224,12 @@ END_VMH
  *
  *   1: 20 pairs   2: 48 more pairs (-3.2%)   3: 49 more pairs (-0.9%)
  *   4: 23 chains of three instructions (-0.8%)
+ *   5: 5 pairs that start with H_ATOM or H_SMALLINT (time not
+ *      measurable, -0.2% instructions together with inlining h_const)
  *
- * Instructions whose body is a macro (e.g., A_VAR, A_FUNC2, H_SMALLINT)
- * cannot be fused by mkvmi.
+ * Instructions whose body is a macro (e.g., A_VAR, A_FUNC2) cannot be
+ * fused by mkvmi.  Neither can an instruction that ends in VMH_GOTO()
+ * be the first of a chain.
  */
 
 #define FUSE(level, ...)
@@ -8323,6 +8354,12 @@ FUSE(2, H_VAR, H_SMALLINT)
 FUSE(2, B_VAR1, B_FIRSTVAR)
 FUSE(2, B_VAR, B_VAR2)
 FUSE(2, I_ENTER, B_FIRSTVAR)
+
+FUSE(5, H_SMALLINT, I_EXITFACT)
+FUSE(5, H_SMALLINT, I_ENTER)
+FUSE(5, H_ATOM, I_ENTER)
+FUSE(5, H_ATOM, I_EXITFACT)
+FUSE(5, H_ATOM, H_SMALLINT)
 
 FUSE(4, L_NOLCO, L_VAR, L_VAR)
 FUSE(4, L_NOLCO, L_VAR, I_TCALL)

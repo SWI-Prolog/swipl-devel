@@ -2529,6 +2529,12 @@ pushTargetModule(target_module *tm, CompileInfo ci)
  * F_A__B__... to A.  The instruction at B is fused on its own, which
  * is used if B is reached otherwise.  setBreak() undoes the fusing of
  * the chains that contain a breakpoint.
+ *
+ * Clauses are fused lazily: fuseDefinition() fuses the clauses of a
+ * predicate when it gets its first supervisor (S_VIRGIN, see
+ * setDefaultSupervisor()) and sets P_FUSED, after which
+ * assertDefinition_() fuses each new clause before it is published.
+ * Loading thus does not pay for predicates that never run.
  */
 
 #if VMCODE_IS_ADDRESS
@@ -2612,6 +2618,34 @@ fuseClauseCodes(Code PC, Code end)
   }
 }
 
+/* Fuse the clauses of `def` (see above).  The clauses may be running,
+ * which is safe as a fused opcode runs the same instructions.  We hold
+ * L_BREAK, so setBreak() cannot place a breakpoint inside a chain
+ * between our test and our store.  Clauses that have breakpoints stay
+ * unfused (stepPC() would need L_BREAK).  A clause added while we set
+ * P_FUSED may be missed: it then runs unfused.
+ */
+
+void
+fuseDefinition(Definition def)
+{ GET_LD
+
+  if ( ison(def, P_FUSED|P_FOREIGN|P_THREAD_LOCAL) )
+    return;
+  ATOMIC_OR(&def->flags, P_FUSED);
+
+  acquire_def(def);
+  PL_LOCK(L_BREAK);
+  for(ClauseRef c = def->impl.clauses.first_clause; c; c = c->next)
+  { Clause cl = c->value.clause;
+
+    if ( isoff(cl, HAS_BREAKPOINTS) )
+      fuseClauseCodes(cl->codes, cl->codes+cl->code_size);
+  }
+  PL_UNLOCK(L_BREAK);
+  release_def(def);
+}
+
 /* The length of the chain executed by the encoded instruction `op` or
  * 1 if `op` is not fused.
  */
@@ -2639,6 +2673,11 @@ void
 fuseClauseCodes(Code PC, Code end)
 { (void)PC;
   (void)end;
+}
+
+void
+fuseDefinition(Definition def)
+{ (void)def;
 }
 
 static int
@@ -3073,8 +3112,6 @@ that have an I_CONTEXT because we need to reset the context.
 Finish up the clause.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
   clause.code_size = entriesBuffer(&ci->codes, code);
-  fuseClauseCodes(baseBuffer(&ci->codes, code),
-		  baseBuffer(&ci->codes, code)+clause.code_size);
 
   if ( head )
   { size_t size  = sizeofClause(clause.code_size);
@@ -9891,8 +9928,6 @@ PRED_IMPL("$vm_assert", 3, vm_assert, PL_FA_TRANSPARENT)
 
   m = def->module;
   clause.code_size = entriesBuffer(&ci.codes, code);
-  fuseClauseCodes(baseBuffer(&ci.codes, code),
-		  baseBuffer(&ci.codes, code)+clause.code_size);
   size   = sizeofClause(clause.code_size);
   clsize = size + SIZEOF_CREF_CLAUSE;
   if ( m->code_limit && clsize + m->code_size > m->code_limit )
