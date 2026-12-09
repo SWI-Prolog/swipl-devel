@@ -303,7 +303,24 @@ Ciao's (4.7 against 3.7 on nreverse).
      still allocate a variable whose first occurrence is in the head
      to the slot of the last call where it is needed, so no `L_VAR`
      move remains: Ciao's `unify_x_variable(0)`.
-   * This is a compiler-only change.
+   * This is *not* a compiler-only change.  A clause choicepoint does
+     not save the arguments: the next clause reads them from the
+     frame.  Ciao's choicepoints save the argument registers.  As
+     implemented (`choose_arg_slots()`, only with `optimise`), a clause
+     that is started while there is a choicepoint for its frame saves
+     the arguments it replaces (a mask in the clause flags, at most
+     the first 16) in the slots after the arguments
+     (`saveArgsFrame()`).  The choicepoint becomes `CHP_CLAUSE_ARGS`,
+     so backtracking restores only into frames that saved; plain
+     clause choicepoints pay nothing.  Deterministic calls pay
+     nothing.  The debugger shows replaced arguments of frames
+     without saved arguments as `'<optimised>'`.
+   * Measured (instructions, 46 programs, geomean): -0.56% for the
+     whole change; saving all arguments instead of the replaced ones
+     only was 0.14% worse.  Nreverse -11%, mu -4.5%, json -3%.
+     Programs that try many reuse clauses with alternatives left
+     still lose up to 1.4% (nand, chat_parser): the save costs about
+     as much as the `L_VAR` moves it avoids.
    * For body calls, avoid the globalise test when the compiler knows
      that the variable is already global or bound.
 3. **Cheaper head unification: 5–8%.**

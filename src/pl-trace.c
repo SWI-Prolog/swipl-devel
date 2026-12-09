@@ -971,6 +971,29 @@ stack, so their identity is unaffected.   Variables  pushed by B_VOID do
 change identity as they become a reference pointer into the goal term.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
+/* originalArgFrameP() returns the address of argument `i` of the goal
+   of `fr`.  A clause may have replaced the argument by a variable (see
+   choose_arg_slots() in pl-comp.c).  We then return the saved argument
+   (see saveArgsFrame()) or NULL if it is not saved.
+*/
+
+static Word
+originalArgFrameP(LocalFrame fr, size_t i)
+{ if ( isoff(fr->predicate, P_FOREIGN) && fr->clause &&
+       i < MAX_REUSED_ARGS )
+  { unsigned int m = reusedArgsClause(fr->clause->value.clause);
+
+    if ( (m & (1U<<i)) )
+    { if ( ison(fr, FR_ARGS_SAVED) )
+	return argFrameP(fr, fr->predicate->functor->arity +
+			     POPCOUNT64(m & ((1U<<i)-1)));
+      return NULL;
+    }
+  }
+
+  return argFrameP(fr, i);
+}
+
 bool
 put_frame_goal(term_t goal, LocalFrame frame)
 { GET_LD
@@ -985,17 +1008,20 @@ put_frame_goal(term_t goal, LocalFrame frame)
 
   frame = (LocalFrame)valTermRef(fref);
   if ( argc > 0 )
-  { Word argv = argFrameP(frame, 0);
-    Word argp = valTermRef(goal);
+  { Word argp = valTermRef(goal);
     int i;
 
     deRef(argp);
     argp = argTermP(*argp, 0);
 
     for(i=0; i<argc; i++)
-    { Word a;
+    { Word a = originalArgFrameP(frame, i);
 
-      deRef2(argv+i, a);
+      if ( !a )
+      { argp[i] = ATOM_optimised_away;
+	continue;
+      }
+      deRef(a);
       if ( needsRef(*a) )
       { if ( a > argp )
 	{ setVar(argp[i]);
@@ -1846,6 +1872,7 @@ hasAlternativesFrame(LocalFrame frame)
       if ( ch->frame == frame )
       { switch( ch->type )
 	{ case CHP_CLAUSE:
+	  case CHP_CLAUSE_ARGS:
 	  case CHP_JUMP:
 	    return true;
 	  case CHP_TOP:			/* no default to get warning */
@@ -1902,6 +1929,7 @@ alternativeFrame(LocalFrame frame)
 
 	  switch( ch->type )
 	  { case CHP_CLAUSE:
+	    case CHP_CLAUSE_ARGS:
 	    case CHP_JUMP:
 	      DEBUG(3, Sdprintf("\tReturning: %s\n", chp_chars(ch)));
 	      return ch->frame;
@@ -2581,6 +2609,14 @@ prolog_frame_attribute(term_t frame, term_t what, term_t value)
       fr = (LocalFrame)valTermRef(fref);
     }
 
+    if ( argn <= fr->predicate->functor->arity )
+    { Word a = originalArgFrameP(fr, argn-1);
+
+      if ( !a )
+	return PL_unify_atom(value, ATOM_optimised_away);
+      return PL_unify(value, consTermRef(a));
+    }
+
     return PL_unify(value, consTermRef(argFrameP(fr, argn-1)));
   }
 
@@ -2787,7 +2823,8 @@ choice_type_atom(Choice ch)
     ATOM_clause,
     ATOM_top,
     ATOM_catch,
-    ATOM_debug
+    ATOM_debug,
+    ATOM_clause				/* CHP_CLAUSE_ARGS */
   };
 
   if ( ch->type == CHP_JUMP &&
@@ -2832,7 +2869,7 @@ PRED_IMPL("prolog_choice_attribute", 3, prolog_choice_attribute, 0)
       return PL_unify_int64(A3, offset);
     return false;
   } else if ( key == ATOM_clause )
-  { assert(ch->type == CHP_CLAUSE);
+  { assert(ch->type == CHP_CLAUSE || ch->type == CHP_CLAUSE_ARGS);
     return PL_unify_clref(A3, ch->value.clause.cref->value.clause);
   } else
     return PL_error(NULL, 0, NULL, ERR_DOMAIN, ATOM_key, A2);

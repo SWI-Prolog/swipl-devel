@@ -1754,6 +1754,7 @@ PRED_IMPL("deterministic", 1, deterministic, 0)
   for( ; BFR; BFR = BFR->parent)
   { switch(BFR->type)
     { case CHP_CLAUSE:
+      case CHP_CLAUSE_ARGS:
 	if ( BFR->frame == FR )
 	  return PL_unify_atom(A1, ATOM_true);
       case CHP_JUMP:

@@ -60,6 +60,7 @@
 #include "pl-gc.h"
 #include "pl-index.h"
 #include "pl-setup.h"
+#include "pl-termwalk.c"
 #include <limits.h>
 #ifdef HAVE_DLADDR
 #include <dlfcn.h>
@@ -345,6 +346,8 @@ typedef struct _varDef
   int		times;			/* occurrences */
   int		an_node;		/* Branch node (see an_node) */
   int		an_last;		/* Last node it was seen in */
+  int		head_arg;		/* Head argument of first occurrence */
+  int		arg_slot;		/* Lives in this argument slot */
   unsigned int	flags;			/* VD_* */
 } vardef;
 
@@ -471,6 +474,7 @@ typedef struct
   bool		local_atoms;		/* Atoms stay local (P_LOCALISED) */
   bool		subclausearg;		/* processing subclausearg */
   bool		head_unify;		/* In unifications against arguments */
+  unsigned int	args_reused;		/* Mask of argument slots with vars */
   int		argvars;		/* islocal argument pseudo vars */
   int		argvar;			/* islocal current pseudo var */
   int		singletons;		/* Marked singletons in disjunctions */
@@ -1124,6 +1128,8 @@ next_head:
     vd->times   = 1;
     vd->an_node = ci->an_cur;
     vd->an_last = -1;
+    vd->head_arg = -1;
+    vd->arg_slot = -1;
     setVarInfo(*head, index);
     if ( !an_record(ci, vd) )
     { LD->comp.filledVars = ci->arity+nvars;
@@ -1787,6 +1793,127 @@ an_find_slot_sets(CompileInfo ci, Word term, slot_set *a, slot_set *b)
   return false;
 }
 
+/* moved_unify_vars() handles unifications against head arguments
+   that the compiler moves into the head (see annotate_unify()).  The
+   variables of such a value have their first occurrence in the head
+   argument it is unified against, so choose_arg_slots() may not move
+   them to the slot of an argument that is unified later.
+*/
+
+#define moved_unify_vars(ci) LDFUNC(moved_unify_vars, ci)
+static bool
+moved_unify_vars(DECL_LD CompileInfo ci)
+{ for(int j=0; j<ci->arity; j++)
+  { VarDef avd = LD->comp.vardefs[j];
+    term_agenda agenda;
+    Word p;
+
+    if ( !avd->address ||		/* not a variable of this clause */
+	 isoff(avd, VD_ARGUMENT) || !avd->arg_value )
+      continue;
+    initTermAgenda(&agenda, 1, avd->arg_value);
+    while( (p=nextTermAgenda(&agenda)) )
+    { if ( isVarInfo(*p) )
+      { VarDef vd = varInfo(*p);
+
+	if ( vd->head_arg < 0 || vd->head_arg > j )
+	  vd->head_arg = j;
+      } else if ( isTerm(*p) )
+      { if ( !pushWorkAgenda(&agenda, arityTerm(*p), argTermP(*p, 0)) )
+	{ clearTermAgenda(&agenda);
+	  return false;
+	}
+      }
+    }
+    clearTermAgenda(&agenda);
+  }
+
+  return true;
+}
+
+/* choose_arg_slots() implements the argument slot reuse of clauses
+   compiled with the flag `optimise`.  The slot of a head argument that
+   is not a variable is dead after the head unified it.  If the last
+   call of the body needs a variable at the same argument position, we
+   store the variable in that slot.  The last call then needs no L_VAR
+   move for this argument.  This requires the first occurrence of the
+   variable to be after the head unified the argument, i.e., in the
+   same or a later head argument or in the body.
+
+   Clauses for which this applies have CL_ARGS_REUSED.  Choicepoints and
+   the debugger need the original arguments.  See saveArgsFrame().  A
+   clause with a cut in its body is typically started while there is a
+   choicepoint for its frame.  Saving the arguments then costs more than
+   the moves we avoid, so we do not reuse argument slots in such
+   clauses.
+*/
+
+#define choose_arg_slots(ci, head, body) \
+	LDFUNC(choose_arg_slots, ci, head, body)
+
+static void
+choose_arg_slots(DECL_LD CompileInfo ci, Word head, Word body)
+{ Definition def = ci->clause->predicate;
+  size_t arity = ci->arity;
+  Word g = body;
+  Word h = head;
+
+  deRef(h);
+  if ( ci->islocal ||
+       !truePrologFlag(PLFLAG_OPTIMISE) ||
+       ison(def, P_DYNAMIC) ||
+       ison(ci->clause, SSU_COMMIT_CLAUSE|SSU_CHOICE_CLAUSE) )
+    return;
+
+  deRef(g);
+  while( isTerm(*g) && functorTerm(*g) == FUNCTOR_comma2 )
+  { Word c = argTermP(*g, 0);
+
+    deRef(c);
+    if ( *c == ATOM_cut )		/* expects alternatives: saving the */
+      return;				/* arguments costs more than it gains */
+    g = argTermP(*g, 1);
+    deRef(g);
+  }
+  if ( !isTerm(*g) )
+    return;
+
+  FunctorDef fd = valueFunctor(functorTerm(*g));
+  if ( ison(fd, CONTROL_F) || fd->functor == FUNCTOR_colon2 )
+    return;
+  if ( !moved_unify_vars(ci) )		/* no memory: do not reuse */
+    return;
+
+  size_t n = fd->arity < arity ? fd->arity : arity;
+
+  if ( n > MAX_REUSED_ARGS )		/* see reusedArgsClause() */
+    n = MAX_REUSED_ARGS;
+  Word harg = argTermP(*h, 0);
+  Word garg = argTermP(*g, 0);
+
+  for(size_t i=0; i<n; i++)
+  { Word hp = harg+i;
+    Word gp = garg+i;
+
+    deRef(hp);
+    deRef(gp);
+    if ( isVarInfo(*hp) || !isVarInfo(*gp) )
+      continue;				/* slot used or no variable */
+    if ( varIndex(*gp) < arity )
+      continue;				/* a head argument variable */
+
+    VarDef vd = varInfo(*gp);
+    if ( vd->times < 2 || vd->arg_slot >= 0 )
+      continue;
+    if ( vd->head_arg >= 0 ? vd->head_arg < (int)i
+			   : (vd->an_node > 0 || ison(vd, VD_NOSHARE)) )
+      continue;
+
+    vd->arg_slot = (int)i;
+    ci->args_reused |= 1U<<i;
+  }
+}
+
 #define analyse_variables(head, body, ci) LDFUNC(analyse_variables, head, body, ci)
 static ssize_t
 analyse_variables(DECL_LD Word head, Word body, CompileInfo ci)
@@ -1811,7 +1938,23 @@ analyse_variables(DECL_LD Word head, Word body, CompileInfo ci)
   }
 
   if ( head )
-  { if ( (nvars = analyseVariables2(head, 0, -1, ci, 0, false)) < 0 )
+  { Word h = head;
+
+    deRef(h);
+    if ( arity > 0 )		/* argument by argument: see head_arg */
+    { Word arg = argTermP(*h, 0);
+
+      for(size_t i=0; i<arity; i++, arg++)
+      { ssize_t nv0 = nvars;
+
+	if ( (nvars = analyseVariables2(arg, nvars, i, ci, 1, false)) < 0 )
+	{ rc = nvars == AVARS_CYCLIC ? CYCLIC_HEAD : nvars;
+	  goto out;
+	}
+	for(ssize_t n=nv0; n<nvars; n++)
+	  LD->comp.vardefs[arity+n]->head_arg = (int)i;
+      }
+    } else if ( (nvars = analyseVariables2(h, 0, -1, ci, 0, false)) < 0 )
     { rc = nvars == AVARS_CYCLIC ? CYCLIC_HEAD : nvars;
       goto out;
     }
@@ -1822,6 +1965,9 @@ analyse_variables(DECL_LD Word head, Word body, CompileInfo ci)
       goto out;
     }
   }
+  ci->args_reused = 0;
+  if ( head && body && arity > 0 )
+    choose_arg_slots(ci, head, body);
   rc = analyse_variables2(ci, nvars, arity);
   if ( rc == true && !an_slot_sets(ci) )
   { resetVars();
@@ -1843,7 +1989,9 @@ analyse_variables2(DECL_LD CompileInfo ci, ssize_t nvars, size_t arity)
   bool share = ( !ci->islocal &&
 		 entriesBuffer(&ci->an_nodes, an_node) > 1 );
   clsize_t nshared = 0;			/* # branch-local variables */
-  clsize_t next_slot = (clsize_t)arity;	/* next non-shared body slot */
+  size_t saved = POPCOUNT64(ci->args_reused); /* see saveArgsFrame() */
+  clsize_t next_slot = (clsize_t)(arity+saved); /* next non-shared slot */
+  size_t moved = 0;			/* # vars in argument slots */
 
   if ( ci->warning_list	)
     get_variable_names(ci);
@@ -1868,12 +2016,17 @@ analyse_variables2(DECL_LD CompileInfo ci, ssize_t nvars, size_t arity)
       vd->address = (Word) NULL;
       if (n >= arity)
 	body_voids++;
+    } else if ( vd->arg_slot >= 0 )	/* see choose_arg_slots() */
+    { vd->offset = (clsize_t)vd->arg_slot;
+      moved++;
     } else if ( share && n >= arity )
     { if ( is_branch_local(vd) )
 	nshared++;			/* see assign_shared_slots() */
       else
 	vd->offset = next_slot++;
-    } else
+    } else if ( n >= arity )
+      vd->offset = (clsize_t)(n + ci->argvars - body_voids - moved + saved);
+    else
       vd->offset = (clsize_t)(n + ci->argvars - body_voids);
   }
 
@@ -1889,8 +2042,9 @@ analyse_variables2(DECL_LD CompileInfo ci, ssize_t nvars, size_t arity)
       ci->clause->shared_base = base;
     }
   } else
-  { nv = nvars + arity + ci->argvars - body_voids;
+  { nv = nvars + arity + ci->argvars - body_voids - moved + saved;
   }
+  ci->clause->flags |= ci->args_reused << CL_ARGS_REUSED_SHIFT;
   if ( nv > MAX_VARIABLES )
     return AVARS_MAX;
 
@@ -2257,7 +2411,7 @@ isFirstVarP(DECL_LD Word p, compileInfo *ci, int *i)
 
   deRef(p);
   if ( (idx=isIndexedVarTerm(*p)) >= 0 &&
-       idx >= ci->arity &&
+       varIndex(*p) >= (size_t)ci->arity &&
        isFirstVar(ci->used_var, idx) )
   { *i = idx;
     succeed;
@@ -3784,7 +3938,7 @@ isvar:
 
     first = isFirstVarSet(ci->used_var, index);
 
-    if ( index < ci->arity )		/* variable on its own in the head */
+    if ( varIndex(*arg) < (size_t)ci->arity ) /* variable on its own in the head */
     { if ( where & A_BODY )
       { if ( argUnifiedTo(*arg) )
 	  set(ci->clause, CL_HEAD_TERMS);
@@ -4446,6 +4600,7 @@ lco(CompileInfo ci, size_t pc0)
   Code s     = s0;
   Code e     = base+pcz;
   int oarg   = 0;
+  uint64_t moved = 0;			/* positions that got a move */
   Code z;
 
 #define FIX_BUFFER_SHIFT() \
@@ -4481,10 +4636,14 @@ lco(CompileInfo ci, size_t pc0)
       case B_VAR:
       { bv = VARNUM(*s++);
       common_bv:
-	if ( bv < oarg )		/* would overwrite */
+	if ( bv < oarg &&		/* would read an overwritten slot */
+	     ( bv >= 64 || (moved & ((uint64_t)1<<bv)) ) )
 	  goto no_lco;
 	if ( bv != oarg )
 	{ Output_2(ci, L_VAR, VAROFFSET(oarg), VAROFFSET(bv));
+	} else
+	{ FIX_BUFFER_SHIFT();
+	  continue;			/* no move */
 	}
 	break;
       }
@@ -4517,6 +4676,8 @@ lco(CompileInfo ci, size_t pc0)
 	assert(0);
     }
 
+    if ( oarg < 64 )
+      moved |= (uint64_t)1<<oarg;
     FIX_BUFFER_SHIFT();
   }
 
@@ -4741,7 +4902,7 @@ arithVarOffset(DECL_LD Word arg, compileInfo *ci, int *offp)
   if ( (index = isIndexedVarTerm(*arg)) >= 0 )
   { int first = isFirstVarSet(ci->used_var, index);
 
-    if ( index < ci->arity || !first )	/* shared in the head or not first */
+    if ( varIndex(*arg) < (size_t)ci->arity || !first ) /* shared in the head or not first */
     { *offp = index;
       return true;
     } else

@@ -229,6 +229,7 @@ first. The last byte has its 0x80 mask set.
 #define CLAUSE_SSU_CHOICE  0x04
 #define CLAUSE_HEAD_TERMS  0x08
 #define CLAUSE_SHARED_SLOTS 0x10		/* followed by shared_base */
+#define CLAUSE_ARGS_REUSED 0xffff0000	/* as CL_ARGS_REUSED */
 
 static char saveMagic[] = "SWI-Prolog state (www.swi-prolog.org)\n";
 static char qlfMagic[]  = "SWI-Prolog .qlf file\n";
@@ -1426,6 +1427,7 @@ loadClauseFlags(wic_state *state, Clause cl, int skip)
     if ( (flags&CLAUSE_SSU_CHOICE) )  lflags |= SSU_CHOICE_CLAUSE;
     if ( (flags&CLAUSE_HEAD_TERMS) )  lflags |= CL_HEAD_TERMS;
     if ( (flags&CLAUSE_SHARED_SLOTS) ) lflags |= CL_SHARED_SLOTS;
+    lflags |= (flags&CLAUSE_ARGS_REUSED); /* mask of reused arguments */
 
     cl->flags = lflags;
   }
@@ -2899,6 +2901,7 @@ clauseFlags(const Clause clause)
   if ( ison(clause, SSU_CHOICE_CLAUSE) ) flags |= CLAUSE_SSU_CHOICE;
   if ( ison(clause, CL_HEAD_TERMS) )     flags |= CLAUSE_HEAD_TERMS;
   if ( ison(clause, CL_SHARED_SLOTS) )   flags |= CLAUSE_SHARED_SLOTS;
+  flags |= (clause->flags & CL_ARGS_REUSED); /* mask of reused arguments */
 
   return flags;
 }

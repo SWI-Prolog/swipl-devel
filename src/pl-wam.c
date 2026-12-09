@@ -2769,6 +2769,7 @@ chp_chars(Choice ch)
 	    predicateName(ch->frame->predicate),
 	    ch->type == CHP_JUMP ? "JUMP" :
 	    ch->type == CHP_CLAUSE ? "CLAUSE" :
+	    ch->type == CHP_CLAUSE_ARGS ? "CLAUSE_ARGS" :
 	    ch->type == CHP_TOP ? "TOP" :
 	    ch->type == CHP_DEBUG ? "DEBUG" :
 	    ch->type == CHP_CATCH ? "CATCH" : "NONE");

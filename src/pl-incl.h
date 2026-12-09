@@ -1176,6 +1176,9 @@ with one operation, it turns out to be faster as well.
 #define CL_HEAD_TERMS		(0x0400) /* Head contains terms used in body */
 #define CL_SHARED_SLOTS		(0x0800) /* Branch-local variables share slots */
 #define CL_DEF_REF		(0x1000) /* Counted in predicate->clause_refs */
+#define CL_ARGS_REUSED		(0xffff0000) /* Argument slots holding variables */
+#define CL_ARGS_REUSED_SHIFT	16	 /* see reusedArgsClause() */
+#define MAX_REUSED_ARGS		16
 
 #define CLAUSE_TYPE_MASK (UNIT_CLAUSE|SSU_COMMIT_CLAUSE|SSU_CHOICE_CLAUSE)
 #define CLAUSE_SSU_FLAGS (SSU_COMMIT_CLAUSE|SSU_CHOICE_CLAUSE)
@@ -1258,10 +1261,11 @@ Macros for environment frames (local stack frames)
 
 #define FR_LEVEL		(0x00010000) /* fr->level is valid */
 #define FR_GEN			(0x00020000) /* fr->generation is valid */
+#define FR_ARGS_SAVED		(0x00040000) /* Arguments are saved */
 
-#define FR_MAGIC_MASK		(0xfffc0000)
+#define FR_MAGIC_MASK		(0xfff80000)
 #define FR_MAGIC_MASK2		(0xfff00000)
-#define FR_MAGIC		(0xc9d40000)
+#define FR_MAGIC		(0xc9d80000)
 
 #define isFrame(fr)		(((fr)->flags&FR_MAGIC_MASK) == FR_MAGIC)
 #define wasFrame(fr)		(((fr)->flags&FR_MAGIC_MASK2) == \
@@ -1295,6 +1299,44 @@ COLD unsigned int computeLevelFrame(LocalFrame fr);
 				  ? (f)->parent \
 				 : word2ptr(LocalFrame, varFrame( \
 				    (f), -QF_PARENT_ENV_OFFSET)))
+/* A clause may store variables in the argument slots of its frame once
+   the head has used them.  The high bits of its flags are the mask of
+   these slots (reusedArgsClause()).  Clause choicepoints and the
+   debugger need the original arguments.  The argument slots are
+   followed by a slot for each reused argument.  saveArgsFrame() saves
+   the reused arguments there if the clause is started while there is a
+   choicepoint for the frame.  FR_ARGS_SAVED tells the saved arguments
+   are valid.  They belong to the clause of the frame.
+*/
+#define reusedArgsClause(cl) ((cl)->flags >> CL_ARGS_REUSED_SHIFT)
+#define savedArgsFrame(f) \
+	( ison(f, FR_ARGS_SAVED) && (f)->clause \
+	  ? (size_t)POPCOUNT64(reusedArgsClause((f)->clause->value.clause)) \
+	  : 0 )
+#define argSlotsFrame(f) \
+	((f)->predicate->functor->arity + savedArgsFrame(f))
+
+#define saveArgsFrame(fr, cl) \
+	do \
+	{ unsigned int __m = reusedArgsClause(cl); \
+	  Word __a = argFrameP(fr, 0); \
+	  Word __s = __a + (fr)->predicate->functor->arity; \
+	  for( ; __m; __m &= __m-1 ) \
+	    *__s++ = __a[LSB64(__m)]; \
+	  setLocal(fr, FR_ARGS_SAVED); \
+	} while(0)
+#define restoreArgsFrame(fr) \
+	do \
+	{ if ( ison(fr, FR_ARGS_SAVED) && (fr)->clause ) \
+	  { unsigned int __m = reusedArgsClause((fr)->clause->value.clause); \
+	    Word __a = argFrameP(fr, 0); \
+	    Word __s = __a + (fr)->predicate->functor->arity; \
+	    for( ; __m; __m &= __m-1 ) \
+	      __a[LSB64(__m)] = *__s++; \
+	  } \
+	  clearLocal(fr, FR_ARGS_SAVED); \
+	} while(0)
+
 #define slotsFrame(f)		(ison((f)->predicate, P_FOREIGN) ? \
 				      (f)->predicate->functor->arity : \
 				      (f)->clause->clause->prolog_vars)
@@ -1361,7 +1403,7 @@ typedef uint64_t lgen_t;
 
 #define FR_LCO_CLEAR	(FR_SKIPPED|FR_WATCHED|FR_CAUGHT|\
 			 FR_HIDE_CHILDS|FR_CLEANUP|FR_SSU_DET|FR_TBL_RESUMED|\
-			 FR_PROF_NODE|FR_GEN)
+			 FR_PROF_NODE|FR_GEN|FR_ARGS_SAVED)
 
 /* The profiler node of a frame is only valid if FR_PROF_NODE is set.
    Creating a frame or calling in an existing one (last call) clears the
@@ -2000,7 +2042,8 @@ typedef enum
   CHP_CLAUSE,				/* Next clause of predicate */
   CHP_TOP,				/* First (toplevel) choice */
   CHP_CATCH,				/* $catch initiated choice */
-  CHP_DEBUG				/* Enable redo */
+  CHP_DEBUG,				/* Enable redo */
+  CHP_CLAUSE_ARGS			/* CHP_CLAUSE, arguments are saved */
 } choice_type;
 
 /* Special `skip` depth values */

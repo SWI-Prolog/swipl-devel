@@ -157,6 +157,25 @@ Virtual machine instruction names.  Prefixes:
 #define IF_WRITE_MODE_GOTO(label) \
 	if ( UMODE == uwrite ) VMI_GOTO(label)
 
+/* SAVE_ARGS() must be used when starting a clause while there is a
+   choicepoint for the frame.  See saveArgsFrame().
+*/
+#define SAVE_ARGS(clause) \
+	do \
+	{ if ( unlikely(ison(clause, CL_ARGS_REUSED)) ) \
+	    saveArgsFrame(FR, clause); \
+	} while(0)
+/* As SAVE_ARGS() for a clause choicepoint `ch`.  Backtracking into
+   CHP_CLAUSE_ARGS restores the arguments.
+*/
+#define SAVE_ARGS_CHP(ch, clause) \
+	do \
+	{ if ( unlikely(ison(clause, CL_ARGS_REUSED)) ) \
+	  { saveArgsFrame(FR, clause); \
+	    (ch)->type = CHP_CLAUSE_ARGS; \
+	  } \
+	} while(0)
+
 #define TRUST_CLAUSE(cref) \
 	TRUST_CLAUSE_AT(cref, 0)
 #define TRUST_CLAUSE_AT(cref, skip) \
@@ -165,7 +184,9 @@ Virtual machine instruction names.  Prefixes:
 	lTop  = (LocalFrame)(ARGP + cref->value.clause->variables); \
 	ENSURE_LOCAL_SPACE(LOCAL_MARGIN, THROW_EXCEPTION); \
 	if ( debugstatus.debugging ) \
-	  newChoice(CHP_DEBUG, FR); \
+	{ newChoice(CHP_DEBUG, FR); \
+	  SAVE_ARGS(cref->value.clause); \
+	} \
 	PC    = cref->value.clause->codes + (skip); \
 	NEXT_INSTRUCTION;
 #define TRY_CLAUSE(cref, cond, altpc) \
@@ -406,9 +427,12 @@ VMH(retry, 0, (), ())
   debugstatus.retryFrame = 0;
   rframe0 = rframe;
 
-  /* Find a frame with a choicepoint at the start */
+  /* Find a frame with a choicepoint at the start and its arguments */
   for( ; rframe; rframe = rframe->parent )
-  { if ( (ch = findStartChoice(rframe, BFR)) )
+  { if ( (ch = findStartChoice(rframe, BFR)) &&
+	 !( isoff(rframe->predicate, P_FOREIGN) && rframe->clause &&
+	    ison(rframe->clause->value.clause, CL_ARGS_REUSED) &&
+	    isoff(rframe, FR_ARGS_SAVED) ) )
       break;
   }
 
@@ -430,6 +454,7 @@ VMH(retry, 0, (), ())
     LOAD_REGISTERS(QID);
     rframe = (LocalFrame)valTermRef(rframe_ref);
 
+    restoreArgsFrame(rframe);
     rframe->clause = NULL;
     environment_frame = FR = rframe;
     DEF = FR->predicate;
@@ -939,12 +964,14 @@ VMI(H_LIST_FF, 0, 2, (CA1_FVAR,CA1_FVAR))
       gTop = ap+3;
       c = consCompound(ap);
       *ap++ = FUNCTOR_dot2;
-      setVar(*ap); varFrame(FR, *PC++) = makeRefG(ap); ap++;
-      setVar(*ap); varFrame(FR, *PC++) = makeRefG(ap);
-      if ( UMODE == uwrite )
-	*p = c;
-      else
+      setVar(ap[0]);
+      setVar(ap[1]);
+      if ( UMODE == uwrite )		/* bind first: p may be the slot */
+	*p = c;				/* of a variable (see */
+      else				/* choose_arg_slots() in pl-comp.c) */
 	bindConstVM(p, c);
+      varFrame(FR, *PC++) = makeRefG(ap); ap++;
+      varFrame(FR, *PC++) = makeRefG(ap);
     } else
     { CLAUSE_FAILED;
     }
@@ -3695,8 +3722,11 @@ VMI(S_STATIC, 0, 0, ())
   if ( chp.cref )
   { Choice ch = newChoice(CHP_CLAUSE, FR);
     copyClauseChoice(ch->value.clause, chp);
+    SAVE_ARGS_CHP(ch, cl->value.clause);
   } else if ( debugstatus.debugging )
-    newChoice(CHP_DEBUG, FR);
+  { newChoice(CHP_DEBUG, FR);
+    SAVE_ARGS(cl->value.clause);
+  }
 
   DEBUG(CHK_SECURE,
 	{ int argc; int n;
@@ -3958,7 +3988,9 @@ there if a break point replaced it (D_BREAK).
 	  w = *k; \
 	} \
 	if ( debugstatus.debugging ) \
-	  newChoice(CHP_DEBUG, FR);
+	{ newChoice(CHP_DEBUG, FR); \
+	  SAVE_ARGS(cref->value.clause); \
+	}
 
 VMI(S_LIST, 0, 3, (CA1_INTEGER, CA1_CLAUSEREF, CA1_CLAUSEREF))
 { ClauseRef cref;
@@ -4145,6 +4177,7 @@ VMI(S_HSEL_TRY, 0, 3, (CA1_CLAUSEREF, CA1_CLAUSEREF, CA1_INTEGER))
   ENSURE_LOCAL_SPACE(LOCAL_MARGIN, THROW_EXCEPTION);
   ch = newChoice(CHP_CLAUSE, FR);
   copyClauseChoice(ch->value.clause, chp);
+  SAVE_ARGS_CHP(ch, cref->value.clause);
   PC = cref->value.clause->codes;
   NEXT_INSTRUCTION;
 }
@@ -5887,6 +5920,7 @@ VMH(b_throw_unwind_debug, 4, (term_t, Stack, bool, int), (catchfr_ref, outofstac
 	  resumeAfterException(true, outofstack);
 	  LOAD_REGISTERS(QID);
 	  DEF = FR->predicate;
+	  restoreArgsFrame(FR);
 	  FR->clause = NULL;
 	  clearLocal(FR, FR_PROF_NODE|FR_GEN|FR_LEVEL);
 	  VMH_GOTO(depart_or_retry_continue);
@@ -7434,7 +7468,8 @@ VMH(shallow_backtrack, 0, (), ())
 
       NEXT_INSTRUCTION;
     } else if ( ch->type == CHP_CLAUSE )
-    { ARGP = argFrameP(FR, 0);
+    { clause_choice:
+      ARGP = argFrameP(FR, 0);
       if ( !(CL = nextClause(&ch->value.clause, ARGP, FR, DEF)) )
 	FRAME_FAILED;		/* can happen if scan-ahead was too short */
       Word nTop = argFrameP(FR, CL->value.clause->variables);
@@ -7454,10 +7489,12 @@ VMH(shallow_backtrack, 0, (), ())
 
 	if ( ch->value.clause.cref )
 	{ lTop = (LocalFrame)(ch+1);
+	  SAVE_ARGS_CHP(ch, CL->value.clause); /* after moving the choice */
 	  NEXT_INSTRUCTION;
 	} else if ( unlikely(debugstatus.debugging) )
 	{ ch->type = CHP_DEBUG;
 	  lTop = (LocalFrame)(ch+1);
+	  SAVE_ARGS(CL->value.clause);
 	  NEXT_INSTRUCTION;
 	}
 
@@ -7477,11 +7514,17 @@ VMH(shallow_backtrack, 0, (), ())
 	if ( chp.cref )
 	{ ch = newChoice(CHP_CLAUSE, FR);
 	  copyClauseChoice(ch->value.clause, chp);
+	  SAVE_ARGS_CHP(ch, CL->value.clause);
 	} else if ( unlikely(debugstatus.debugging) )
 	{ ch = newChoice(CHP_DEBUG, FR);
+	  SAVE_ARGS(CL->value.clause);
 	}
 	NEXT_INSTRUCTION;
       }
+    } else if ( ch->type == CHP_CLAUSE_ARGS )
+    { restoreArgsFrame(FR);
+      ch->type = CHP_CLAUSE;
+      goto clause_choice;
     }
   }
   VMH_GOTO(deep_backtrack, PL_TRACE_ACTION_NONE);
@@ -7541,6 +7584,7 @@ next_choice:
 	{ case PL_TRACE_ACTION_RETRY:
 	    environment_frame = FR;
 	    DEF = FR->predicate;
+	    restoreArgsFrame(FR);
 	    clearLocal(FR, FR_CAUGHT|FR_SKIPPED|FR_PROF_NODE|FR_GEN|FR_LEVEL);
 	    VMH_GOTO(depart_or_retry_continue);
 	  case PL_TRACE_ACTION_ABORT:
@@ -7643,6 +7687,9 @@ next_choice:
 #endif
       }
       NEXT_INSTRUCTION;
+    case CHP_CLAUSE_ARGS:		/* restore the arguments */
+      restoreArgsFrame(FR);
+      /*FALLTHROUGH*/
     case CHP_CLAUSE:			/* try next clause */
     { Clause clause;
       struct clause_choice chp;
@@ -7702,6 +7749,7 @@ next_choice:
 	    VMH_GOTO(debug_redo_continue, action);
 	  } else if ( !chp.cref )
 	  { newChoice(CHP_DEBUG, FR);
+	    SAVE_ARGS(clause);
 	  }
 	}
 #endif
@@ -7710,6 +7758,7 @@ next_choice:
       if ( chp.cref )
       { Choice ch = newChoice(CHP_CLAUSE, FR);
 	copyClauseChoice(ch->value.clause, chp);
+	SAVE_ARGS_CHP(ch, clause);
       }
 			/* require space for the args of the next frame */
       ENSURE_LOCAL_SPACE(LOCAL_MARGIN, THROW_EXCEPTION);
@@ -7858,6 +7907,7 @@ VMH(debug_redo_continue, 1, (int), (action))
     case PL_TRACE_ACTION_RETRY:
       if ( LD->trace.yield.redo.is_jump )
 	TRACE_RETRY;
+      restoreArgsFrame(FR);
       clearLocal(FR, FR_PROF_NODE|FR_GEN|FR_LEVEL);
       VMH_GOTO(depart_or_retry_continue);
     case PL_TRACE_ACTION_ABORT:
@@ -7880,8 +7930,10 @@ VMH(debug_redo_continue, 1, (int), (action))
     if ( chp.cref )
     { Choice ch = newChoice(CHP_CLAUSE, FR);
       copyClauseChoice(ch->value.clause, chp);
+      SAVE_ARGS_CHP(ch, clause);
     } else
     { newChoice(CHP_DEBUG, FR);
+      SAVE_ARGS(clause);
     }
     ENSURE_LOCAL_SPACE(LOCAL_MARGIN, THROW_EXCEPTION);
   }

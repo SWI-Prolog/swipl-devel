@@ -1373,10 +1373,42 @@ and consider the others to be not?  Might   take more time, but might be
 more reliable and simpler.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
+/* A clause compiled with CL_ARGS_REUSED stores variables in argument
+   slots.  Until such a variable is initialised, its slot holds the
+   argument.  We must not reset it.
+*/
+
+static inline void
+clearVarSlot(LocalFrame fr, code var)
+{ Word p = varFrameP(fr, var);
+
+  if ( p >= argFrameP(fr, fr->predicate->functor->arity) )
+    setVar(*p);
+}
+
+/* clearSaveSlotsFrame() resets the slots a clause reserves for saving
+   the arguments it reuses (see saveArgsFrame()) if fr did not save
+   them.  No instruction initialises these slots.
+*/
+
+static void
+clearSaveSlotsFrame(LocalFrame fr)
+{ if ( isoff(fr, FR_ARGS_SAVED) && fr->clause &&
+       isoff(fr->predicate, P_FOREIGN) )
+  { size_t saved = POPCOUNT64(reusedArgsClause(fr->clause->value.clause));
+    Word sp = argFrameP(fr, fr->predicate->functor->arity);
+
+    for( ; saved-- > 0; sp++ )
+      setVar(*sp);
+  }
+}
+
 void
 clearUninitialisedVarsFrame(LocalFrame fr, Code PC)
 { if ( PC != NULL )
   { code c;
+
+    clearSaveSlotsFrame(fr);
 
     for( ; ; PC = stepPC(PC))
     { c = fetchop(PC);
@@ -1408,38 +1440,32 @@ clearUninitialisedVarsFrame(LocalFrame fr, Code PC)
 	case A_FIRSTVAR_IS:
 	case B_UNIFY_FIRSTVAR:
 	case C_VAR:
-	  DEBUG(CHK_SECURE,
-		{ if ( varFrameP(fr, PC[1]) <
-		       argFrameP(fr, fr->predicate->functor->arity) )
-		    sysError("Reset instruction on argument");
-		  /*assert(varFrame(fr, PC[1]) != QID_MAGIC); is possible */
-		});
-	  setVar(varFrame(fr, PC[1]));
+	  clearVarSlot(fr, PC[1]);
 	  break;
        case C_VAR_N:
        { size_t var = PC[1];
 	 size_t count = PC[2];
 
 	 while(count--)
-	 { setVar(varFrame(fr, var));
+	 { clearVarSlot(fr, var);
 	   var++;
 	 }
 	 break;
        }
        case H_LIST_FF:
        case B_UNIFY_FF:
-	  setVar(varFrame(fr, PC[1]));
-	  setVar(varFrame(fr, PC[2]));
+	  clearVarSlot(fr, PC[1]);
+	  clearVarSlot(fr, PC[2]);
 	  break;
        case B_UNIFY_FV:
        case B_UNIFY_VF:
        case B_UNIFY_FC:
        case A_ADD_FC:
-	 setVar(varFrame(fr, PC[1]));
+	 clearVarSlot(fr, PC[1]);
 	 break;
        case B_ARG_CF:
        case B_ARG_VF:
-	 setVar(varFrame(fr, PC[3]));
+	 clearVarSlot(fr, PC[3]);
 	 break;
       }
     }
@@ -1452,7 +1478,7 @@ slotsInFrame(LocalFrame fr, Code PC)
 { Definition def = fr->predicate;
 
   if ( !PC || ison(def, P_FOREIGN) || !fr->clause )
-    return def->functor->arity;
+    return argSlotsFrame(fr);
 
   return fr->clause->value.clause->prolog_vars;
 }
@@ -1462,8 +1488,9 @@ void
 clearLocalVariablesFrame(LocalFrame fr)
 { if ( fr->clause && isoff(fr->predicate, P_FOREIGN) )
   { Definition def = fr->predicate;
-    size_t i     = def->functor->arity;
+    size_t i     = argSlotsFrame(fr);
     size_t slots = fr->clause->value.clause->prolog_vars;
+    (void)def;
     Word sp = argFrameP(fr, i);
 
     for( ; i<slots; i++, sp++)
@@ -1852,7 +1879,7 @@ mark_local_variable(DECL_LD Word p)
 static void
 mark_arguments(DECL_LD LocalFrame fr)
 { Word sp = argFrameP(fr, 0);
-  size_t slots = fr->predicate->functor->arity;
+  size_t slots = argSlotsFrame(fr);
 
   for( ; slots-- > 0; sp++ )
   { if ( !is_marked(sp) )
@@ -1933,6 +1960,9 @@ clear_frame_var(walk_state *state, code var, Code PC)
     set_bit(state->clear, i);
   } else if ( (state->flags & GCM_CLEAR) )
   { LocalFrame fr = state->frame;
+
+    if ( varFrameP(fr, var) < argFrameP(fr, fr->predicate->functor->arity) )
+      return;				/* see clearVarSlot() */
     DEBUG(MSG_GC_CLEAR,
 	  Sdprintf("Clear var %d at %d\n",
 		   var-VAROFFSET(0), (PC-state->c0)-1));
@@ -2446,6 +2476,11 @@ mark_alt_clauses(DECL_LD LocalFrame fr, ClauseRef cref)
   walk_state state;
   state.unmarked = 0;
 
+  if ( ison(fr, FR_ARGS_SAVED) )	/* the arguments will be restored */
+  { mark_arguments(fr);
+    return;
+  }
+
   for(i=0; i<argc; i++ )
   { if ( !is_marked(&sp[i]) )
       state.unmarked++;
@@ -2498,8 +2533,8 @@ early_reset_choicepoint(DECL_LD mark_state *state, Choice ch)
     state->flictx = fli->parent;
   }
 
-  if ( ch->type == CHP_CLAUSE )
-  { top = argFrameP(fr, fr->predicate->functor->arity);
+  if ( ch->type == CHP_CLAUSE || ch->type == CHP_CLAUSE_ARGS )
+  { top = argFrameP(fr, argSlotsFrame(fr));
   } else
   { assert(ch->type == CHP_TOP || (void *)ch > (void *)fr);
     top = (Word)ch;
@@ -2528,6 +2563,7 @@ mark_choicepoints(DECL_LD mark_state *state, Choice ch)
 	mark_environments(state, ch->frame, ch->value.pc);
 	break;
       case CHP_CLAUSE:
+      case CHP_CLAUSE_ARGS:
       { LocalFrame fr = ch->frame;
 
 	mark_alt_clauses(fr, ch->value.clause.cref);
@@ -2633,6 +2669,18 @@ mark_environments(DECL_LD mark_state *mstate, LocalFrame fr, Code PC)
       if ( argp0 && !is_marked(argp0) )		/* see (**) */
       { assert(onStackArea(local, argp0));
 	mark_local_variable(argp0);
+      }
+
+      if ( ison(fr, FR_ARGS_SAVED) )	/* see saveArgsFrame() */
+      { size_t saved = savedArgsFrame(fr);
+	Word sp = argFrameP(fr, fr->predicate->functor->arity);
+
+	for(size_t i=0; i<saved; i++, sp++)
+	{ if ( !is_marked(sp) )
+	    mark_local_variable(sp);
+	}
+      } else
+      { clearSaveSlotsFrame(fr);
       }
 
       if ( ison(fr, FR_WATCHED) )
@@ -5487,7 +5535,7 @@ update_lg_pointer(DECL_LD Word *p, intptr_t ls, intptr_t gs)
 static void
 update_arguments(LocalFrame fr, intptr_t gs)
 { Word sp = argFrameP(fr, 0);
-  size_t slots = fr->predicate->functor->arity;
+  size_t slots = argSlotsFrame(fr);
 
   for( ; slots-- > 0; sp++ )
     update_gpointer(sp, gs);

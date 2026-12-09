@@ -2279,7 +2279,11 @@ command line option.  The \prologflag{optimise} flag is scoped to
 a source file.
 
 Currently optimised compilation implies compilation of arithmetic,
-and deletion of redundant true/0 that may result from expand_goal/2.
+deletion of redundant true/0 that may result from expand_goal/2 and
+passing variables of the head to the last call without moving them.
+The latter may replace arguments of a running goal.  The debugger
+shows such arguments as \verb$'<optimised>'$ for goals that are started
+outside debug mode.
 
 Later versions might imply various other optimisations such as
 integrating small predicates into their callers, eliminating constant
