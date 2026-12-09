@@ -78,7 +78,8 @@ __assert_fail(const char *assertion,
 	      const char *file,
 	      unsigned int line,
 	      const char *function)
-{ Sdprintf("\nERROR: %s:%d: %s: Assertion failed: %s\n",
+{ set_cleanup_timeout(30);		/* printing the context may deadlock */
+  Sdprintf("\nERROR: %s:%d: %s: Assertion failed: %s\n",
 	   file, line, function, assertion);
 
   save_backtrace("assert_fail");

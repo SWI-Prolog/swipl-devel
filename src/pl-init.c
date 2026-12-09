@@ -2224,7 +2224,7 @@ abort_sig(int sig)
 }
 #endif
 
-static void
+void
 set_cleanup_timeout(int sec)
 {
 #ifdef HAVE_SETITIMER
