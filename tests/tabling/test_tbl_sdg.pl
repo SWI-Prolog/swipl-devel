@@ -195,11 +195,14 @@ test(other_thread, [ condition(current_prolog_flag(threads, true)),
 
 :- end_tests(tbl_sdg).
 
-%   Wait until thread Id runs w/1: at most Tries times 0.1 sec.
+%   Wait until thread Id runs w/1 and its variant call w(X) :- w(X)
+%   is suspended: at most Tries times 0.1 sec.  The table exists before
+%   the suspension, so we must wait for the edge as well.
 
 wait_for_table(Id, Tries, Cs, Ts, Es) :-
     call_in_thread(Id, '$tbl_sdg'(Cs0, Ts0, Es0)),
-    (   Ts0 \== []
+    (   Ts0 \== [],
+        Es0 \== []
     ->  Cs = Cs0, Ts = Ts0, Es = Es0
     ;   Tries > 0
     ->  sleep(0.1),
