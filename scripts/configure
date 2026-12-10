@@ -131,8 +131,9 @@ set_config()
           os=wasm
 	  WASM_HOME=${WASM_HOME-$HOME/wasm}
 	  source $WASM_HOME/emsdk/emsdk_env.sh
-	  TOOLCHAIN=$EMSDK/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake
-	  [ -f $TOOLCHAIN ] || echo "Could not find emscripten toolchain"
+	  [ -f $EMSDK/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake ] || \
+	      echo "Could not find emscripten toolchain"
+	  TOOLCHAIN=$(cd $(dirname $0)/.. && pwd)/cmake/emscripten/Platform/Emscripten.cmake
 	  cmake="emcmake cmake"
 	  build_type=Release
 	  opts+=" -DCMAKE_TOOLCHAIN_FILE=$TOOLCHAIN"

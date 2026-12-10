@@ -73,7 +73,9 @@
 #define valHandleP(h)		valTermRef(h)
 
 static void	initVMIMerge(void);
+#if VMCODE_IS_ADDRESS
 static void	initFused(void);
+#endif
 static void	cleanupMerge(void);
 
 static void
@@ -2663,11 +2665,6 @@ fusedChainLength(code op)
 }
 
 #else /*VMCODE_IS_ADDRESS*/
-
-static void
-initFused(void)
-{
-}
 
 void
 fuseClauseCodes(Code PC, Code end)
