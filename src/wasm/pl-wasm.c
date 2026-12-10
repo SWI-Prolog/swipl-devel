@@ -297,8 +297,33 @@ WASM_bind_standard_streams(void)
 		 *      PUBLISH PREDICATES	*
 		 *******************************/
 
+#if O_VM_REENTER
+/** '$vm_reenter'
+ *
+ * Called by the VM every VM_REENTER_INFERENCES inferences.  Yields, after
+ * which PL_next_solution() calls the VM again.  The engine then uses the
+ * VM's optimized code if it is ready.  See O_VM_REENTER.
+ */
+
+static
+PRED_IMPL("$vm_reenter", 0, vm_reenter, PL_FA_NONDETERMINISTIC)
+{ PRED_LD
+
+  if ( CTX_CNTRL == FRG_FIRST_CALL )
+  { LD->statistics.inferences--;	/* the call is not visible */
+    LD->yield.reentering = true;
+    PL_yield_address(&LD->yield.reenter_at);
+  }
+
+  return true;
+}
+#endif
+
 BeginPredDefs(wasm)
   PRED_DEF("$await",        2, await,         PL_FA_NONDETERMINISTIC)
+#if O_VM_REENTER
+  PRED_DEF("$vm_reenter",   0, vm_reenter,    PL_FA_NONDETERMINISTIC)
+#endif
   PRED_DEF("js_run_script", 1, js_run_script, 0)
   PRED_DEF("$js_call",      2, js_call,       0)
 EndPredDefs

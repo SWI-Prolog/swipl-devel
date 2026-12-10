@@ -383,6 +383,9 @@ setBuiltinPredicateProperties(void)
 
   GD->procedures.heartbeat0 = lookupProcedure(FUNCTOR_heartbeat0,
 					      PL_new_module(ATOM_prolog));
+#if O_VM_REENTER
+  GD->procedures.vm_reenter0 = PL_predicate("$vm_reenter", 0, "system");
+#endif
   PROCEDURE_exception_hook5  =
     PL_predicate("prolog_exception_hook", 5, "prolog");
   PROCEDURE_tune_gc3 =

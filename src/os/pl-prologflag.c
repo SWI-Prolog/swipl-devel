@@ -1865,7 +1865,9 @@ fset_heartbeat(prolog_flag *f, Module m, atom_t k,
   if ( v->i < 0 )
     return PL_error(NULL, 0, NULL, ERR_DOMAIN,
 		    ATOM_not_less_than_zero, value);
-  LD->yield.frequency = (v->i+15)/16;
+  LD->yield.frequency = v->i;
+  LD->yield.heartbeat_at = LD->statistics.inferences + v->i;
+  LD->yield.next_at = 0;		/* recompute at the next exit */
   return FLAG_SET_STORE;
 }
 

@@ -420,6 +420,9 @@ struct PL_global_data
     Procedure	dtranslated_source2;	/* system:$translated_source/2 */
     Procedure	findall_loop4;		/* $bags:findall_loop/4 */
     Procedure	heartbeat0;		/* prolog:heartbeat/0 */
+#if O_VM_REENTER
+    Procedure	vm_reenter0;		/* system:'$vm_reenter'/0 */
+#endif
 
     int		static_dirty;		/* #static dirty procedures */
 #ifdef O_CLAUSEGC
@@ -652,8 +655,13 @@ struct PL_local_data
 #endif
 
   struct
-  { uint64_t	fired;			/* autoyielding check */
-    uint64_t	frequency;		/* How often do we fire */
+  { uint64_t	next_at;		/* inferences of next yield event */
+    uint64_t	frequency;		/* heartbeat period (inferences) */
+    uint64_t	heartbeat_at;		/* inferences of next heartbeat */
+#if O_VM_REENTER
+    uint64_t	reenter_at;		/* inferences of next VM re-entry */
+    bool	reentering;		/* '$vm_reenter'/0 yields */
+#endif
   } yield;
 
 #ifdef __EMSCRIPTEN__

@@ -331,6 +331,26 @@ these need more than word alignment.
 #define VMI_TAILCALL 0
 #endif
 
+/* O_VM_REENTER: re-enter PL_next_solution() every VM_REENTER_INFERENCES
+   inferences.  WASM engines replace baseline code by optimized code only at
+   the next call of a function.  If the VM is a single function, a long
+   running query would otherwise run as baseline code.
+*/
+#if !defined(O_VM_REENTER) && defined(__EMSCRIPTEN__) && !O_VMI_FUNCTIONS
+#define O_VM_REENTER 1
+#endif
+#ifndef O_VM_REENTER
+#define O_VM_REENTER 0
+#endif
+#if O_VM_REENTER
+#define VM_REENTERING (LD->yield.reentering)
+#else
+#define VM_REENTERING false
+#endif
+#ifndef VM_REENTER_INFERENCES
+#define VM_REENTER_INFERENCES 0x100000
+#endif
+
 /* clang as of version 11 performs about 30% worse with this option when
    using a single function with label addresses.  Using tail-calling VMI
    functions, the code holds the function addresses, which saves a load

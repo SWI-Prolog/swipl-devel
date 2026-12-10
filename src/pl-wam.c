@@ -2551,6 +2551,48 @@ exception_hook(DECL_LD qid_t pqid, term_t fr, term_t catchfr_ref)
 
 
 		 /*******************************
+		 *         YIELD EVENTS		*
+		 *******************************/
+
+/* Called if LD->statistics.inferences reached LD->yield.next_at: the
+   time for a heartbeat or re-entering the VM (see O_VM_REENTER).
+   Returns the event and schedules the next one.
+*/
+
+#define YIELD_HEARTBEAT 1
+#define YIELD_REENTER   2
+
+#define yield_event(_) LDFUNC(yield_event, _)
+
+static int
+yield_event(DECL_LD)
+{ uint64_t now = LD->statistics.inferences;
+  uint64_t next = UINT64_MAX;
+  int event = 0;
+
+  if ( LD->yield.frequency )
+  { if ( now >= LD->yield.heartbeat_at )
+    { LD->yield.heartbeat_at = now + LD->yield.frequency;
+      event = YIELD_HEARTBEAT;
+    }
+    next = LD->yield.heartbeat_at;
+  }
+#if O_VM_REENTER
+  if ( now >= LD->yield.reenter_at )
+  { LD->yield.reenter_at = now + VM_REENTER_INFERENCES;
+    if ( !event )
+      event = YIELD_REENTER;
+  }
+  if ( LD->yield.reenter_at < next )
+    next = LD->yield.reenter_at;
+#endif
+  LD->yield.next_at = next;
+
+  return event;
+}
+
+
+		 /*******************************
 		 *         YIELD DEBUG          *
 		 *******************************/
 
@@ -3894,6 +3936,12 @@ PL_next_solution(DECL_LD qid_t qid)
   }
 
   int rc = PL_next_solution_guarded(qid, except);
+#if O_VM_REENTER
+  while ( rc == PL_S_YIELD && LD->yield.reentering )
+  { LD->yield.reentering = false;	/* '$vm_reenter'/0 yielded */
+    rc = PL_next_solution_guarded(qid, false);
+  }
+#endif
   assert(LD->exception.throw_environment == &throw_env);
   LD->exception.throw_environment = throw_env.parent;
   return rc;

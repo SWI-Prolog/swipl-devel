@@ -2663,19 +2663,28 @@ VMH(exit_checking_wakeup, 0, (), ())
     }
   } else
 #endif
-  if ( LD->yield.frequency )
-  { uint64_t itrunc = LD->statistics.inferences&(~(uint64_t)0xf);
+  if ( unlikely(LD->statistics.inferences >= LD->yield.next_at) )
+  { Definition ydef = NULL;
 
-    if ( itrunc % LD->yield.frequency == 0 &&
-	 LD->yield.fired != itrunc &&
-	 GD->procedures.heartbeat0->definition->impl.clauses.first_clause &&
-	 !exception_term )
-    { LD->yield.fired = itrunc;
-      PC = SUPERVISOR(exit);		/* See VMH(wakeup) */
+    switch( yield_event() )
+    { case YIELD_HEARTBEAT:
+	if ( GD->procedures.heartbeat0->definition->impl.clauses.first_clause )
+	  ydef = GD->procedures.heartbeat0->definition;
+	break;
+#if O_VM_REENTER
+      case YIELD_REENTER:		/* not if debugging, depth limit, ... */
+	if ( !LD->alerted )
+	  ydef = GD->procedures.vm_reenter0->definition;
+	break;
+#endif
+    }
+
+    if ( ydef && !exception_term )
+    { PC = SUPERVISOR(exit);		/* See VMH(wakeup) */
       NFR = lTop;
       setNextFrameFlags(NFR, FR);
       SAVE_REGISTERS(QID);
-      DEF = GD->procedures.heartbeat0->definition;
+      DEF = ydef;
       LOAD_REGISTERS(QID);
       ARGP = argFrameP(NFR, 0);
 
@@ -5869,10 +5878,15 @@ VMH(I_FEXITNDET, 1, (foreign_t), (rc))
       { fid_t fid = PL_open_foreign_frame();
 
 	if ( !fid )
+	{
+#if O_VM_REENTER
+	  LD->yield.reentering = false;
+#endif
 	  THROW_EXCEPTION;
+	}
 
 	QF = QueryFromQid(QID);
-	if ( !(QF->flags&PL_Q_ALLOW_YIELD) )
+	if ( !(QF->flags&PL_Q_ALLOW_YIELD) && !VM_REENTERING )
 	{ PL_error(NULL, 0, "not an async query", ERR_PERMISSION_YIELD);
 	  THROW_EXCEPTION;
 	}
