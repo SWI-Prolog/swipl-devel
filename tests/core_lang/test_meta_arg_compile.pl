@@ -203,6 +203,22 @@ program(var_other_branch,
 	     ;   catch((Ands = [In], Out = Ands), _, fail)
 	     ).",
 	In-Out, (member(In, [0,1]), t(In, Out)), [0-[], 1-[1]]).
+% A variable shared with a goal after a negation.  The negation does not
+% bind Y.
+program(var_after_negation,
+	"t(L, R) :-
+	     \\+ catch((member(Y, L), Y > 5), _, fail),
+	     Y = none, R = Y.",
+	L-R, (member(L, [[1,2], [1,7]]), t(L, R)), [[1,2]-none]).
+program(var_after_forall,
+	"t(L, R) :-
+	     forall(member(X, L), catch((Y is X*2, Y < 10), _, fail)),
+	     Y = yes, R = Y.",
+	L-R, (member(L, [[1,2], [1,7]]), t(L, R)), [[1,2]-yes]).
+% A variable shared with a goal inside the same negation
+program(var_in_negation,
+	"t(L) :- \\+ ( catch((member(Y, L), Y > 1), _, fail), Y > 2 ).",
+	L, (member(L, [[1,2], [1,3]]), t(L)), [[1,2]]).
 % Identical meta-arguments share variables.  The second var(Y) must fail
 % as Y is bound by the first goal.
 program(identical_meta_args,
@@ -330,6 +346,28 @@ test(other_branch, Arities == [2]) :-
 			  ).",
 		     M),
 	aux_arities(M:t(_,_), Arities).
+% Goals that run after a negation are not part of the context: Y is not
+% passed.
+test(after_negation, Arities == [1]) :-
+	load_program(control,
+		     "t(L, R) :-
+			  \\+ catch((member(Y, L), Y > 5), _, fail),
+			  Y = none, R = Y.",
+		     M),
+	aux_arities(M:t(_,_), Arities).
+test(after_forall, Arities == [1]) :-
+	load_program(control,
+		     "t(L, R) :-
+			  forall(member(X, L), catch((Y is X*2, Y < 10), _, fail)),
+			  Y = yes, R = Y.",
+		     M),
+	aux_arities(M:t(_,_), Arities).
+% Goals inside the same negation are: Y is passed
+test(in_negation, Arities == [2]) :-
+	load_program(control,
+		     "t(L) :- \\+ ( catch((member(Y, L), Y > 1), _, fail), Y > 2 ).",
+		     M),
+	aux_arities(M:t(_), Arities).
 % Identical meta-arguments share Y
 test(identical, Arities == [1,1]) :-
 	load_program(control,
@@ -387,6 +425,10 @@ warning_program(other_branch,
 	         maplist(atom, Ands)
 	     ;   catch((length(Sat, N), length(Ands, N), Ands == []), _, true)
 	     ).").
+warning_program(after_negation,
+	"t(L, R) :-
+	     \\+ catch((member(Y, L), Y > 5), _, fail),
+	     Y = none, R = Y.").
 warning_program(goal_expansion_outer,
 	":- meta_predicate safely(0).
 	 safely(G) :- catch(G, _, true).

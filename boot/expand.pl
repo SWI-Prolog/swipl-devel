@@ -1544,13 +1544,20 @@ compile_meta(Source, CallIn, CallOut, M, Term, (CallOut :- Body)) :-
 %   we replace the occurrences that are ==/2.  If Source occurs in only
 %   one branch of a disjunction, the other branch is replaced by `true`
 %   as well: its bindings are undone before Source is executed and vice
-%   versa.
+%   versa.  If Source occurs inside a negation, the goals that run after
+%   the negation are removed: a negation does not bind variables.
 
 meta_context(Source, Term, Context) :-
-    meta_context(same_term, Source, Term, Context, true),
+    meta_context(same_term, Source, Term, Context, Found),
+    Found \== false,
     !.
 meta_context(Source, Term, Context) :-
     meta_context(==, Source, Term, Context, _).
+
+%!  meta_context(:Eq, +Source, +Term, -Context, -Found) is det.
+%
+%   Found is `false` if Source does not occur in Term, `negated` if
+%   all its occurrences are inside a negation and `true` otherwise.
 
 meta_context(Eq, Source, Term, Context, Found) :-
     (   call(Eq, Source, Term)
@@ -1560,14 +1567,31 @@ meta_context(Eq, Source, Term, Context, Found) :-
         Term = (A;B)
     ->  meta_context(Eq, Source, A, CA, FA),
         meta_context(Eq, Source, B, CB, FB),
-        (   FA == true, FB == false
+        (   FA \== false, FB == false
         ->  Context = CA,
-            Found = true
-        ;   FA == false, FB == true
-        ->  Context = CB,
-            Found = true
-        ;   Context = (CA;CB),
             Found = FA
+        ;   FA == false, FB \== false
+        ->  Context = CB,
+            Found = FB
+        ;   Context = (CA;CB),
+            found(FA, FB, Found)
+        )
+    ;   compound(Term),
+        sequence(Term, A, B)
+    ->  meta_context(Eq, Source, A, CA, FA),
+        meta_context(Eq, Source, B, CB, FB),
+        (   FA == negated, FB == false  % B runs after the negation
+        ->  Context = CA,
+            Found = negated
+        ;   Context = (CA,CB),
+            found(FA, FB, Found)
+        )
+    ;   compound(Term),
+        negation(Term, Goal)
+    ->  meta_context(Eq, Source, Goal, Context, Found0),
+        (   Found0 == false
+        ->  Found = false
+        ;   Found = negated
         )
     ;   compound(Term)
     ->  compound_name_arity(Term, Name, Arity),
@@ -1583,13 +1607,32 @@ meta_context_args(I, Arity, Eq, Source, Term, Context, Found0, Found) :-
     ;   arg(I, Term, A),
         arg(I, Context, CA),
         meta_context(Eq, Source, A, CA, FA),
-        (   FA == true
-        ->  Found1 = true
-        ;   Found1 = Found0
-        ),
+        found(Found0, FA, Found1),
         I2 is I+1,
         meta_context_args(I2, Arity, Eq, Source, Term, Context, Found1, Found)
     ).
+
+found(true, _, Found) => Found = true.
+found(_, true, Found) => Found = true.
+found(negated, _, Found) => Found = negated.
+found(_, Found0, Found) => Found = Found0.
+
+sequence((A,B), A, B).
+sequence((A->B), A, B).
+sequence((A*->B), A, B).
+
+%!  negation(+Term, -Goal) is semidet.
+%
+%   True when Term is a goal that does not bind variables because it
+%   is defined as \+Goal.
+
+negation(\+Goal, Goal).
+negation(forall(Cond, Action), (Cond, \+Action)) :-
+    '$current_source_module'(M),
+    default_module(M, M2),
+    '$c_current_predicate'(_, M2:forall(_,_)),
+    !,
+    '$get_predicate_attribute'(M2:forall(_,_), system, 1).
 
 
 %!  intersection_eq(+Small, +Big, -Shared) is det.
