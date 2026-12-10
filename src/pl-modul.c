@@ -924,7 +924,8 @@ markVolatileModules(PL_local_data_t *ld, void *ctx)
   { LocalFrame fr = (LocalFrame)current;
 
     if ( isFrame(fr) )
-    { keepVolatileModule(marking, fr->context);
+    { if ( ison(fr, FR_CONTEXT) )	/* else fr->context is not set */
+	keepVolatileModule(marking, fr->context);
       keepVolatileModule(marking, fr->predicate);
     }
   }
