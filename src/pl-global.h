@@ -303,6 +303,7 @@ struct PL_global_data
   struct
   { TableWP	table;			/* global (read-only) features */
     unsigned int generation;		/* invalidate lookupFlag() caches */
+    struct retired_flag *retired;	/* replaced global flags */
 #ifdef O_PLMT
     simpleMutex	shared_mutex;		/* value of shared flags */
 #endif
