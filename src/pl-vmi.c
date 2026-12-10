@@ -7737,8 +7737,7 @@ END_VMI;
  */
 
 VMH(unify_backtrack, 0, (), ())
-{ QF = QueryFromQid(QID);	/* ARGP is pushed an unknown amount */
-  aTop = QF->aSave;
+{ aTop = LD->query->aSave;	/* ARGP is pushed an unknown amount */
 
   VMH_GOTO(shallow_backtrack);
 }
@@ -7924,8 +7923,7 @@ next_choice:
   if ( unlikely(LD->alerted) )
     Profile(profBacktrack());		/* before Undo(): see profFail() */
   Undo(BFR->mark);
-  QF = QueryFromQid(QID);
-  aTop = QF->aSave;
+  aTop = LD->query->aSave;		/* LD->query is the query of QID */
   DEF  = FR->predicate;
 #ifdef O_DEBUG_BACKTRACK
   last_choice = BFR->type;
@@ -7951,7 +7949,12 @@ next_choice:
     Profile(profFail(BFR->prof_node));
   }
 
-  switch(BFR->type)
+  choice_type chp_type = BFR->type;	/* common cases without a jump table */
+  if ( (chp_type == CHP_CLAUSE || chp_type == CHP_CLAUSE_ARGS) &&
+       likely(!LD->alerted) )		/* reuse the choicepoint */
+    VMH_GOTO(retry_clause_choice);
+
+  switch(chp_type)
   { case CHP_JUMP:
       DEBUG(MSG_BACKTRACK,
 	    Sdprintf("    REDO #%zd: Jump in %s\n",
