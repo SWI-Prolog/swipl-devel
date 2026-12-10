@@ -44,7 +44,8 @@ test_prolog_flag :-
                 push_prolog_flag,
                 thread_prolog_flags,
                 shared_prolog_flags,
-                theme_hook
+                theme_hook,
+                compiled_flag_call
               ]).
 
 :- meta_predicate
@@ -467,3 +468,69 @@ reify(Goal, Vars, Me, Secret) :-
 
 test_flag(Name) :-
     gensym(test_flag, Name).
+
+
+:- begin_tests(compiled_flag_call,
+               [ cleanup(set_prolog_flag(test_compiled_flag_call, false))
+               ]).
+
+cf_get(V) :- current_prolog_flag(test_compiled_flag_call, V).
+cf_term(V) :- current_prolog_flag(test_compiled_flag_term, V).
+cf_undefined :- current_prolog_flag(test_compiled_flag_undefined, _).
+cf_pushed(V) :- current_prolog_flag(test_compiled_flag_pushed, V).
+cf_thread_id(V) :- current_prolog_flag(system_thread_id, V).
+cf_var_key(K, V) :- current_prolog_flag(K, V).
+
+flag_or_none(V) :-
+    (   cf_pushed(V0)
+    ->  V = V0
+    ;   V = none
+    ).
+
+test(value, V == hello) :-
+    set_prolog_flag(test_compiled_flag_call, hello),
+    cf_get(V).
+test(term, V == f(a,b)) :-
+    create_prolog_flag(test_compiled_flag_term, f(a,b), [type(term)]),
+    cf_term(V).
+test(unify, fail) :-
+    set_prolog_flag(test_compiled_flag_call, hello),
+    cf_get(world).
+test(undefined, fail) :-
+    cf_undefined.
+test(thread_local, V == local) :-
+    set_prolog_flag(test_compiled_flag_call, global),
+    in_thread(( set_prolog_flag(test_compiled_flag_call, local),
+                cf_get(V)
+              )).
+test(var_key, Ks == [test_compiled_flag_call]) :-
+    set_prolog_flag(test_compiled_flag_call, enum),
+    findall(K, cf_var_key(K, enum), Ks0),
+    include(==(test_compiled_flag_call), Ks0, Ks).
+% Each thread caches flag lookups (see lookupFlag()).  These tests
+% change the flag a name maps to after the thread looked it up.
+
+test(cache_push_pop, [V0,V1,V2] == [none,pushed,none]) :-
+    flag_or_none(V0),
+    push_prolog_flag(test_compiled_flag_pushed, pushed),
+    flag_or_none(V1),
+    pop_prolog_flag(test_compiled_flag_pushed),
+    flag_or_none(V2).
+test(cache_localise, [V0,V1] == [global,local]) :-
+    set_prolog_flag(test_compiled_flag_call, global),
+    in_thread(( cf_get(V0),
+                set_prolog_flag(test_compiled_flag_call, local),
+                cf_get(V1)
+              )).
+test(computed, [ condition(current_prolog_flag(threads, true)),
+                 V == Id
+               ]) :-                     % value is not in the flag
+    cf_thread_id(_),
+    in_thread(( cf_thread_id(V),
+                thread_self(Me),
+                thread_property(Me, system_thread_id(Id))
+              )).
+test(decompile, Body == current_prolog_flag(test_compiled_flag_call, V)) :-
+    clause(cf_get(V), Body).
+
+:- end_tests(compiled_flag_call).

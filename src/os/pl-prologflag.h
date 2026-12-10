@@ -53,16 +53,19 @@ typedef struct oneof
   atom_t       *values;
 } oneof;
 
+typedef union flag_value
+{ atom_t	a;			/* value as atom */
+  int64_t	i;			/* value as integer */
+  double	f;			/* value as float */
+  record_t	t;			/* value as term */
+} flag_value;
+
 typedef struct _prolog_flag
 { unsigned int  flags;			/* Type | Flags */
   unsigned int	index;			/* index in LD->prolog_flag.mask */
-  union
-  { atom_t	a;			/* value as atom */
-    int64_t	i;			/* value as integer */
-    double	f;			/* value as float */
-    record_t	t;			/* value as term */
-  } value;
+  flag_value	value;			/* value (see `special`) */
   oneof        *oneof;
+  const struct flag_special *special;	/* getter/setter */
   struct _prolog_flag *pushed;		/* push_prolog_flag/2 stack */
 } prolog_flag;
 
