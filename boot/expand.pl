@@ -875,7 +875,8 @@ expand_meta_arg(N, A0, P0, true, _, A, P, M, MList, Term, Done) :-
     mark_vars_non_fresh(Ex),
     extend_arg_pos(A0, P0, Ex, A1, PA1),
     expand_goal(A1, PA1, A2, PA2, M, MList, Term, Done),
-    compile_meta_call(A0, A2, A3, M, Term),
+    closure_context(Ex, Term, Term1),
+    compile_meta_call(A0, A2, A3, M, Term1),
     term_variables(A0, VL),
     remove_arg_pos(A3, PA2, M, VL, Ex, A, P).
 expand_meta_arg(^, A0, PA0, true, _, A, PA, M, MList, Term, Done) :-
@@ -891,6 +892,21 @@ expand_meta_arg(S, A0, PA0, Eval, EPA, A, PA, M, _MList, _Term, _Done) :-
     ->  throw(error(context_error(function, meta_arg(S)), _))
     ;   true
     ).
+
+%!  closure_context(+Extra, +Term, -Context) is det.
+%
+%   Context is the context for compiling a closure to an aux predicate.
+%   Extra are the variables for the arguments that are added when the
+%   closure is called.  These do not appear in the clause Term.  The
+%   aux predicate must still have them as arguments, such that
+%   remove_arg_pos/7 can turn the call to the aux predicate into a
+%   closure.  We add them to the context Term.
+
+closure_context(_, Term, Context) :-
+    var(Term),                          % explicit call; no context
+    !,
+    Context = Term.
+closure_context(Extra, Term, Term/Extra).
 
 same_functor(T1, T2) :-
     compound(T1),

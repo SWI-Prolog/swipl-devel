@@ -183,6 +183,26 @@ program(catch_throw,
 program(module_qualified,
 	"t(L) :- findall(X, lists:(member(X, [1,2]), X > 1), L).",
 	L, t(L), [[2]]).
+% A closure
+program(closure,
+	"t(L) :- maplist(succ, [1,2], L).",
+	L, t(L), [[2,3]]).
+% Goal expansion rewrites the closure to a control structure.  The aux
+% predicate must take the argument that is added when the closure is
+% called.
+program(closure_expanded,
+	":- meta_predicate app(1, ?).
+	 app(G, X) :- call(G, X).
+	 goal_expansion(twice_pos(X, Y), (Y is X*2, Y > 0)).
+	 t(Y) :- app(twice_pos(3), Y).",
+	Y, t(Y), [6]).
+% As above, where the added argument is not the last variable
+program(closure_expanded_order,
+	":- meta_predicate app(1, ?).
+	 app(G, X) :- call(G, X).
+	 goal_expansion(pos_times(F, X, Y), (X > 0, Y is X*F)).
+	 t(F, X, Y) :- app(pos_times(F, X), Y).",
+	Y, t(2, 3, Y), [6]).
 program(meta_var,
 	"t(G, L) :- findall(x, G, L).",
 	L, t((true;true), L), [[x,x]]).
