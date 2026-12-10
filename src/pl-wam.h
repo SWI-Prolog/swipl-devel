@@ -74,6 +74,7 @@ bool		call_internal_det_foreign(Procedure proc, term_t av, int *rc);
 bool		foreignWakeup(term_t ex);
 COLD void		resumeAfterException(int clear, Stack outofstack);
 COLD void		updateAlerted(PL_local_data_t *ld);
+COLD void		alertSignal(PL_local_data_t *ld, bool on);
 bool		raiseSignal(PL_local_data_t *ld, int sig);
 int		pendingSignal(PL_local_data_t *ld, int sig);
 Module		contextModule(LocalFrame fr);

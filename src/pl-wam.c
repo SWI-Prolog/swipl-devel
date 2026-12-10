@@ -257,19 +257,30 @@ updateAlerted(PL_local_data_t *ld)
 bool
 raiseSignal(PL_local_data_t *ld, int sig)
 { if ( IS_VALID_SIGNAL(sig) && ld )
-  { int alerted;
-
-    WSIGMASK_SET(ld->signal.pending, sig);
-
-    do
-    { alerted = ld->alerted;
-    } while ( !COMPARE_AND_SWAP_INT(&ld->alerted, alerted,
-				    alerted|ALERT_SIGNAL) );
+  { WSIGMASK_SET(ld->signal.pending, sig);
+    alertSignal(ld, true);
 
     return true;
   }
 
   return false;
+}
+
+/* alertSignal() sets or clears ALERT_SIGNAL.  handleSignals() clears it
+   if signals must remain pending because we are in a critical section
+   (sig_atomic/1, loading a file, ...), so calls do not take the slow
+   path until the section ends.  endCritical() sets it again.
+*/
+
+void
+alertSignal(PL_local_data_t *ld, bool on)
+{ int alerted;
+
+  do
+  { alerted = ld->alerted;
+  } while ( !COMPARE_AND_SWAP_INT(&ld->alerted, alerted,
+				  on ? alerted|ALERT_SIGNAL
+				     : alerted&~ALERT_SIGNAL) );
 }
 
 
@@ -3005,13 +3016,13 @@ dbg_except_start_tracer(DECL_LD)
 		 usedStack(local),
 		 usedStack(trail)));
   if ( trace_if_space() )
-  { LD->critical++;		/* do not handle signals */
+  { startCritical();		/* do not handle signals */
     trimStacks(false);
     if ( !printMessage(ATOM_error, PL_TERM, exception_term) )
     { Sdprintf("Failed to print exception message\n");
       // PL_clear_exception();		What to do here?
     }
-    LD->critical--;
+    endCritical();
     return true;
   }
 
