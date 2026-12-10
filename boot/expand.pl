@@ -1432,6 +1432,9 @@ eval_false(false).
                  *******************************/
 
 :- create_prolog_flag(compile_meta_arguments, false, [type(atom)]).
+					% default `optimise` is set at the end
+					% of the boot (see boot/init.pl): the
+					% boot files cannot compile aux clauses
 
 %!  compile_meta_call(+CallIn, -CallOut, +Module, +Term) is det.
 %
@@ -1444,7 +1447,7 @@ compile_meta_call(CallIn, CallIn, _, _) :-
     var(CallIn),
     !.
 compile_meta_call(CallIn, CallIn, _, _) :-
-    (   current_prolog_flag(compile_meta_arguments, false)
+    (   compile_meta_mode(false)
     ;   current_prolog_flag(xref, true)
     ),
     !.
@@ -1453,8 +1456,8 @@ compile_meta_call(CallIn, CallIn, _, _) :-
     (   is_aux_meta(Call)
     ;   \+ control(Call),
         (   '$c_current_predicate'(_, system:Call),
-            \+ current_prolog_flag(compile_meta_arguments, always)
-        ;   current_prolog_flag(compile_meta_arguments, control)
+            \+ compile_meta_mode(always)
+        ;   compile_meta_mode(control)
         )
     ),
     !.
@@ -1467,6 +1470,22 @@ compile_meta_call(M:CallIn, CallOut, _, Term) :-
 compile_meta_call(CallIn, CallOut, Module, Term) :-
     compile_meta(CallIn, CallOut, Module, Term, Clause),
     compile_auxiliary_clause(Module, Clause).
+
+%!  compile_meta_mode(?Mode) is semidet.
+%
+%   Mode is the effective value of the flag `compile_meta_arguments`:
+%   `optimise` means `control` if the flag `optimise` is `true` and
+%   `false` otherwise.
+
+compile_meta_mode(Mode) :-
+    current_prolog_flag(compile_meta_arguments, Flag),
+    (   Flag == optimise
+    ->  (   current_prolog_flag(optimise, true)
+        ->  Mode = control
+        ;   Mode = false
+        )
+    ;   Mode = Flag
+    ).
 
 compile_auxiliary_clause(Module, Clause) :-
     Clause = (Head:-Body),

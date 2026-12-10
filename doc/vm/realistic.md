@@ -69,7 +69,11 @@ plain call of catch/3.
 A catch/3 around a control structure still meta-calls a temporary
 clause: 3440 instructions over the loop for `catch((p(1),p(1)),_,true)`.
 With the flag `compile_meta_arguments` set to `control`, the conjunction
-becomes an aux predicate, a known goal for I_CALLCATCH: 394.
+becomes an aux predicate, a known goal for I_CALLCATCH: 394.  The new
+default of this flag, `optimise`, does so for code compiled with the
+flag `optimise` (as the libraries are); boot files are compiled
+without it (aux clauses need the full system), so write aux
+predicates by hand there where it matters.
 
 ## Measured and not pursued
 

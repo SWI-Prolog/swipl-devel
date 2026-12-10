@@ -1647,9 +1647,16 @@ This flag controls compilation of arguments passed to meta-calls marked
 `0' or `\chr{^}' (see meta_predicate/1). Supported values are:
 
 \begin{description}
+    \termitem{optimise}{}
+(default). Act as \const{control} if the Prolog flag \prologflag{optimise}
+is \const{true} and as \const{false} otherwise.  Compiling control
+structures to auxiliary predicates makes the meta-call faster, but the
+auxiliary predicates appear in the debugger, which is in line with the
+trade-off of the \prologflag{optimise} flag.
+
     \termitem{false}{}
-(default). Meta-arguments are passed verbatim. If the argument is a
-control structure ((A,B), (A;B), (A->B;C), etc.) it is compile to an
+Meta-arguments are passed verbatim. If the argument is a
+control structure ((A,B), (A;B), (A->B;C), etc.) it is compiled to a
 temporary clause allocated on the environment stack when the
 meta-predicate is called.
 

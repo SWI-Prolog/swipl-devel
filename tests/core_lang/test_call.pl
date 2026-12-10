@@ -55,7 +55,8 @@ test_call :-
 		    no_autoload,
 		    setup_call_cleanup,
 		    catch,
-		    compiled_catch
+		    compiled_catch,
+		    compile_meta_arguments
 		  ]).
 
 :- begin_tests(call1).
@@ -515,3 +516,44 @@ test(unwind, [ condition(current_prolog_flag(threads, true)),
 	once(M:ran).
 
 :- end_tests(compiled_catch).
+
+:- begin_tests(compile_meta_arguments,
+	       [ setup(current_prolog_flag(compile_meta_arguments, Old)),
+		 cleanup(set_prolog_flag(compile_meta_arguments, Old))
+	       ]).
+
+% With the flag compile_meta_arguments set to optimise (default), a
+% control structure passed as meta-argument is compiled to an aux
+% predicate if the code is compiled with optimise enabled.
+
+cma_load(Flag, Optimise, Goal) :-
+	set_prolog_flag(compile_meta_arguments, Flag),
+	gensym(test_cma_, M),
+	format(string(Text),
+	       ":- module(~q, []).~n\c
+		t(L) :- findall(X, (member(X, [1,2,3]), X > 1), L).~n",
+	       [M]),
+	setup_call_cleanup(
+	    open_string(Text, In),
+	    load_files(M, [stream(In), optimise(Optimise), silent(true)]),
+	    close(In)),
+	M:t(L),
+	assertion(L == [2,3]),
+	clause(M:t(_), Body),
+	arg(2, Body, Goal).
+
+aux(Goal) :-
+	callable(Goal),
+	functor(Goal, Name, _),
+	sub_atom(Name, 0, _, _, '__aux_meta_call_').
+
+test(optimised, true(aux(Goal))) :-
+	cma_load(optimise, true, Goal).
+test(not_optimised, Goal = (_,_)) :-
+	cma_load(optimise, false, Goal).
+test(false_optimised, Goal = (_,_)) :-
+	cma_load(false, true, Goal).
+test(control, true(aux(Goal))) :-
+	cma_load(control, false, Goal).
+
+:- end_tests(compile_meta_arguments).

@@ -4833,5 +4833,7 @@ cancel_halt(Reason) :-
        '$boot_message'('SWI-Prolog boot files loaded~n', []),
        '$compilation_mode'(OldC, wic),
        '$execute_directive'('$set_source_module'(user), [], []),
+       '$execute_directive'(set_prolog_flag(compile_meta_arguments,
+                                            optimise), [], []),
        '$set_compilation_mode'(OldC)
       )).
