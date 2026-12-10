@@ -2246,7 +2246,9 @@ static prolog_flag *
 set_prolog_flag_unlocked(DECL_LD Module m, atom_t k, term_t value,
 			 unsigned int flags, oneof *of)
 { prolog_flag *f;
+#ifdef O_PLMT
   bool copied = false;			/* f is a copy of the global flag */
+#endif
   bool ok = true;
 					/* set existing Prolog flag */
 #ifdef O_PLMT
