@@ -36,6 +36,23 @@ endif()
 set(STYFILES html.sty txt.sty)
 
 # FIXME: we should reduce dependencies
+# Packages are configured after this directory, so if(TARGET) cannot
+# tell whether a package produced its target.  A package may be
+# deselected or skip itself if a dependency is missing (utf8proc without
+# libutf8proc).  A plain name of a target that does not exist becomes a
+# file dependency on man/<name> that ninja cannot make.
+set(PLDOC2TEX_PKG_DEPENDS)
+foreach(pkg pldoc clib json sgml http nlp utf8proc)
+  if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.12")
+    list(APPEND PLDOC2TEX_PKG_DEPENDS "$<TARGET_NAME_IF_EXISTS:${pkg}>")
+  else()
+    has_package(${pkg} HAVE_PKG)
+    if(HAVE_PKG)
+      list(APPEND PLDOC2TEX_PKG_DEPENDS ${pkg})
+    endif()
+  endif()
+endforeach()
+
 add_custom_command(
     OUTPUT ${PLDOC2TEX_STATE}
     COMMAND ${PROG_SWIPL} -f none --no-packs -o ${PLDOC2TEX_STATE}
@@ -43,7 +60,7 @@ add_custom_command(
 	    -c ${CMAKE_CURRENT_SOURCE_DIR}/pldoc2tex.pl
             -- --nopce
     DEPENDS pldoc2tex.pl swipl core prolog_home
-            pldoc clib json sgml http nlp utf8proc
+            ${PLDOC2TEX_PKG_DEPENDS}
     VERBATIM)
 
 add_custom_target(
