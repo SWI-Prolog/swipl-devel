@@ -25,7 +25,8 @@ set(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 # however, using a switch produces the fastest and smallest binary.  This
 # also holds for tail-calling VMI functions (WASM_TAIL_CALL), which are
 # 20-60% slower than the switch in V8 and SpiderMonkey once the code is
-# compiled by the optimizing tier.
+# compiled by the optimizing tier (32% for Emscripten 7.0.4 and Node 24).
+# See src/wasm/README.md.
 #
 # If the compiler supports musttail (Clang >= 13, GCC >= 15), the VMI
 # functions call each other using guaranteed tail calls (VMI_TAILCALL in

@@ -34,12 +34,16 @@ WASM engines first compile functions with a baseline compiler and
 replace them with optimized code in the background.  V8 (Node.js,
 Chrome) has no on-stack replacement for WASM: a function uses its
 optimized code from its next call.  The default VM is a single large
-function, PL_next_solution(), that runs a whole benchmark in one call
-when started as `run(1)` from the command line.  Depending on timing,
-this may run as baseline code for the entire benchmark, which makes it
-about twice as slow and makes results vary between runs.  Interactive
-use re-enters PL_next_solution() for each query and heartbeat yield,
-and thus runs optimized code.  To compare VM variants, disable the
+function that would run a long query as baseline code until it
+completes, which is about 2.5 times as slow.  Therefore the VM calls
+`'$vm_reenter'/0` every 1M inferences (`O_VM_REENTER`, see
+src/pl-incl.h), which yields to PL_next_solution(), which calls the VM
+again.  The engine then uses the optimized code if it is ready.  With
+Emscripten 7.0.4 and Node 24, bench/ `run(1)` takes 18.3 sec with and
+46.7 sec without re-entering the VM, against 18.2 sec if all code is
+optimized beforehand.  The re-entry costs nothing measurable.
+
+To compare VM variants without the effect of tiering, disable the
 baseline compiler:
 
   - Node.js and Chrome: `node --no-liftoff`,
@@ -61,6 +65,40 @@ Node 20).  With optimized code, bench/ `run(1)` takes (Emscripten
 | Node 22 (`--no-liftoff`)     |       140% |
 | Chromium 155 (`--no-liftoff`)|       162% |
 | Firefox 158 (Ion only)       |       120% |
+| Node 24 (`--no-liftoff`), Emscripten 7.0.4 | 132% |
 
 `-DVMI_FUNCTIONS=ON` without tail calls returns to a dispatch loop for
 each instruction and is about twice as slow as the switch.
+
+### Compiler and Emscripten options
+
+Measured with Emscripten 7.0.4 and Node 24, bench/ `run(1)`, best of 3
+per program, geometric mean relative to `-O3 -DNDEBUG` with `-O2` for
+pl-wam.c (the defaults until December 2026).  "Tiered" is a run with
+the baseline compiler enabled, both with `O_VM_REENTER`.  Sizes are of
+src/swipl.wasm.
+
+| Options                          | Optimized | Tiered | .wasm |  brotli |
+|----------------------------------|----------:|-------:|------:|--------:|
+| `-O3 -DNDEBUG`, pl-wam.c `-O2`   |      100% |   100% | 2.56M |    715K |
+| `-O3 -DNDEBUG`, pl-wam.c `-Os`   |       94% |    93% | 2.55M |    714K |
+| `-O2 -DNDEBUG`, pl-wam.c `-Os`   |       96% |    97% | 2.52M |    701K |
+| `-Os -DNDEBUG` (default)         |       95% |    95% | 2.19M |    655K |
+| `-Oz -DNDEBUG`, pl-wam.c `-Os`   |      101% |   101% | 2.05M |    624K |
+| `-Oz -DNDEBUG`                   |      124% |   116% | 2.03M |    622K |
+| `-O3`, pl-wam.c `-O2` (assert()) |       96% |    96% | 2.59M |    732K |
+| `-Os`, (assert())                |       98% |   100% | 2.23M |    672K |
+| pl-wam.c `-O1`                   |      118% |   119% | 2.63M |    740K |
+
+Without effect (within 1%): `-flto` (but 23% larger), `-msimd128`,
+`-sMALLOC=mimalloc` (3% larger) or `emmalloc`, `-DWASM_EXCEPTIONS=ON`
+with legacy or exnref (`-sWASM_LEGACY_EXCEPTIONS=0`) exceptions.  The
+optimization level of pl-wam.c can be set separately using
+`-DWASM_VM_OPT_FLAGS=-O2`.
+
+### WASM64
+
+`-sMEMORY64=1` (requires Chrome 133, Firefox 134 or Node 24; not
+supported by Safari) compiles and links, but the resulting system
+fails to compile its boot file.  The JavaScript interface
+(src/wasm/prolog.js) assumes 32-bit pointers.

@@ -535,9 +535,13 @@ endif()
 
 # build the library
 if(EMSCRIPTEN)
-  set_source_files_properties(pl-wam.c
-			      PROPERTIES COMPILE_FLAGS
-			      "-O2")
+  set(WASM_VM_OPT_FLAGS "" CACHE STRING
+      "Additional optimization flags for the VM (pl-wam.c)")
+  if(WASM_VM_OPT_FLAGS)
+    set_source_files_properties(pl-wam.c
+				PROPERTIES COMPILE_FLAGS
+				"${WASM_VM_OPT_FLAGS}")
+  endif()
 endif()
 
 # Using VMI functions, each VM instruction is a small function that

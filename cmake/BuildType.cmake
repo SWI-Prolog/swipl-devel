@@ -107,7 +107,11 @@ function(opt_flags var env_flags)
     string(STRIP "${opt}" opt)
     set(${var} ${opt} PARENT_SCOPE)
   elseif(EMSCRIPTEN)
-    set(${var} "-O3 -DNDEBUG" PARENT_SCOPE)
+    # Measured with bench/ on Emscripten 7.0.4 and Node 24: -Os runs
+    # 4.6% faster than -O3 (with -O2 for pl-wam.c) and the .wasm file is
+    # 14% smaller.  Unlike on native, assert() makes -Os slower.  See
+    # src/wasm/README.md.
+    set(${var} "-Os -DNDEBUG" PARENT_SCOPE)
   elseif(CMAKE_COMPILER_IS_GNUCC OR
          CMAKE_C_COMPILER_ID STREQUAL Clang OR
          CMAKE_C_COMPILER_ID STREQUAL AppleClang)
