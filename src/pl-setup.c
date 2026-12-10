@@ -1866,7 +1866,8 @@ of work to do.
 
 void
 freePrologLocalData(PL_local_data_t *ld)
-{ discardBuffer(&ld->fli._discardable_buffer);
+{ flushMetaCallCache(ld);
+  discardBuffer(&ld->fli._discardable_buffer);
   discardStringStack(&ld->fli.string_buffers);
   freeVarDefs(ld);
 

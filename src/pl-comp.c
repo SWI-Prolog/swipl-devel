@@ -6530,6 +6530,7 @@ PRED_IMPL("$predefine_foreign",  1, predefine_foreign, PL_FA_TRANSPARENT)
   if ( !get_procedure(A1, &proc, 0, GP_NAMEARITY|GP_DEFINE) )
     return false;
   set(proc->definition, P_FOREIGN);
+  MCALL_CACHE_INVALIDATE();
 
   return true;
 }

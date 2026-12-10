@@ -58,6 +58,10 @@
 #define	reconsultFinalizePredicate(rl, def, r)	LDFUNC(reconsultFinalizePredicate, rl, def, r)
 #define	resolveProcedure(f, module)		LDFUNC(resolveProcedure, f, module)
 #define	resolveVolatileProcedure(f, module)	LDFUNC(resolveVolatileProcedure, f, module)
+#define	resolveMetaCallProcedure(key, extra, module) \
+	LDFUNC(resolveMetaCallProcedure, key, extra, module)
+#define	cachedMetaCallProcedure(key, extra, module) \
+	LDFUNC(cachedMetaCallProcedure, key, extra, module)
 #define	lookupBodyProcedureRef(f, module)	LDFUNC(lookupBodyProcedureRef, f, module)
 #define	isCurrentProcedureRef(f, m)		LDFUNC(isCurrentProcedureRef, f, m)
 #define	lookupProcedureRef(f, m)		LDFUNC(lookupProcedureRef, f, m)
@@ -133,6 +137,9 @@ void		initProcedures(void);
 void		cleanupProcedures(void);
 Procedure	resolveProcedure(functor_t f, Module module);
 Procedure	resolveVolatileProcedure(functor_t f, Module module);
+Procedure	resolveMetaCallProcedure(word key, unsigned int extra,
+					 Module module);
+void		flushMetaCallCache(PL_local_data_t *ld);
 Procedure	lookupBodyProcedureRef(functor_t f, Module module);
 Procedure	isCurrentProcedureRef(functor_t f, Module m);
 Procedure	lookupProcedureRef(functor_t f, Module m);
@@ -199,6 +206,29 @@ lookupDefinition(functor_t f, Module m)
 { Procedure proc = lookupProcedure(f, m);
 
   return proc ? proc->definition : NULL;
+}
+
+/* The meta-call cache: see resolveMetaCallProcedure().  A hit needs
+   no synchronisation.  Changes that may change what the meta-call of
+   a goal resolves to call MCALL_CACHE_INVALIDATE().
+*/
+
+#define MCALL_CACHE_INVALIDATE() \
+	ATOMIC_INC(&GD->procedures.mcall_generation)
+
+static inline Procedure
+cachedMetaCallProcedure(DECL_LD word key, unsigned int extra, Module m)
+{ if ( likely(LD->mcall_cache.generation ==
+	      GD->procedures.mcall_generation) )
+  { for(int i=0; i<MCALL_CACHE_SIZE; i++)
+    { if ( LD->mcall_cache.entry[i].key    == key &&
+	   LD->mcall_cache.entry[i].module == m &&
+	   LD->mcall_cache.entry[i].extra  == extra )
+	return LD->mcall_cache.entry[i].procedure;
+    }
+  }
+
+  return NULL;
 }
 
 /* The nth-0 argument of def has mode `-`

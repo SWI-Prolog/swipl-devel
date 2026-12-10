@@ -47,6 +47,7 @@ test_call :-
 	run_tests([ call1,
 		    apply,
 		    forall,
+		    mcall_cache,
 		    callN,
 		    cross_module_call,
 		    at2,
@@ -119,6 +120,43 @@ test(invalid, throws(error(type_error(callable, (true,1)),
 	forall(true, (true, 1)).
 
 :- end_tests(forall).
+
+:- begin_tests(mcall_cache).
+
+% The meta-call caches the procedures it resolves (see pl-proc.c).
+% These tests change what a goal resolves to between two calls.
+
+mc_call(M, X) :-
+	G = succ(1, X),
+	call(M:G).
+mc_calln(M, X) :-
+	call(M:succ, 1, X).
+
+test(shadow, [X0,X1] == [2,local]) :-
+	M = test_mcall_shadow,
+	mc_call(M, X0),
+	assertz(M:succ(_, local)),
+	mc_call(M, X1).
+test(shadow_calln, [X0,X1] == [2,local]) :-
+	M = test_mcall_shadow_n,
+	mc_calln(M, X0),
+	assertz(M:succ(_, local)),
+	mc_calln(M, X1).
+test(abolish, [X0,X1] == [local,2]) :-
+	M = test_mcall_abolish,
+	assertz(M:succ(_, local)),
+	mc_call(M, X0),
+	abolish(M:succ/2),
+	mc_call(M, X1).
+test(import_module, [X0,X1] == [2,imported]) :-
+	M = test_mcall_import,
+	S = test_mcall_import_src,
+	assertz(S:succ(_, imported)),
+	mc_call(M, X0),
+	add_import_module(M, S, start),
+	mc_call(M, X1).
+
+:- end_tests(mcall_cache).
 
 
 :- begin_tests(callN).

@@ -6534,7 +6534,8 @@ undefined predicate for call/N.
 VMH(i_metacall_common, 3, (Word, int, bool), (a, callargs, is_call0))
 { word goal;
   int arity = 0;
-  functor_t functor = -1;
+  functor_t functor;
+  word key = 0;				/* see resolveMetaCallProcedure() */
   Word args;
   Module module = NULL;
   closure *clsp = NULL;
@@ -6547,7 +6548,7 @@ VMH(i_metacall_common, 3, (Word, int, bool), (a, callargs, is_call0))
   { Atom ap = atomValue(goal);
 
     if ( ison(ap->type, PL_BLOB_TEXT) || goal == ATOM_nil )
-    { functor = lookupFunctorDef(word2atom(goal), callargs);
+    { key     = goal;
       arity   = 0;
       args    = NULL;
     } else if ( ap->type == &_PL_closure_blob )
@@ -6560,6 +6561,7 @@ VMH(i_metacall_common, 3, (Word, int, bool), (a, callargs, is_call0))
     Functor gt = valueTerm(goal);
 
     functor = word2functor(gt->definition);
+    key     = gt->definition;
     if ( is_call0 && functor == FUNCTOR_colon2 )
       VMH_GOTO(call_type_error);
 
@@ -6577,8 +6579,6 @@ VMH(i_metacall_common, 3, (Word, int, bool), (a, callargs, is_call0))
     arity = (int)fd->arity;
     if ( arity + callargs > MAXARITY )
       VMH_GOTO(max_arity_overflow);
-    if (!is_call0)
-      functor = lookupFunctorDef(fd->name, arity + callargs);
 
     if ( is_call0 ) /* checks unique to the I_CALL1 case */
     { if ( isoff(fd, CONTROL_F) &&
@@ -6711,11 +6711,22 @@ to be called to get the context module   right. We must build a complete
 environment before we can call trapUndefined() to make shift/GC happy.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-  assert(clsp != NULL || functor >= 0);
+  assert(clsp != NULL || key != 0);
   if ( clsp )
   { DEF = &clsp->def;
   } else
-  { DEF = resolveVolatileProcedure(functor, module)->definition;
+  { Procedure proc = cachedMetaCallProcedure(key, callargs, module);
+
+    if ( proc )
+    { DEBUG(CHK_SECURE,
+	    { Procedure p2 = resolveMetaCallProcedure(key, callargs, module);
+	      assert(p2 == proc);
+	      (void)p2;
+	    });
+    } else
+    { proc = resolveMetaCallProcedure(key, callargs, module);
+    }
+    DEF = proc->definition;
   }
 
   VMH_GOTO(mcall_cont, module);

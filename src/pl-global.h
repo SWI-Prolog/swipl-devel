@@ -50,6 +50,7 @@
 #define TRIE_STRIPES 256		/* Write locks for concurrent tries */
 #define TABLE_COMPILE_THRESHOLD 32	/* default for the Prolog flag */
 #define MODULE_CACHE_SIZE 8		/* Per thread cache of lookupModule() */
+#define MCALL_CACHE_SIZE  4		/* Per thread cache of the meta-call */
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 This module packs SWI-Prolog global data-structures into two structures.
@@ -434,6 +435,7 @@ struct PL_global_data
       int64_t	collected;		/* Total collected */
       int	disabled;		/* Do not collect if > 0 (profiler) */
     } gc;				/* See procedure GC in pl-proc.c */
+    unsigned int mcall_generation;	/* See resolveMetaCallProcedure() */
   } procedures;
 
   struct				/* see raiseInferenceLimitException() */
@@ -734,6 +736,16 @@ struct PL_local_data
     } cache;
     Module	hazard;			/* See resolveVolatileModule() */
   } modules;
+
+  struct				/* See resolveMetaCallProcedure() */
+  { struct
+    { word	key;			/* atom or functor of the goal */
+      Module	module;			/* context module */
+      unsigned int extra;		/* extra arguments (call/N) */
+      Procedure	procedure;		/* the cache holds a reference */
+    } entry[MCALL_CACHE_SIZE];
+    unsigned int generation;		/* GD->procedures.mcall_generation */
+  } mcall_cache;
 
   struct
   { intptr_t	generator;		/* See PL_atom_generator() */

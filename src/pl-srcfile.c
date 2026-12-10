@@ -1723,6 +1723,7 @@ endReconsult(DECL_LD SourceFile sf)
 
     if ( --LD->reload.nesting == 0 )
       LD->reload.generation = GEN_INVALID;
+    MCALL_CACHE_INVALIDATE();		/* new clauses become visible */
 
     pl_garbage_collect_clauses();
     if ( sendDelayedEvents(true) < 0 )

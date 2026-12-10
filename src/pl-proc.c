@@ -633,6 +633,7 @@ abolishedProcedure(Procedure proc)
     cell->module    = proc->definition->module;
     pushProcedureCandidates(cell, cell);
   }
+  MCALL_CACHE_INVALIDATE();
 
   return true;
 }
@@ -670,6 +671,96 @@ resolveVolatileProcedure(DECL_LD functor_t f, Module m0)
   m = m0;
 
   return volatileProcedure(f, m, VP_HAZARD);
+}
+
+/* The meta-call cache
+
+The meta-call resolves the procedure for a goal on every call: a lookup
+in the context module, and one in each import module until the goal is
+found.  Each lookup synchronises with concurrent table resizes and
+procedure GC (memory barriers, hazard pointers).  Therefore each thread
+caches the last MCALL_CACHE_SIZE resolutions, keyed by the atom or
+functor of the goal, the context module and the number of extra
+arguments of call/N.  A hit needs no synchronisation.
+
+  - The cache holds a counted reference to its procedures, so
+    procedure GC does not free them (see releaseProcedureRef()).
+  - The cache is valid as long as LD->mcall_cache.generation equals
+    GD->procedures.mcall_generation.  MCALL_CACHE_INVALIDATE()
+    increments the latter for each change that may change the result
+    of resolving a goal: adding a procedure to a module, a procedure
+    becoming defined (clauses, flags, foreign code, the end of a reload
+    or transaction) or volatile, changing the import modules and
+    destroying a module.  The cache is also invalidated if a procedure
+    becomes undefined (abolish, removing the clauses of a static
+    procedure), as the goal may then resolve to an import module.
+  - A hit that races with an invalidation returns what a lookup just
+    before the change returned.
+  - Volatile procedures (undefined, see procedure GC) are not cached.
+*/
+
+static void
+releaseMetaCallCacheEntries(PL_local_data_t *ld)
+{ for(int i=0; i<MCALL_CACHE_SIZE; i++)
+  { Procedure proc = ld->mcall_cache.entry[i].procedure;
+
+    ld->mcall_cache.entry[i].key       = 0;
+    ld->mcall_cache.entry[i].module    = NULL;
+    ld->mcall_cache.entry[i].extra     = 0;
+    ld->mcall_cache.entry[i].procedure = NULL;
+    if ( proc )
+      releaseProcedureRef(proc);
+  }
+}
+
+void
+flushMetaCallCache(PL_local_data_t *ld)
+{ releaseMetaCallCacheEntries(ld);
+}
+
+#define metaCallFunctor(key, extra) LDFUNC(metaCallFunctor, key, extra)
+static functor_t
+metaCallFunctor(DECL_LD word key, unsigned int extra)
+{ if ( isAtom(key) )
+    return lookupFunctorDef(word2atom(key), extra);
+  if ( extra == 0 )
+    return (functor_t)key;
+
+  FunctorDef fd = valueFunctor((functor_t)key);
+  return lookupFunctorDef(fd->name, fd->arity+extra);
+}
+
+/* resolveMetaCallProcedure() resolves the goal with name or functor
+   `key` extended with `extra` arguments in `m` and adds the result to
+   the cache.  The caller first tried cachedMetaCallProcedure().
+*/
+
+Procedure
+resolveMetaCallProcedure(DECL_LD word key, unsigned int extra, Module m)
+{ unsigned int gen = LOAD_SEQ_CST(GD->procedures.mcall_generation);
+  Procedure proc = resolveVolatileProcedure(metaCallFunctor(key, extra), m);
+
+  if ( LD->mcall_cache.generation != gen )
+  { releaseMetaCallCacheEntries(LD);
+    LD->mcall_cache.generation = gen;
+  }
+
+  if ( !(LOAD_SEQ_CST(proc->flags)&PROC_VOLATILE) )
+  { int last = MCALL_CACHE_SIZE-1;
+    Procedure old = LD->mcall_cache.entry[last].procedure;
+
+    acquireProcedureRef(proc);		/* still protected by the hazard */
+    for(int i=last; i>0; i--)
+      LD->mcall_cache.entry[i] = LD->mcall_cache.entry[i-1];
+    LD->mcall_cache.entry[0].key       = key;
+    LD->mcall_cache.entry[0].module    = m;
+    LD->mcall_cache.entry[0].extra     = extra;
+    LD->mcall_cache.entry[0].procedure = proc;
+    if ( old )
+      releaseProcedureRef(old);
+  }
+
+  return proc;
 }
 
 /* lookupBodyProcedureRef() is lookupBodyProcedure() for the compiler.
@@ -730,9 +821,12 @@ static void
 unvolatileProcedure(Procedure proc)
 { unsigned int flags;
 
-  while( ((flags=LOAD_SEQ_CST(proc->flags))&PROC_VOLATILE) &&
-	 !COMPARE_AND_SWAP_UINT(&proc->flags, flags, flags&~PROC_VOLATILE) )
-    ;
+  while( ((flags=LOAD_SEQ_CST(proc->flags))&PROC_VOLATILE) )
+  { if ( COMPARE_AND_SWAP_UINT(&proc->flags, flags, flags&~PROC_VOLATILE) )
+    { MCALL_CACHE_INVALIDATE();
+      break;
+    }
+  }
 }
 
 Procedure
@@ -883,7 +977,9 @@ lookupProcedure(functor_t f, Module m)
 
   for(;;)
   { if ( (oproc=addHTableWP(m->procedures, f, proc)) == proc )
+    { MCALL_CACHE_INVALIDATE();
       return proc;
+    }
     if ( (oproc=pinProcedure(m, f, oproc, true)) )
     { unallocProcedure(proc);
       return oproc;
@@ -1159,6 +1255,7 @@ importDefinitionModule(Module m, Definition def, int flags)
     DEBUG(MSG_PROC_COUNT, Sdprintf("Created %s at %p\n",
 				   procedureName(proc), proc));
   }
+  MCALL_CACHE_INVALIDATE();
   UNLOCKMODULE(m);
 
   return rc;
@@ -2490,6 +2587,8 @@ assertDefinition_(DECL_LD Definition def, Clause clause, ClauseRef where,
   }
   if ( ison(def, P_FUSED) )		/* see fuseDefinition() */
     fuseClauseCodes(clause->codes, clause->codes+clause->code_size);
+  if ( isoff(def, PROC_DEFINED) )	/* may become defined */
+    MCALL_CACHE_INVALIDATE();
 
   argKey(clause->codes, def->impl.clauses.primary_index, &key);
   if ( !(cref=newClauseRef(clause, key)) )
@@ -2662,6 +2761,7 @@ abolishProcedure(Procedure proc, Module module)
 
   DEBUG(MSG_PROC, Sdprintf("abolishProcedure(%s)\n", predicateName(def)));
 
+  MCALL_CACHE_INVALIDATE();		/* it becomes undefined */
   LOCKDEF(def);
   def = proc->definition;		/* another thread may have changed it */
   if ( def->module != module )		/* imported predicate; remove link */
@@ -2909,6 +3009,9 @@ bool
 retract_clause(DECL_LD Clause clause, gen_t generation)
 { Definition def = clause->predicate;
   size_t size = sizeofClause(clause->code_size) + SIZEOF_CREF_CLAUSE;
+
+  if ( def && isoff(def, PROC_DEFINED) )	/* may become undefined */
+    MCALL_CACHE_INVALIDATE();
 
   if ( generation )
   { if ( clause->generation.erased > generation )
@@ -4781,6 +4884,7 @@ found:
     }
     shareDefinition(def);
     proc->definition = def;
+    MCALL_CACHE_INVALIDATE();		/* `proc` is now defined */
     UNLOCKDEF(odef);
 
     if ( unshareDefinition(odef) == 0 )
@@ -5924,6 +6028,7 @@ setDynamicDefinition_unlocked(Definition def, bool isdyn)
       return PL_error(NULL, 0, NULL, ERR_MODIFY_STATIC_PREDICATE, def);
 
     set(def, P_DYNAMIC|P_TRANSACT);
+    MCALL_CACHE_INVALIDATE();
     freeCodesDefinition(def, true);	/* reset to S_VIRGIN */
   } else				/* dynamic --> static */
   { if ( def->impl.clauses.erased_clauses )
@@ -6029,6 +6134,7 @@ setThreadLocalDefinition(Definition def, bool val)
     def->impl.local.local = new_ldef_vector();
     MEMORY_RELEASE();
     set(def, P_DYNAMIC|P_TRANSACT|P_VOLATILE|P_THREAD_LOCAL);
+    MCALL_CACHE_INVALIDATE();
     def->codes = SUPERVISOR(thread_local);
 
     UNLOCKDEF(def);
@@ -6088,6 +6194,7 @@ setAttrDefinition(Definition def, uint64_t attr, bool val)
 
     rc = true;
   }
+  MCALL_CACHE_INVALIDATE();		/* may make it defined */
 
   return rc;
 }

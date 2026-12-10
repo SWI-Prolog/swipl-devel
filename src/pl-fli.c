@@ -5416,6 +5416,7 @@ bindForeign(Module m, const char *name, int arity, Func f, int flags)
     def->flags &= ~(P_DYNAMIC|P_TRANSACT|P_THREAD_LOCAL|P_TRANSPARENT|P_NONDET|P_VARARG);
     def->flags |= (P_FOREIGN|TRACE_ME);
   }
+  MCALL_CACHE_INVALIDATE();
 
   if ( m == MODULE_system || SYSTEM_MODE )
     set(def, P_LOCKED|HIDE_CHILDS);

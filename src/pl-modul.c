@@ -949,6 +949,7 @@ destroyVolatileModule(DECL_LD Module m)
   assert(old == m);
   (void)old;
   ATOMIC_INC(&GD->modules.generation);	/* flush module caches */
+  MCALL_CACHE_INVALIDATE();
   DEBUG(MSG_CREATE_MODULE, Sdprintf("Collected module %s at %p\n",
 				    PL_atom_chars(m->name), m));
 
@@ -1443,6 +1444,7 @@ addSuperModule_no_lock(Module m, Module s, int where)
   }
 
   updateLevelModule(m);
+  MCALL_CACHE_INVALIDATE();
   succeed;
 }
 
@@ -1471,6 +1473,7 @@ delSuperModule(Module m, Module s)
       freeHeap(c, sizeof(*c));
 
       updateLevelModule(m);
+      MCALL_CACHE_INVALIDATE();
       succeed;
     }
   }
@@ -1491,6 +1494,7 @@ clearSupersModule_no_lock(Module m)
   }
 
   m->level = 0;
+  MCALL_CACHE_INVALIDATE();
 }
 
 void
@@ -1519,6 +1523,7 @@ setSuperModule(Module m, Module s)
   { if ( (Module)m->supers->value != s )
     { m->supers->value = s;
       m->level = s->level+1;
+      MCALL_CACHE_INVALIDATE();
     }
 
     succeed;
@@ -2693,6 +2698,7 @@ retry:
       int fixup = false;
 
       old->definition = proc->definition;
+      MCALL_CACHE_INVALIDATE();		/* `old` is now defined */
       shareDefinition(proc->definition);
       if ( unshareDefinition(odef) > 0 )
       { fixup = true;			/* delay to avoid a deadlock */
@@ -2770,6 +2776,7 @@ retry:
     old = addHTableWP(destination->procedures,
 		      proc->definition->functor->functor,
 		      nproc);
+    MCALL_CACHE_INVALIDATE();
     if ( old != nproc )
     { int shared = unshareDefinition(proc->definition);
       assert(shared > 0);

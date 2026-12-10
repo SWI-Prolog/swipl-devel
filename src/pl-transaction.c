@@ -445,6 +445,8 @@ transaction_commit(DECL_LD Buffer shared)
 { if ( LD->transaction.clauses )
   { gen_t gen_commit;
 
+    MCALL_CACHE_INVALIDATE();		/* clauses become visible */
+
     PL_LOCK(L_GENERATION);
     gen_commit = global_generation()+1;
 

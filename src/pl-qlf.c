@@ -1179,6 +1179,7 @@ loadPredicateFlags(wic_state *state, Definition def, int skip)
     }
 
     set(def, lflags);
+    MCALL_CACHE_INVALIDATE();
   }
 }
 
