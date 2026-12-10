@@ -1667,6 +1667,17 @@ that provides direct access to the executable code, thus avoiding
 runtime lookup of predicates for meta-calling.}
 \end{description}
 
+The auxiliary predicate only receives the variables that the
+meta-argument shares with the rest of the clause.  Variables that only
+appear in the meta-argument are fresh for each call to the auxiliary
+predicate, while they are shared if the meta-argument is called as a
+term.  This only makes a difference if a meta-predicate calls its
+argument multiple times without backtracking in between. For example,
+\exam{twice((var(X), X = 1))}, where twice/1 is declared as
+\exam{meta_predicate twice(0)} and defined as
+\exam{twice(G) :- call(G), call(G).}, fails if the meta-argument is
+called as a term and succeeds if it is compiled.
+
     \prologflagitem{compiled_at}{atom}{r}
 Describes when the system has been compiled. Only available if the
 C compiler used to compile SWI-Prolog provides the __DATE__ and __TIME__

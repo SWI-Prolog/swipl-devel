@@ -866,7 +866,7 @@ extended_pos(Pos, N, Pos) :-
 expand_meta_arg(0, A0, PA0, true, _, A, PA, M, MList, Term, Done) :-
     !,
     expand_goal(A0, PA0, A1, PA, M, MList, Term, Done),
-    compile_meta_call(A1, A, M, Term).
+    compile_meta_call(A0, A1, A, M, Term).
 expand_meta_arg(N, A0, P0, true, _, A, P, M, MList, Term, Done) :-
     integer(N), callable(A0),
     replace_functions(A0, true, _, M),
@@ -875,7 +875,7 @@ expand_meta_arg(N, A0, P0, true, _, A, P, M, MList, Term, Done) :-
     mark_vars_non_fresh(Ex),
     extend_arg_pos(A0, P0, Ex, A1, PA1),
     expand_goal(A1, PA1, A2, PA2, M, MList, Term, Done),
-    compile_meta_call(A2, A3, M, Term),
+    compile_meta_call(A0, A2, A3, M, Term),
     term_variables(A0, VL),
     remove_arg_pos(A3, PA2, M, VL, Ex, A, P).
 expand_meta_arg(^, A0, PA0, true, _, A, PA, M, MList, Term, Done) :-
@@ -1008,7 +1008,7 @@ expand_setof_goal(M0:G, P0, M0:EG, P, M, MList, Term, Done) :-
 expand_setof_goal(G, P0, EG, P, M, MList, Term, Done) :-
     !,
     expand_goal(G, P0, EG0, P, M, MList, Term, Done),
-    compile_meta_call(EG0, EG1, M, Term),
+    compile_meta_call(G, EG0, EG1, M, Term),
     (   extend_existential(G, EG1, V)
     ->  EG = V^EG1
     ;   EG = EG1
@@ -1433,22 +1433,24 @@ eval_false(false).
 
 :- create_prolog_flag(compile_meta_arguments, false, [type(atom)]).
 
-%!  compile_meta_call(+CallIn, -CallOut, +Module, +Term) is det.
+%!  compile_meta_call(+Source, +CallIn, -CallOut, +Module, +Term) is det.
 %
-%   Compile (complex) meta-calls into a clause.
+%   Compile (complex) meta-calls into a clause.  CallIn is the result
+%   of goal expansion on Source, the meta-argument as it appears in
+%   Term.
 
-compile_meta_call(CallIn, CallIn, _, Term) :-
+compile_meta_call(_, CallIn, CallIn, _, Term) :-
     var(Term),
     !.                   % explicit call; no context
-compile_meta_call(CallIn, CallIn, _, _) :-
+compile_meta_call(_, CallIn, CallIn, _, _) :-
     var(CallIn),
     !.
-compile_meta_call(CallIn, CallIn, _, _) :-
-    (   current_prolog_flag(compile_meta_arguments, false)
+compile_meta_call(_, CallIn, CallIn, _, _) :-
+    (   compile_meta_mode(false)
     ;   current_prolog_flag(xref, true)
     ),
     !.
-compile_meta_call(CallIn, CallIn, _, _) :-
+compile_meta_call(_, CallIn, CallIn, _, _) :-
     strip_module(CallIn, _, Call),
     (   is_aux_meta(Call)
     ;   \+ control(Call),
@@ -1458,15 +1460,22 @@ compile_meta_call(CallIn, CallIn, _, _) :-
         )
     ),
     !.
-compile_meta_call(M:CallIn, CallOut, _, Term) :-
+compile_meta_call(Source, M:CallIn, CallOut, _, Term) :-
     !,
     (   atom(M), callable(CallIn)
-    ->  compile_meta_call(CallIn, CallOut, M, Term)
+    ->  compile_meta_call(Source, CallIn, CallOut, M, Term)
     ;   CallOut = M:CallIn
     ).
-compile_meta_call(CallIn, CallOut, Module, Term) :-
-    compile_meta(CallIn, CallOut, Module, Term, Clause),
+compile_meta_call(Source, CallIn, CallOut, Module, Term) :-
+    compile_meta(Source, CallIn, CallOut, Module, Term, Clause),
     compile_auxiliary_clause(Module, Clause).
+
+%!  compile_meta_mode(?Mode) is semidet.
+%
+%   Mode is the value of the flag `compile_meta_arguments`.
+
+compile_meta_mode(Mode) :-
+    current_prolog_flag(compile_meta_arguments, Mode).
 
 compile_auxiliary_clause(Module, Clause) :-
     Clause = (Head:-Body),
@@ -1490,8 +1499,15 @@ is_aux_meta(Term) :-
     functor(Term, Name, _),
     sub_atom(Name, 0, _, _, '__aux_meta_call_').
 
-compile_meta(CallIn, CallOut, M, Term, (CallOut :- Body)) :-
-    replace_subterm(CallIn, true, Term, Term2),
+%!  compile_meta(+Source, +CallIn, -CallOut, +Module, +Term, -Clause)
+%
+%   The head of the aux clause holds the variables of CallIn that also
+%   appear in the context of Source in Term (see meta_context/3).
+%   Source is the meta-argument before goal expansion, as CallIn need
+%   not appear in Term.
+
+compile_meta(Source, CallIn, CallOut, M, Term, (CallOut :- Body)) :-
+    meta_context(Source, Term, Term2),
     term_variables(Term2, AllVars),
     term_variables(CallIn, InVars),
     intersection_eq(InVars, AllVars, HeadVars),
@@ -1506,32 +1522,62 @@ compile_meta(CallIn, CallOut, M, Term, (CallOut :- Body)) :-
     ),
     CallOut =.. [AuxName|HeadArgs].
 
-%!  replace_subterm(From, To, TermIn, TermOut)
+%!  meta_context(+Source, +Term, -Context) is det.
 %
-%   Replace instances (==/2) of From inside TermIn by To.
+%   Context is Term with Source replaced by `true`.  Source normally
+%   occurs in Term, which we find using same_term/2: another occurrence
+%   that is ==/2 is a different goal that may share variables with
+%   Source.  Term may hold several occurrences of Source, e.g., the
+%   clause and its goal-expanded body.  If goal expansion copied Source,
+%   we replace the occurrences that are ==/2.  If Source occurs in only
+%   one branch of a disjunction, the other branch is replaced by `true`
+%   as well: its bindings are undone before Source is executed and vice
+%   versa.
 
-replace_subterm(From, To, TermIn, TermOut) :-
-    From == TermIn,
-    !,
-    TermOut = To.
-replace_subterm(From, To, TermIn, TermOut) :-
-    compound(TermIn),
-    compound_name_arity(TermIn, Name, Arity),
-    Arity > 0,
-    !,
-    compound_name_arity(TermOut, Name, Arity),
-    replace_subterm_compound(1, Arity, From, To, TermIn, TermOut).
-replace_subterm(_, _, Term, Term).
+meta_context(Source, Term, Context) :-
+    meta_context(same_term, Source, Term, Context, true),
+    !.
+meta_context(Source, Term, Context) :-
+    meta_context(==, Source, Term, Context, _).
 
-replace_subterm_compound(I, Arity, From, To, TermIn, TermOut) :-
-    I =< Arity,
-    !,
-    arg(I, TermIn, A1),
-    arg(I, TermOut, A2),
-    replace_subterm(From, To, A1, A2),
-    I2 is I+1,
-    replace_subterm_compound(I2, Arity, From, To, TermIn, TermOut).
-replace_subterm_compound(_I, _Arity, _From, _To, _TermIn, _TermOut).
+meta_context(Eq, Source, Term, Context, Found) :-
+    (   call(Eq, Source, Term)
+    ->  Context = true,
+        Found = true
+    ;   compound(Term),
+        Term = (A;B)
+    ->  meta_context(Eq, Source, A, CA, FA),
+        meta_context(Eq, Source, B, CB, FB),
+        (   FA == true, FB == false
+        ->  Context = CA,
+            Found = true
+        ;   FA == false, FB == true
+        ->  Context = CB,
+            Found = true
+        ;   Context = (CA;CB),
+            Found = FA
+        )
+    ;   compound(Term)
+    ->  compound_name_arity(Term, Name, Arity),
+        compound_name_arity(Context, Name, Arity),
+        meta_context_args(1, Arity, Eq, Source, Term, Context, false, Found)
+    ;   Context = Term,
+        Found = false
+    ).
+
+meta_context_args(I, Arity, Eq, Source, Term, Context, Found0, Found) :-
+    (   I > Arity
+    ->  Found = Found0
+    ;   arg(I, Term, A),
+        arg(I, Context, CA),
+        meta_context(Eq, Source, A, CA, FA),
+        (   FA == true
+        ->  Found1 = true
+        ;   Found1 = Found0
+        ),
+        I2 is I+1,
+        meta_context_args(I2, Arity, Eq, Source, Term, Context, Found1, Found)
+    ).
 
 
 %!  intersection_eq(+Small, +Big, -Shared) is det.
