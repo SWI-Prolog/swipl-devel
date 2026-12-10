@@ -188,6 +188,15 @@ program(nested,
 program(bagof_free,
 	"t(Y, L) :- bagof(X, (member(X-Y, [1-a,2-b,3-a]), X > 0), L).",
 	Y-L, t(Y, L), [a-[1,3], b-[2]]).
+% A module qualified goal for bagof/3 and setof/3.  The goal runs in
+% the module of the qualification.
+program(bagof_module_qualified,
+	"t(L) :- bagof(X, lists:(member(X, [1,2,3]), X > 1), L).",
+	L, t(L), [[2,3]]).
+program(setof_module_qualified,
+	"val(0).
+	 t(L) :- setof(X, test_mac_data:(val(X) ; X = 2), L).",
+	L, t(L), [[1,2]]).
 program(bagof_exists,
 	"t(L) :- bagof(X, Y^(member(X-Y, [1-a,2-b,3-a]), X > 0), L).",
 	L, t(L), [[1,2,3]]).

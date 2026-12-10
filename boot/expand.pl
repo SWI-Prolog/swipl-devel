@@ -1017,7 +1017,11 @@ expand_setof_goal(V^G, P0, V^EG, P, M, MList, Term, Done) :-
 expand_setof_goal(M0:G, P0, M0:EG, P, M, MList, Term, Done) :-
     !,
     f2_pos(P0, PA0, PB, P, PA, PB),
-    expand_setof_goal(G, PA0, EG, PA, M, MList, Term, Done).
+    (   atom(M0)                        % G runs in M0
+    ->  M1 = M0
+    ;   M1 = M
+    ),
+    expand_setof_goal(G, PA0, EG, PA, M1, MList, Term, Done).
 expand_setof_goal(G, P0, EG, P, M, MList, Term, Done) :-
     !,
     expand_goal(G, P0, EG0, P, M, MList, Term, Done),
