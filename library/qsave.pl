@@ -346,6 +346,7 @@ make_header(Out, SaveClass, Options) :-
     current_prolog_flag(unix, true),
     !,
     emulator(Emulator, Options),
+    shell_quote(Emulator, QEmulator),
     current_prolog_flag(posix_shell, Shell),
     format(Out, '#!~w~n', [Shell]),
     format(Out, '# SWI-Prolog saved state~n', []),
@@ -353,7 +354,7 @@ make_header(Out, SaveClass, Options) :-
     ->  ArgSep = ' -- '
     ;   ArgSep = ' '
     ),
-    format(Out, 'exec ${SWIPL:-~w} -x "$0"~w"$@"~n~n', [Emulator, ArgSep]).
+    format(Out, 'exec ${SWIPL:-~w} -x "$0"~w"$@"~n~n', [QEmulator, ArgSep]).
 make_header(_, _, _).
 
 stand_alone(Options) :-
