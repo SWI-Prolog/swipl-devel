@@ -1008,11 +1008,27 @@ expand_setof_goal(M0:G, P0, M0:EG, P, M, MList, Term, Done) :-
 expand_setof_goal(G, P0, EG, P, M, MList, Term, Done) :-
     !,
     expand_goal(G, P0, EG0, P, M, MList, Term, Done),
-    compile_meta_call(G, EG0, EG1, M, Term),
+    setof_context(G, Term, Term1),
+    compile_meta_call(G, EG0, EG1, M, Term1),
     (   extend_existential(G, EG1, V)
     ->  EG = V^EG1
     ;   EG = EG1
     ).
+
+%!  setof_context(+Goal, +Term, -Context) is det.
+%
+%   Context is the context for compiling Goal, the goal of bagof/3 or
+%   setof/3, to an aux predicate.  These predicates backtrack over the
+%   free variables of Goal.  The aux predicate must thus have all
+%   variables of Goal as argument, also those that do not appear in
+%   the rest of the clause.  We add them to the context Term.
+
+setof_context(_, Term, Context) :-
+    var(Term),                          % explicit call; no context
+    !,
+    Context = Term.
+setof_context(Goal, Term, Term/Free) :-
+    term_variables(Goal, Free).
 
 %!  extend_existential(+G0, +G1, -V) is semidet.
 %

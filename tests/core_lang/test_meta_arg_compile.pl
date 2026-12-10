@@ -168,6 +168,18 @@ program(bagof_exists,
 program(setof_exists,
 	"t(L) :- setof(X-Y, Z^(member(X-Y-Z, [2-b-y,1-a-x]), Z \\== q), L).",
 	L, t(L), [[1-a,2-b]]).
+% A free variable of the goal that does not appear in the rest of the
+% clause: bagof/3 must still backtrack over it.
+program(bagof_free_local,
+	"t(Ls) :- findall(L,
+			  bagof(X, (member(X-Y, [1-a,2-b,3-a]), atom(Y)), L),
+			  Ls).",
+	Ls, t(Ls), [[[1,3],[2]]]).
+program(setof_free_local,
+	"t(Ls) :- findall(L,
+			  setof(X, (member(X-Y, [3-a,2-b,1-a]), atom(Y)), L),
+			  Ls).",
+	Ls, t(Ls), [[[1,3],[2]]]).
 program(aggregate_all,
 	"t(C) :- aggregate_all(count, (member(X, [1,2,3]), X > 1), C).",
 	C, t(C), [2]).
@@ -341,6 +353,13 @@ test(identical, Arities == [1,1]) :-
 test(bagof_exists, Arities == [2]) :-
 	load_program(control,
 		     "t(L) :- bagof(X, Y^(member(X-Y, [1-a,2-b]), X > 0), L).",
+		     M),
+	aux_arities(M:t(_), Arities).
+% A free variable of bagof/3 is passed to the aux predicate, also if
+% it does not appear in the rest of the clause
+test(bagof_free_local, Arities == [2]) :-
+	load_program(control,
+		     "t(L) :- bagof(X, (member(X-Y, [1-a,2-b]), atom(Y)), L).",
 		     M),
 	aux_arities(M:t(_), Arities).
 % Variant meta-arguments share the aux predicate
