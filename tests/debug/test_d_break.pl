@@ -136,6 +136,13 @@ t_fused :- v(A), c1(A), c0.
 :- '$clausable'(t_chain/2).
 t_chain(f(A), B) :- v(A), v(B), c0.
 
+% S_LIST_FF runs the H_LIST_FF of the list clause and enters the clause
+% after it, which may be the first of a fused chain.  A breakpoint
+% inside the chain must be hit.
+:- '$clausable'(t_list/2).
+t_list([], 0).
+t_list([H|T], N) :- v(H), t_list(T, N0), N is N0+1.
+
 :- dynamic
 	hits/1.
 
@@ -195,6 +202,24 @@ test(chain, Hits == 1) :-
 	setup_call_cleanup(
 	    '$break_at'(Clause, PC, true),
 	    t_chain(f(_), _),
+	    '$break_at'(Clause, PC, false)),
+	retract(hits(Hits)).
+
+test(list_ff, [N-Hits == 3-3, Op == s_list_ff]) :-
+	clause(t_list([_|_], _), _, Clause),
+	'$break_pc'(Clause, PC, _),
+	'$fetch_vm'(Clause, PC, _, i_enter),
+	!,
+	retractall(hits(_)),
+	asserta(hits(0)),
+	set_action(continue),
+	set_stress([], []),
+	t_list([a], _),				% fuse, create S_LIST_FF
+	'$fetch_vm'(t_list(_,_), 0, _, VMI),
+	functor(VMI, Op, _),
+	setup_call_cleanup(
+	    '$break_at'(Clause, PC, true),
+	    t_list([a,b,c], N),
 	    '$break_at'(Clause, PC, false)),
 	retract(hits(Hits)).
 
@@ -340,6 +365,7 @@ prolog:break_hook(Clause, _PC, _FR, _BFR, _What, _Debug, continue) :-
 prolog:break_hook(Clause, _PC, _FR, _BFR, _What, _Debug, _Action) :-
 	(   clause(t_fused, _, Clause)
 	;   clause(t_chain(_,_), _, Clause)
+	;   clause(t_list(_,_), _, Clause)
 	),
 	retract(hits(N)),
 	N1 is N+1,

@@ -278,7 +278,11 @@ clauses (possibly swapped):
 
 The code is
 
-	S_LIST <nilclause> <listclause>
+	S_LIST <arg> <nilclause> <listclause>
+
+or, if <arg> is 0 and the clauses start with H_NIL and H_LIST_FF,
+
+	S_LIST_FF <nilclause> <listclause>
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 static Code
@@ -302,18 +306,27 @@ listSupervisor(Definition def)
 	       arg1Key(pc2, &c[1]) &&
 	       ( (c[0] == ATOM_nil && c[1] == FUNCTOR_dot2) ||
 		 (c[1] == ATOM_nil && c[0] == FUNCTOR_dot2) ) )
-	  { Code codes = allocCodes(4);
+	  { ClauseRef nilc  = c[0] == ATOM_nil ? cref[0] : cref[1];
+	    ClauseRef listc = c[0] == ATOM_nil ? cref[1] : cref[0];
+	    Code nilcp  = nilc->value.clause->codes;
+	    Code listcp = listc->value.clause->codes;
+	    Code codes;
 
 	    DEBUG(1, Sdprintf("List supervisor for %s\n", predicateName(def)));
 
-	    codes[0] = encode(S_LIST);
-	    codes[1] = (code)arg;
-	    if ( c[0] == ATOM_nil )
-	    { codes[2] = ptr2code(cref[0]);
-	      codes[3] = ptr2code(cref[1]);
+	    if ( arg == 0 &&
+		 decode(nilcp[0]) == H_NIL &&
+		 decode(listcp[0]) == H_LIST_FF )
+	    { codes = allocCodes(3);
+	      codes[0] = encode(S_LIST_FF);
+	      codes[1] = ptr2code(nilc);
+	      codes[2] = ptr2code(listc);
 	    } else
-	    { codes[2] = ptr2code(cref[1]);
-	      codes[3] = ptr2code(cref[0]);
+	    { codes = allocCodes(4);
+	      codes[0] = encode(S_LIST);
+	      codes[1] = (code)arg;
+	      codes[2] = ptr2code(nilc);
+	      codes[3] = ptr2code(listc);
 	    }
 
 	    return codes;

@@ -1426,6 +1426,7 @@ clearUninitialisedVarsFrame(LocalFrame fr, Code PC)
 	case I_FREDO:
 	case S_TRUSTME:
 	case S_LIST:
+	case S_LIST_FF:
 	  return;
 
 	case C_JMP:			/* jumps */
@@ -2078,6 +2079,7 @@ walk_and_mark(DECL_LD walk_state *state, Code PC, code end)
       case I_FEXITNDET:
       case S_TRUSTME:			/* Consider supervisor handling! */
       case S_LIST:
+      case S_LIST_FF:
 	return PC-1;
       case I_FREDO:
 	mark_arguments(state->frame);

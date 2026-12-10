@@ -750,3 +750,32 @@ conditional branches are predicted well, a shared indirect jump is
 not.  This is probably what made `mu` slower in §11 and the derive
 family in §14 (`log10`: equal branch misses, 15% more cycles for a
 chain of switches).  The timings in those sections predate this.
+
+## 17. S_LIST_FF (2026-12-10)
+
+`S_LIST` (pl-supervisor.c, `listSupervisor()`) runs predicates with a
+`[]` and a `[_|_]` clause.  For argument 0 it does the first head
+instruction of the selected clause itself, but decided that per call:
+test the argument number, `decode()` the first opcode, compare.  On
+nreverse that was ~10 of ~46 instructions per call.
+
+`S_LIST_FF <nilclause> <listclause>` is created instead if the switch is
+on argument 0 and the clauses start with `H_NIL` and `H_LIST_FF` (the
+common shape, e.g. `app/3`, `len/2`).  It needs no run-time check of
+the clause code: `H_NIL` and `H_LIST_FF` have no `VIF_BREAK`, so no
+break point replaces them, and fusing replaces their opcode by one that
+runs the same instruction first while keeping the code after it at the
+same positions (CHK_SECURE asserts the decoded opcode).
+
+Results against d23ec3b8b, 46 programs:
+
+  - Instructions: −0.45% geomean; nreverse −6.1%, queens_8 −1.7%,
+    json −1.5%, writer −1.4%, reader −1.2%, mu −0.7%; worst fib +0.2%.
+  - Loop time: nreverse −2.4%, json −1.2%, writer −1.2%, queens_8 0%.
+    The geomean (−2.7%) is dominated by layout noise: programs that
+    do not use `S_LIST` move by ±10%.
+
+What remains of an `S_LIST_FF` call (~36 instructions) is mostly the
+clause entry shared with `S_TRUSTME` (`TRUST_CLAUSE_PROLOG`: mode,
+clause, local-stack top, stack check, debugger test; ~12) and the
+dereference and type test of the argument.

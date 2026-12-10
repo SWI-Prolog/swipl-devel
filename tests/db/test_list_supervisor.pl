@@ -43,7 +43,8 @@
 
 S_LIST runs predicates with a [] and a [_|_] clause.  If it switches on
 the first argument, it performs the first head instruction of the
-clause (H_NIL, H_LIST_FF, H_RLIST or H_LIST) itself.
+clause (H_NIL, H_LIST_FF, H_RLIST or H_LIST) itself.  S_LIST_FF is used
+if this is H_NIL and H_LIST_FF.
 */
 
 test_list_supervisor :-
@@ -76,7 +77,7 @@ first_vmi(Head, Op) :-
 
 :- begin_tests(list_supervisor).
 
-test(len_ff, [N == 3, Op == s_list]) :-
+test(len_ff, [N == 3, Op == s_list_ff]) :-
     len_ff([a,b,c], N),
     first_vmi(len_ff(_,_), Op).
 test(len_r, [N == 3, Op == s_list]) :-

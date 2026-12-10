@@ -1395,9 +1395,10 @@ typedef uint64_t lgen_t;
    the ones that create a clause choicepoint, by foreign predicates and
    on the slow (alerted) call path.  A new frame and a last call clear
    it, so clauses selected by the dedicated supervisors (S_TRUSTME,
-   S_LIST, head selection leaves without alternatives) run without a
-   generation.  Such a frame reports the current generation.  Clause
-   GC keeps all erased clauses of its predicate (see DDI_KEEP_ALL).
+   S_LIST, S_LIST_FF, head selection leaves without alternatives) run
+   without a generation.  Such a frame reports the current generation.
+   Clause GC keeps all erased clauses of its predicate (see
+   DDI_KEEP_ALL).
 */
 #define generationFrame(f) \
 	(ison(f, FR_GEN) ? generationFrameVal(f) : global_generation())

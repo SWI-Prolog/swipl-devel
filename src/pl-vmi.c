@@ -4095,6 +4095,52 @@ VMI(S_LIST, 0, 3, (CA1_INTEGER, CA1_CLAUSEREF, CA1_CLAUSEREF))
 }
 END_VMI
 
+/* S_LIST_FF(NilClause, ListClause) is S_LIST for argument 0 where the
+   nil clause starts with H_NIL and the list clause with H_LIST_FF (see
+   listSupervisor()).  We do the work of this instruction here and enter
+   the clause after it.  Unlike S_LIST, we need not check the
+   instruction at run time: H_NIL and H_LIST_FF have no VIF_BREAK, so no
+   break point replaces them, and fusing replaces their opcode by one
+   that runs the same instruction first, keeping the code after it.
+*/
+
+VMI(S_LIST_FF, 0, 2, (CA1_CLAUSEREF, CA1_CLAUSEREF))
+{ ClauseRef cref;
+  Word k;
+  word w;
+
+  deRef2(argFrameP(FR, 0), k);
+  w = *k;
+  if ( isList(w) )
+  { cref = code2ptr(ClauseRef, PC[1]);
+    Code cp = cref->value.clause->codes;
+
+    DEBUG(CHK_SECURE, assert(decode(cp[0]) == H_LIST_FF));
+    TRUST_CLAUSE_PROLOG(cref);
+    Word p = argTermP(w, 0);
+    varFrame(FR, cp[1]) = (needsRef(*p) ? makeRefG(p) : *p);
+    p++;
+    varFrame(FR, cp[2]) = (needsRef(*p) ? makeRefG(p) : *p);
+    ARGP = argFrameP(FR, 1);
+    PC = cp+3;
+    NEXT_INSTRUCTION;
+  } else if ( isNil(w) )
+  { cref = code2ptr(ClauseRef, PC[0]);
+    Code cp = cref->value.clause->codes;
+
+    DEBUG(CHK_SECURE, assert(decode(cp[0]) == H_NIL));
+    TRUST_CLAUSE_PROLOG(cref);
+    ARGP = argFrameP(FR, 1);
+    PC = cp+1;
+    NEXT_INSTRUCTION;
+  } else if ( canBind(w) )
+  { PC = SUPERVISOR(staticp) + 1;
+    VMI_GOTO(S_STATIC);
+  } else
+    FRAME_FAILED;
+}
+END_VMI
+
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 Head selection supervisor (see pl-headsel.c and doc/vm/headsel.md).

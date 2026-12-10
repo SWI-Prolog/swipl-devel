@@ -9310,6 +9310,7 @@ vm_list(Code start, Code end)
 	case I_FREDO:
 	case S_TRUSTME:
 	case S_LIST:
+	case S_LIST_FF:
 	  return;
       }
     }
