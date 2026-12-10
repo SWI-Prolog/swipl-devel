@@ -214,8 +214,8 @@ Note that threads can mark their atoms and continue execution because:
 
 static bool	rehashAtoms(void);
 static void	considerAGC(void);
-static unsigned int register_atom(volatile Atom p, bool promote);
-static void	 unregister_atom(volatile Atom p);
+static unsigned int register_atom(Atom p, bool promote);
+static void	 unregister_atom(Atom p);
 #ifdef O_ATOMGC
 #define reserveLocalAtom(_) LDFUNC(reserveLocalAtom, _)
 static Atom	reserveLocalAtom(DECL_LD);
@@ -2834,7 +2834,7 @@ operations. This should be safe because:
  */
 
 static unsigned int
-register_atom(volatile Atom p, bool promote)
+register_atom(Atom p, bool promote)
 { for(;;)
   { unsigned int ref  = p->references;
     unsigned int nref = promote ? promoting_ref(ref+1, p->type) : ref+1;
@@ -3000,7 +3000,7 @@ reference.  All we need is p->type, so we grab that up front.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 static void
-unregister_atom(volatile Atom p)
+unregister_atom(Atom p)
 { unsigned int newref;
   const PL_blob_t *type = p->type;	/* p may die once we drop the ref */
   int dropped = false;			/* reached zero registrations */
