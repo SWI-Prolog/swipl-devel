@@ -484,6 +484,18 @@ cf_pushed(V) :- current_prolog_flag(test_compiled_flag_pushed, V).
 cf_thread_id(V) :- current_prolog_flag(system_thread_id, V).
 cf_var_key(K, V) :- current_prolog_flag(K, V).
 
+read_flag_loop(N) :-
+    forall(between(1, N, _),
+           ( current_prolog_flag(test_concurrent_flag, f(L)),
+             is_list(L)
+           )).
+
+update_flag_loop(N) :-
+    numlist(1, 20, L),
+    forall(between(1, N, I),
+           create_prolog_flag(test_concurrent_flag, f([I|L]),
+                              [type(term)])).
+
 flag_or_none(V) :-
     (   cf_pushed(V0)
     ->  V = V0
@@ -546,6 +558,16 @@ test(computed, [ condition(current_prolog_flag(threads, true)),
                 thread_self(Me),
                 thread_property(Me, system_thread_id(Id))
               )).
+test(concurrent_global_update,             % global flags are copied
+     [ condition(current_prolog_flag(threads, true)),
+       Status == [true,true,true]
+     ]) :-
+    create_prolog_flag(test_concurrent_flag, f([]), [type(term)]),
+    findall(Id, ( between(1, 2, _),
+                  thread_create(read_flag_loop(100000), Id)
+                ), Readers),
+    thread_create(update_flag_loop(20000), Writer),
+    maplist(thread_join, [Writer|Readers], Status).
 test(decompile, Body == current_prolog_flag(test_compiled_flag_call, V)) :-
     clause(cf_get(V), Body).
 

@@ -124,6 +124,10 @@ static bool set_flag_atom(prolog_flag *f, atom_t a);
 #define PSEUDO_FLAG ((prolog_flag*)true)
 
 static const struct flag_special *find_special_flag(atom_t k);
+static prolog_flag *copy_prolog_flag(const prolog_flag *f);
+#ifdef O_PLMT
+static void publish_global_flag(atom_t k, prolog_flag *f);
+#endif
 
 #define FF_WARN_NOT_ACCESSED 0x0100
 #define FF_ACCESSED          0x0200
@@ -222,10 +226,24 @@ put_oneof(term_t t, const oneof *of)
   return PL_cons_functor(t, FUNCTOR_oneof1, t);
 }
 
+static bool
+oneof_equal(const oneof *a, const oneof *b)
+{ if ( a == b )
+    return true;
+  if ( !a || !b || a->count != b->count )
+    return false;
+  for(size_t i=0; i<a->count; i++)
+  { if ( a->values[i] != b->values[i] )
+      return false;
+  }
+
+  return true;
+}
+
 static void
 set_oneof(prolog_flag *f, oneof *of, unsigned int flags)
 { if ( f && of && (flags&FF_ISCREATE) &&
-       f != PSEUDO_FLAG && f->oneof != of )
+       f != PSEUDO_FLAG && !oneof_equal(f->oneof, of) )
   { if ( f->oneof && --f->oneof->references == 0 )
       free_oneof(f->oneof);
     f->oneof = of;
@@ -268,6 +286,7 @@ setPrologFlag(const char *name, unsigned int flags, ...)
   va_list args;
   int type = (flags & FT_MASK);
   int first_def = false;
+  bool copied = false;
 
   initPrologFlagTable();
 
@@ -276,8 +295,15 @@ setPrologFlag(const char *name, unsigned int flags, ...)
 
   if ( (f = lookupHTableWP(GD->prolog_flag.table, an)) )
   { assert((f->flags & FT_MASK) == (flags & FT_MASK));
+    PL_unregister_atom(an);		/* the table has a reference */
     if ( flags & FF_KEEP )
       return;
+#ifdef O_PLMT
+    if ( GD->statistics.threads_created > 1 )
+    { f = copy_prolog_flag(f);		/* see THREAD SAFETY */
+      copied = true;
+    }
+#endif
   } else
   { f = allocHeapOrHalt(sizeof(*f));
     f->index = 0;
@@ -285,8 +311,6 @@ setPrologFlag(const char *name, unsigned int flags, ...)
     f->oneof = NULL;
     f->pushed = NULL;
     f->special = find_special_flag(an);
-    addNewHTableWP(GD->prolog_flag.table, an, f);
-    FLAG_CACHE_INVALIDATE();
     first_def = true;
   }
 
@@ -338,6 +362,8 @@ setPrologFlag(const char *name, unsigned int flags, ...)
       text.length    = strlen(text.text.t);
       text.canonical = false;
 
+      if ( !first_def )
+	PL_unregister_atom(f->value.a);
       f->value.a = textToAtom(&text);	/* registered: ok */
       PL_free_text(&text);
 
@@ -346,6 +372,8 @@ setPrologFlag(const char *name, unsigned int flags, ...)
     case FT_TERM:
     { term_t t = va_arg(args, term_t);
 
+      if ( !first_def && f->value.t )
+	PL_erase(f->value.t);
       f->value.t = PL_record(t);
       break;
     }
@@ -353,6 +381,18 @@ setPrologFlag(const char *name, unsigned int flags, ...)
       assert(0);
   }
   va_end(args);
+
+  if ( first_def )
+  { addNewHTableWP(GD->prolog_flag.table, an, f);
+    FLAG_CACHE_INVALIDATE();
+  }
+#ifdef O_PLMT
+  else if ( copied )
+  { publish_global_flag(an, f);
+  }
+#else
+  (void)copied;
+#endif
 }
 
 
@@ -1055,13 +1095,13 @@ static void
 accessed_prolog_flag(DECL_LD prolog_flag *f, atom_t name)
 { if ( ison(f, FF_WARN_NOT_ACCESSED) &&
        isoff(f, FF_ACCESSED) )
-  { set(f, FF_ACCESSED);
+  { ATOMIC_OR(&f->flags, FF_ACCESSED);
 
     if ( ison(f, FF_ISLOCAL) )
     { prolog_flag *fg;
 
       if ( (fg = lookupHTableWP(GD->prolog_flag.table, name)) )
-	set(fg, FF_ACCESSED);
+	ATOMIC_OR(&fg->flags, FF_ACCESSED);
     }
   }
 }
@@ -1207,6 +1247,20 @@ out:
  *     kept.
  *   - `-1` if an error occurs (resource error, signal, ...)
  */
+
+/* True if keep_flag() keeps f as it is and set_oneof() does not
+   change it.
+*/
+
+static bool
+keep_flag_unchanged(const prolog_flag *f, unsigned int flags, const oneof *of)
+{ if ( !(flags&FF_KEEP) )
+    return false;
+  if ( of )
+    return ( check_oneof_flag(of, f->value.a, false) &&
+	     (!(flags&FF_ISCREATE) || oneof_equal(f->oneof, of)) );
+  return (flags&FT_MASK) == (f->flags&FT_MASK);
+}
 
 static int /* false, true or -1 for exception */
 keep_flag(atom_t k, prolog_flag *f, unsigned int flags, oneof *of, term_t value)
@@ -2044,6 +2098,80 @@ set_flag_value(DECL_LD prolog_flag *f, Module m, atom_t k, term_t value)
   return true;
 }
 
+		 /*******************************
+		 *	  THREAD SAFETY		*
+		 *******************************/
+
+/* Threads read flags without locking.  Writers hold L_PLFLAG.  This is
+   safe because, once a second thread was created, a flag struct that
+   other threads may read is not modified, except for
+
+     - The value of FF_SHARED flags, which readers and writers access
+       under GD->prolog_flag.shared_mutex (see lock_shared_value()).
+     - Bits that are only set, using ATOMIC_OR(), such as FF_ACCESSED.
+
+   Other updates of a global flag modify a private copy that replaces
+   the flag in the global table (publish_global_flag()).  Threads may
+   still be using the old struct, so we do not free it.  Local flags
+   are only accessed by their thread, except for copying them into a
+   new thread, which is done under L_PLFLAG.
+*/
+
+#ifdef O_PLMT
+typedef struct retired_flag
+{ prolog_flag	      *flag;
+  struct retired_flag *next;
+} retired_flag;
+
+#define must_copy_global_flag(f) \
+	( GD->statistics.threads_created > 1 && isoff(f, FF_SHARED) )
+
+static void
+retire_flag(prolog_flag *f)
+{ retired_flag *r = allocHeapOrHalt(sizeof(*r));
+
+  r->flag = f;
+  do
+  { r->next = GD->prolog_flag.retired;
+  } while( !COMPARE_AND_SWAP_PTR(&GD->prolog_flag.retired, r->next, r) );
+}
+
+/* Make f, a modified copy of a global flag, the global flag `k`.  Most
+   callers hold L_PLFLAG, but not all (see set_prolog_flag_ptr()) and
+   L_PLFLAG is not recursive.  The shared value mutex makes sure we
+   retire every struct exactly once.
+*/
+
+static void
+publish_global_flag(atom_t k, prolog_flag *f)
+{ GET_LD
+  prolog_flag *old;
+
+  simpleMutexLock(&GD->prolog_flag.shared_mutex);
+  old = lookupHTableWP(GD->prolog_flag.table, k);
+  updateHTableWP(GD->prolog_flag.table, k, f);
+  FLAG_CACHE_INVALIDATE();
+  simpleMutexUnlock(&GD->prolog_flag.shared_mutex);
+
+  if ( old && old != f )
+    retire_flag(old);
+}
+
+static void
+free_retired_flags(void)
+{ retired_flag *r, *next;
+
+  for(r = GD->prolog_flag.retired; r; r = next)
+  { next = r->next;
+    freePrologFlag(r->flag);
+    freeHeap(r, sizeof(*r));
+  }
+  GD->prolog_flag.retired = NULL;
+}
+#else
+#define must_copy_global_flag(f) false
+#endif
+
 #ifdef O_PLMT
 #define register_local_flag(k, f) \
 	LDFUNC(register_local_flag, k, f)
@@ -2118,6 +2246,8 @@ static prolog_flag *
 set_prolog_flag_unlocked(DECL_LD Module m, atom_t k, term_t value,
 			 unsigned int flags, oneof *of)
 { prolog_flag *f;
+  bool copied = false;			/* f is a copy of the global flag */
+  bool ok = true;
 					/* set existing Prolog flag */
 #ifdef O_PLMT
   if ( LD->prolog_flag.table &&
@@ -2145,27 +2275,38 @@ set_prolog_flag_unlocked(DECL_LD Module m, atom_t k, term_t value,
     DEBUG(MSG_PROLOG_FLAG,
 	  Sdprintf("[%d] found flag globally: %s\n",
 		   PL_thread_self(), PL_atom_chars(k)));
-    if ( (rc=keep_flag(k, f, flags, of, value)) == true )
-      return f;
-    if ( rc == -1 )
-      return NULL;
-
     if ( f->special && (f->special->flags&FS_PSEUDO) )
+    { if ( (flags&FF_KEEP) )
+	return f;
       return (*f->special->set)(f, m, k, value, NULL) ? PSEUDO_FLAG : NULL;
+    }
+    if ( keep_flag_unchanged(f, flags, of) )
+      return f;
 
-    if ( (flags&FF_ISCREATE) && (flags&FF_SHARED) && !f->index )
-      set(f, FF_SHARED);
 #ifdef O_PLMT
-    if ( GD->statistics.threads_created > 1 &&
-	 !(flags&FF_GLOBAL) && isoff(f, FF_SHARED) )
+    if ( must_copy_global_flag(f) )	/* see THREAD SAFETY */
     { f = copy_prolog_flag(f);
-      register_local_flag(k, f);
-      PL_register_atom(k);
-      DEBUG(MSG_PROLOG_FLAG,
-	    Sdprintf("[%d] localised Prolog flag %s\n",
-		     PL_thread_self(), PL_atom_chars(k)));
+      if ( (flags&FF_GLOBAL) )
+      { copied = true;
+      } else
+      { register_local_flag(k, f);
+	PL_register_atom(k);
+	DEBUG(MSG_PROLOG_FLAG,
+	      Sdprintf("[%d] localised Prolog flag %s\n",
+		       PL_thread_self(), PL_atom_chars(k)));
+      }
     }
 #endif
+
+    if ( (rc=keep_flag(k, f, flags, of, value)) == true )
+      goto out;
+    if ( rc == -1 )
+    { ok = false;
+      goto out;
+    }
+
+    if ( (flags&FF_ISCREATE) && (flags&FF_SHARED) && !f->index )
+      set(f, FF_SHARED);		/* f is private or no threads */
   } else if ( check_create_flag(k, flags) )	/* define new Prolog flag */
   { PL_register_atom(k);
     prolog_flag *f = new_prolog_flag(value, flags);
@@ -2184,7 +2325,21 @@ set_prolog_flag_unlocked(DECL_LD Module m, atom_t k, term_t value,
     return f;
   }
 
-  return set_flag_value(f, m, k, value) ? f : NULL;
+  ok = set_flag_value(f, m, k, value);
+
+out:
+#ifdef O_PLMT
+  if ( copied )
+  { if ( ok )
+    { set_oneof(f, of, flags);
+      publish_global_flag(k, f);
+    } else
+    { freePrologFlag(f);
+    }
+  }
+#endif
+
+  return ok ? f : NULL;
 }
 
 #define set_prolog_flag_ptr(key, value, flags, of) \
@@ -3501,6 +3656,7 @@ cleanupPrologFlags(void)
 #endif
     destroyHTableWP(t);
 #ifdef O_PLMT
+    free_retired_flags();
     simpleMutexDelete(&GD->prolog_flag.shared_mutex);
 #endif
   }
