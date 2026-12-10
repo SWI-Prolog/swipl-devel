@@ -1555,9 +1555,21 @@ push_children(hsel_compiler *c, const hsel_node *n, code path, size_t ipos,
 static void
 emit_key(hsel_compiler *c, const hsel_node *n, code path,
 	 const word *keys, size_t nkeys, uint64_t other)
-{ size_t ipos = emit(&c->code, encode(S_HSEL_KEY));
+{ code ckey = nkeys ? hselCodeKey(keys[0]) : 0;
+  vmi op = S_HSEL_KEY;
+
+  if ( ckey )
+  { static const vmi ops[HSEL_MAX_DEPTH][2] =
+      { { S_HSEL_KEY1C, S_HSEL_KEY1F },
+	{ S_HSEL_KEY2C, S_HSEL_KEY2F },
+	{ S_HSEL_KEY3C, S_HSEL_KEY3F }
+      };
+    op = ops[HSEL_PATH_DEPTH(path)-1][isFunctor(keys[0]) ? 1 : 0];
+  }
+
+  size_t ipos = emit(&c->code, encode(op));
   emit(&c->code, path);
-  emit(&c->code, nkeys ? hselCodeKey(keys[0]) : 0);
+  emit(&c->code, ckey);
   size_t unbound = emit(&c->code, 0);
   size_t bound   = emit(&c->code, 0);
   hsel_child children[2];
@@ -1944,7 +1956,7 @@ static bool
 isHselSupervisor(Code codes)
 { code op = fetchop(skipWrapperPrefix(codes));	/* S_SSU_DET, ... */
 
-  return ( op == S_HSEL_SWITCH || op == S_HSEL_KEY || op == S_HSEL_WAIT ||
+  return ( op == S_HSEL_SWITCH || isHselKeyOp(op) || op == S_HSEL_WAIT ||
 	   op == S_HSEL_WTRUST || op == S_HSEL_WTRUST_OC ||
 	   op == S_HSEL_CMP_VI || op == S_HSEL_CMP_VV );
 }
@@ -2395,7 +2407,7 @@ unify_hsel_vmi(term_t t, code op, Code ip)
   if ( op == S_HSEL_CMP_VI || op == S_HSEL_CMP_VV )
     return unify_hsel_cmp(t, op, ip);
 
-  if ( op == S_HSEL_KEY )
+  if ( isHselKeyOp(op) )
   { term_t tail = PL_copy_term_ref(av+1);
     term_t h    = PL_new_term_ref();
     term_t c    = PL_new_term_ref();

@@ -362,7 +362,8 @@ script; per program in `tmp/vm-guard/base/cmp3.txt` (`cmp.sh`).
     against off, same binary), with more branch misses.  Its tree tests
     list elements two and three levels deep, so a call takes several
     data-dependent dispatches.  Walking consecutive switches in a loop
-    inside one instruction did not help (tried, reverted).  Open.
+    inside one instruction did not help (tried, reverted).  Explained
+    and fixed in §16: the outcomes of a switch shared one indirect jump.
   - `pingpong` (+18% time, 0% instructions) is the same with the flag on
     and off: code layout of the new binary, not selection.
   - Times of programs whose instructions hardly changed scatter by
@@ -370,7 +371,7 @@ script; per program in `tmp/vm-guard/base/cmp3.txt` (`cmp.sh`).
     measure; times only for the larger changes.
 
 Open:
-  - `mu`-like trees (see above).
+  - ~~`mu`-like trees (see above).~~  Done, §16.
   - Rebuild the `sel-stats` counters on top of this, to see which
     avoidable events are left (§8).
   - ~~L1 guards (type tests after the head) as further tree tests.~~
@@ -695,3 +696,57 @@ leaves did handle and that is left: `s13` in `test_headsel.pl`, whose
 16 clauses are split on all five arguments, has its budget used up by
 arguments 1-4 when the first call binds those, so later calls binding
 only argument 5 get a leaf over all clauses.
+
+## 16. Specialised key tests and one dispatch per outcome (2026-12-09)
+
+Where clause selection goes now (callgrind, loop only, mean share of
+the instructions over the 46 programs, `tmp/clause-sel/`): the `S_*`
+supervisors and the index code take 17%, backtracking 6.4%.  The
+largest are `S_HSEL_SWITCH` 3.5%, `S_TRUSTME` 2.5%, `S_LIST` 2.3%,
+`S_HSEL_KEY` 2.0% (23% of `mu`), `deep_backtrack` 2.3% and
+`retry_clause_choice` 2.0%.
+
+`mu`'s trees chain four to six `S_HSEL_KEY` tests per call (see
+`vm_list(rule3/2)`), and each decoded its path depth and the kind of
+its key at run time: 35-70 instructions per test.
+
+  - **Specialised `S_HSEL_KEY`.**  `S_HSEL_KEY1C` ... `S_HSEL_KEY3F`
+    have the same operands, for a path of depth 1-3 and a constant (C)
+    or functor (F) key; `S_HSEL_KEY` remains for a test without key.
+    `emit_key()` picks the instruction; `isHselKeyOp()` covers all
+    seven for the decompiler.  Instructions −0.60% geomean (`mu`
+    −7.0%, `det` −2.3%, `poly_10` −2.2%, `boyer` −1.6%), none worse
+    than +0.2%.
+  - The first version made `mu` 7% *slower* in cycles at 5% fewer
+    instructions (same binary, emitter switched by an environment
+    variable).  Branch misses hardly changed, but indirect mispredicts
+    went from 0.9M to 3.8-6.1M: the compiler had merged the dispatch of
+    the unbound and the matching outcome into one `jmp *`, whose target
+    then depends on the data.  With a distinct empty `asm` statement
+    before each dispatch (`HSEL_DISPATCH_SITE()`), every outcome keeps
+    its own indirect jump and the predictor learns each: 0.75M
+    indirect mispredicts, `mu` 3-7% *faster* than the generic
+    instruction.  Loop time, same binary, all 46 programs: −0.80%
+    geomean (`mu` −4.7%, `nand` −2.7%, `boyer` −2.3%), worst +0.3%.
+  - **One dispatch per outcome everywhere.**  `S_HSEL_SWITCH`
+    (unbound, key in the list, key in the hash, class), the generic
+    `S_HSEL_KEY` and `S_HSEL_CMP_VI`/`VV` (true, false, other) got the
+    same treatment.  Instructions −0.07%.  Loop time against two
+    builds of the baseline: −6.2% and −3.7% geomean.  Per program the
+    two runs differ by up to ±5% (layout of the baseline binary); in
+    both, `fast_mu` (−16%), `tak` (−11..13%), `symbolic`, `prover`,
+    `unify`, `reader` and `simple_analyzer` (−8..12%) gain most, and
+    nothing loses more than `sieve`/`fib` +2..3%.  The counters show the
+    cause, not layout: `tak` (arithmetic guards) has 3.5x fewer
+    indirect mispredicts (30M → 8.6M), `symbolic` 702M → 462M
+    mispredicts in all, each with 8-9% fewer cycles at equal
+    instructions.
+  - The other supervisors already have one dispatch per outcome
+    (`S_LIST`: 5 sites) or only one outcome.
+
+So in this VM a data-dependent choice between successors must be a
+branch to separate dispatches, never a computed target: the
+conditional branches are predicted well, a shared indirect jump is
+not.  This is probably what made `mu` slower in §11 and the derive
+family in §14 (`log10`: equal branch misses, 15% more cycles for a
+chain of switches).  The timings in those sections predate this.

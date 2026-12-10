@@ -175,13 +175,46 @@ hsel_subterm(Word argv, code path)
   return p;
 }
 
+/* hsel_subterm_depth() is hsel_subterm() for a path whose depth is the
+ * constant `depth`, for the specialised forms of S_HSEL_KEY.
+ */
+
+static inline Word
+hsel_subterm_depth(Word argv, code path, int depth)
+{ Word p = argv + HSEL_PATH_ARG(path, 0);
+
+  deRef(p);
+  if ( depth > 1 )
+  { p = argTermP(*p, HSEL_PATH_ARG(path, 1));
+    deRef(p);
+    if ( depth > 2 )
+    { p = argTermP(*p, HSEL_PATH_ARG(path, 2));
+      deRef(p);
+    }
+  }
+
+  return p;
+}
+
 /* S_HSEL_KEY(Path, Key, Unbound, Bound) is a switch on at most one Key
  * (0: none) whose bound classes have the same target.  Unbound holds
  * the targets for an unbound and an attributed variable, Bound the
  * targets for Key and anything else, as two signed offsets of half a
  * code relative to the instruction: the first in the low half.  If a
  * target does not fit (HSEL_PAIR_FITS()), no tree is built.
+ *
+ * S_HSEL_KEY<D><K> are S_HSEL_KEY with the same operands for a path of
+ * depth D and a Key that is a functor (F) or a constant (C).  They avoid
+ * decoding the path depth and the kind of key, which are data-dependent
+ * branches in a single instruction otherwise.  S_HSEL_KEY remains for
+ * a switch without key.  isHselKeyOp() is true for all of them.
  */
+
+#define isHselKeyOp(op) \
+	( (op) == S_HSEL_KEY || \
+	  (op) == S_HSEL_KEY1C || (op) == S_HSEL_KEY1F || \
+	  (op) == S_HSEL_KEY2C || (op) == S_HSEL_KEY2F || \
+	  (op) == S_HSEL_KEY3C || (op) == S_HSEL_KEY3F )
 
 #define HSEL_HALF_BITS	 (SIZEOF_CODE*4)
 #define HSEL_HALF_MASK	 (((code)1<<HSEL_HALF_BITS)-1)

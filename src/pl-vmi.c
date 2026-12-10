@@ -4119,11 +4119,25 @@ all clauses after Next are candidates.  S_HSEL_FAIL fails as S_STATIC
 does if no clause matches.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
+/* The S_HSEL_* instructions give each outcome its own dispatch
+   (indirect jump).  If the compiler merges them, the branch predictor
+   sees a single jump whose target depends on the data and mispredicts
+   it far more often (mu with the specialised S_HSEL_KEY: 4-6x the
+   indirect mispredictions, 7% more cycles at 5% fewer instructions).
+   HSEL_DISPATCH_SITE() puts a distinct empty asm statement in each, so
+   they are not merged.
+*/
+
+#if defined(__GNUC__)
+#define HSEL_DISPATCH_SITE(name) __asm__ volatile("# hsel dispatch " name)
+#else
+#define HSEL_DISPATCH_SITE(name) (void)0
+#endif
+
 VMI(S_HSEL_SWITCH, 0, 2, (CA1_INTEGER, CA1_INTEGER))
 { Code ip = PC-1;
   code path = PC[0];
   const code *tab = ip + (scode)PC[1];
-  scode target;
   Word p;
 
   ARGP = argFrameP(FR, 0);
@@ -4131,54 +4145,55 @@ VMI(S_HSEL_SWITCH, 0, 2, (CA1_INTEGER, CA1_INTEGER))
 
   word w = *p;
   if ( canBind(w) )
-  { target = (scode)tab[isAttVar(w) ? HSEL_TAB_ATTVAR : HSEL_TAB_VAR];
-  } else
-  { word key;
-
-    if ( isTerm(w) )
-      key = functorTerm(w);
-    else if ( isAtom(w) || isTaggedInt(w) )
-      key = w;
-    else
-      key = 0;
-
-    code n = tab[HSEL_TAB_N];
-    code ckey = hselCodeKey(key);	/* 0 if key is 0 or does not fit */
-    if ( ckey )
-    { if ( n & HSEL_HASHED )
-      { const code *e = tab + HSEL_TAB_SLOTS +
-			2*hselSlot(hselTabMult(tab), tab[HSEL_TAB_SHIFT], key);
-	if ( e[0] == ckey )
-	{ target = (scode)e[1];
-	  goto found;
-	}
-      } else
-      { const code *e = tab+HSEL_TAB_KEYS;
-
-	for(size_t i=0, nk=HSEL_NKEYS(n); i<nk; i++, e += 2)
-	{ if ( e[0] == ckey )
-	  { target = (scode)e[1];
-	    goto found;
-	  }
-	}
-      }
-    }
-
-    int cls = 0;			/* see HSEL_C_* */
-    if ( n & HSEL_CLASSES )
-    { switch(tag(w))
-      { case TAG_ATOM:	   cls = isTextAtom(w) ? 0 : 1; break;
-	case TAG_INTEGER:  cls = isInteger(w) ? 2 : 3; break;
-	case TAG_FLOAT:	   cls = 4; break;
-	case TAG_STRING:   cls = 5; break;
-	default:	   cls = 6; break;	/* TAG_COMPOUND */
-      }
-    }
-    target = (scode)tab[HSEL_TAB_CLASS+cls];
+  { PC = ip + (scode)tab[isAttVar(w) ? HSEL_TAB_ATTVAR : HSEL_TAB_VAR];
+    HSEL_DISPATCH_SITE("switch unbound");
+    NEXT_INSTRUCTION;
   }
-found:
 
-  PC = ip + target;
+  word key;
+
+  if ( isTerm(w) )
+    key = functorTerm(w);
+  else if ( isAtom(w) || isTaggedInt(w) )
+    key = w;
+  else
+    key = 0;
+
+  code n = tab[HSEL_TAB_N];
+  code ckey = hselCodeKey(key);	/* 0 if key is 0 or does not fit */
+  if ( ckey )
+  { if ( n & HSEL_HASHED )
+    { const code *e = tab + HSEL_TAB_SLOTS +
+		      2*hselSlot(hselTabMult(tab), tab[HSEL_TAB_SHIFT], key);
+      if ( e[0] == ckey )
+      { PC = ip + (scode)e[1];
+	HSEL_DISPATCH_SITE("switch hashed");
+	NEXT_INSTRUCTION;
+      }
+    } else
+    { const code *e = tab+HSEL_TAB_KEYS;
+
+      for(size_t i=0, nk=HSEL_NKEYS(n); i<nk; i++, e += 2)
+      { if ( e[0] == ckey )
+	{ PC = ip + (scode)e[1];
+	  HSEL_DISPATCH_SITE("switch key");
+	  NEXT_INSTRUCTION;
+	}
+      }
+    }
+  }
+
+  int cls = 0;			/* see HSEL_C_* */
+  if ( n & HSEL_CLASSES )
+  { switch(tag(w))
+    { case TAG_ATOM:	   cls = isTextAtom(w) ? 0 : 1; break;
+      case TAG_INTEGER:  cls = isInteger(w) ? 2 : 3; break;
+      case TAG_FLOAT:	   cls = 4; break;
+      case TAG_STRING:   cls = 5; break;
+      default:	   cls = 6; break;	/* TAG_COMPOUND */
+    }
+  }
+  PC = ip + (scode)tab[HSEL_TAB_CLASS+cls];
   NEXT_INSTRUCTION;
 }
 END_VMI
@@ -4186,25 +4201,87 @@ END_VMI
 VMI(S_HSEL_KEY, 0, 4, (CA1_INTEGER, CA1_INTEGER, CA1_INTEGER, CA1_INTEGER))
 { Code ip = PC-1;
   code key = PC[1];			/* see hselCodeKey(); 0: none */
-  scode target;
 
   ARGP = argFrameP(FR, 0);
   word w = *hsel_subterm(ARGP, PC[0]);
   if ( canBind(w) )
-  { target = isAttVar(w) ? HSEL_PAIR_HI(PC[2]) : HSEL_PAIR_LO(PC[2]);
-  } else if ( key &&
-	      ( isTerm(w) ? functor2code(functorTerm(w)) == key :
-		hselCodeKey(w) == key &&	/* truncated: key type? */
-		(SIZEOF_CODE == SIZEOF_WORD || isAtom(w) || isTaggedInt(w)) ) )
-  { target = HSEL_PAIR_LO(PC[3]);
-  } else
-  { target = HSEL_PAIR_HI(PC[3]);
+  { PC = ip + (isAttVar(w) ? HSEL_PAIR_HI(PC[2]) : HSEL_PAIR_LO(PC[2]));
+    HSEL_DISPATCH_SITE("key unbound");
+    NEXT_INSTRUCTION;
   }
-
-  PC = ip + target;
+  if ( key &&
+       ( isTerm(w) ? functor2code(functorTerm(w)) == key :
+	 hselCodeKey(w) == key &&	/* truncated: key type? */
+	 (SIZEOF_CODE == SIZEOF_WORD || isAtom(w) || isTaggedInt(w)) ) )
+  { PC = ip + HSEL_PAIR_LO(PC[3]);
+    HSEL_DISPATCH_SITE("key match");
+    NEXT_INSTRUCTION;
+  }
+  PC = ip + HSEL_PAIR_HI(PC[3]);
   NEXT_INSTRUCTION;
 }
 END_VMI
+
+/* S_HSEL_KEY<Depth><C|F>: see pl-headsel.h.  `match` tests the
+   dereferenced bound subterm `w` against the key `PC[1]`.  ARGP is
+   not needed by the next instruction: all supervisor instructions set
+   it themselves.
+*/
+
+
+#define HSEL_KEY_SPECIALISED(depth, match) \
+	{ Code ip = PC-1; \
+	  word w = *hsel_subterm_depth(argFrameP(FR, 0), PC[0], depth); \
+	  \
+	  if ( canBind(w) ) \
+	  { PC = ip + (isAttVar(w) ? HSEL_PAIR_HI(PC[2]) : HSEL_PAIR_LO(PC[2])); \
+	    HSEL_DISPATCH_SITE("unbound"); \
+	    NEXT_INSTRUCTION; \
+	  } \
+	  if ( match ) \
+	  { PC = ip + HSEL_PAIR_LO(PC[3]); \
+	    HSEL_DISPATCH_SITE("match"); \
+	    NEXT_INSTRUCTION; \
+	  } \
+	  PC = ip + HSEL_PAIR_HI(PC[3]); \
+	  NEXT_INSTRUCTION; \
+	}
+#define HSEL_MATCH_C (w == hselKeyWord(PC[1]))
+#define HSEL_MATCH_F (isTerm(w) && functor2code(functorTerm(w)) == PC[1])
+
+VMI(S_HSEL_KEY1C, 0, 4, (CA1_INTEGER, CA1_INTEGER, CA1_INTEGER, CA1_INTEGER))
+{ HSEL_KEY_SPECIALISED(1, HSEL_MATCH_C);
+}
+END_VMI
+
+VMI(S_HSEL_KEY1F, 0, 4, (CA1_INTEGER, CA1_INTEGER, CA1_INTEGER, CA1_INTEGER))
+{ HSEL_KEY_SPECIALISED(1, HSEL_MATCH_F);
+}
+END_VMI
+
+VMI(S_HSEL_KEY2C, 0, 4, (CA1_INTEGER, CA1_INTEGER, CA1_INTEGER, CA1_INTEGER))
+{ HSEL_KEY_SPECIALISED(2, HSEL_MATCH_C);
+}
+END_VMI
+
+VMI(S_HSEL_KEY2F, 0, 4, (CA1_INTEGER, CA1_INTEGER, CA1_INTEGER, CA1_INTEGER))
+{ HSEL_KEY_SPECIALISED(2, HSEL_MATCH_F);
+}
+END_VMI
+
+VMI(S_HSEL_KEY3C, 0, 4, (CA1_INTEGER, CA1_INTEGER, CA1_INTEGER, CA1_INTEGER))
+{ HSEL_KEY_SPECIALISED(3, HSEL_MATCH_C);
+}
+END_VMI
+
+VMI(S_HSEL_KEY3F, 0, 4, (CA1_INTEGER, CA1_INTEGER, CA1_INTEGER, CA1_INTEGER))
+{ HSEL_KEY_SPECIALISED(3, HSEL_MATCH_F);
+}
+END_VMI
+
+#undef HSEL_KEY_SPECIALISED
+#undef HSEL_MATCH_C
+#undef HSEL_MATCH_F
 
 /* S_HSEL_CMP_VI(Path, Int, Ord, True/False, Other) and
    S_HSEL_CMP_VV(Path, Path2, Ord, True/False, Other) test an
@@ -4217,26 +4294,29 @@ END_VMI
 
 VMI(S_HSEL_CMP_VI, 0, 5, (CA1_INTEGER, CA1_INTEGER, CA1_INTEGER, CA1_INTEGER, CA1_INTEGER))
 { Code ip = PC-1;
-  scode target;
 
   ARGP = argFrameP(FR, 0);
   word w = *hsel_subterm(ARGP, PC[0]);
   if ( isTaggedInt(w) )
   { int ord = hsel_ord(valInt(w), (sword)(scode)PC[1]);
 
-    target = ( (PC[2]>>ord)&1 ? HSEL_PAIR_LO(PC[3]) : HSEL_PAIR_HI(PC[3]) );
-  } else
-  { target = HSEL_PAIR_LO(PC[4]);
+    if ( (PC[2]>>ord)&1 )
+    { PC = ip + HSEL_PAIR_LO(PC[3]);
+      HSEL_DISPATCH_SITE("cmp_vi true");
+      NEXT_INSTRUCTION;
+    }
+    PC = ip + HSEL_PAIR_HI(PC[3]);
+    HSEL_DISPATCH_SITE("cmp_vi false");
+    NEXT_INSTRUCTION;
   }
 
-  PC = ip + target;
+  PC = ip + HSEL_PAIR_LO(PC[4]);
   NEXT_INSTRUCTION;
 }
 END_VMI
 
 VMI(S_HSEL_CMP_VV, 0, 5, (CA1_INTEGER, CA1_INTEGER, CA1_INTEGER, CA1_INTEGER, CA1_INTEGER))
 { Code ip = PC-1;
-  scode target;
 
   ARGP = argFrameP(FR, 0);
   word w1 = *hsel_subterm(ARGP, PC[0]);
@@ -4244,15 +4324,22 @@ VMI(S_HSEL_CMP_VV, 0, 5, (CA1_INTEGER, CA1_INTEGER, CA1_INTEGER, CA1_INTEGER, CA
   if ( isTaggedInt(w1) && isTaggedInt(w2) )
   { int ord = hsel_ord(valInt(w1), valInt(w2));
 
-    target = ( (PC[2]>>ord)&1 ? HSEL_PAIR_LO(PC[3]) : HSEL_PAIR_HI(PC[3]) );
-  } else
-  { target = HSEL_PAIR_LO(PC[4]);
+    if ( (PC[2]>>ord)&1 )
+    { PC = ip + HSEL_PAIR_LO(PC[3]);
+      HSEL_DISPATCH_SITE("cmp_vv true");
+      NEXT_INSTRUCTION;
+    }
+    PC = ip + HSEL_PAIR_HI(PC[3]);
+    HSEL_DISPATCH_SITE("cmp_vv false");
+    NEXT_INSTRUCTION;
   }
 
-  PC = ip + target;
+  PC = ip + HSEL_PAIR_LO(PC[4]);
   NEXT_INSTRUCTION;
 }
 END_VMI
+
+#undef HSEL_DISPATCH_SITE
 
 #define HSEL_TRY(hkey) \
 	{ ClauseRef cref = code2ptr(ClauseRef, PC[0]); \

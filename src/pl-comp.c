@@ -9345,7 +9345,7 @@ unify_vmi(DECL_LD term_t t, Code bp)
     op = decode(replacedBreak(bp));
   }
 
-  if ( op == S_HSEL_SWITCH || op == S_HSEL_KEY ||
+  if ( op == S_HSEL_SWITCH || isHselKeyOp(op) ||
        op == S_HSEL_CMP_VI || op == S_HSEL_CMP_VV )
     return unify_hsel_vmi(t, op, bp);
 
