@@ -54,11 +54,11 @@
 %   identical.
 
 dif(X,Y) :-
-    ?=(X,Y),
-    !,
-    X \== Y.
-dif(X,Y) :-
-    dif_c_c(X,Y,_).
+    (   dif_unifiable(X, Y, Unifier)
+    ->  Unifier \== [],                     % X == Y
+        new_ornode(Unifier, _)
+    ;   true                                % can never unify
+    ).
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 The constraint is helt in  an   attribute  `dif`. A constrained variable
@@ -88,10 +88,7 @@ The following invariants must hold
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 dif_unifiable(X, Y, Us) :-
-    (    current_prolog_flag(occurs_check, error)
-    ->   catch(unifiable(X,Y,Us), error(occurs_check(_,_),_), false)
-    ;    unifiable(X, Y, Us)
-    ).
+    catch(unifiable(X,Y,Us), error(occurs_check(_,_),_), false).
 
 %!  dif_c_c(+X,+Y,!OrNode)
 %
@@ -105,10 +102,24 @@ dif_c_c(X,Y,OrNode) :-
     (   dif_unifiable(X, Y, Unifier)
     ->  (   Unifier == []
         ->  or_one_fail(OrNode)
+        ;   var(OrNode),
+            \+ get_attr(OrNode, dif, _)
+        ->  new_ornode(Unifier, OrNode)
         ;   dif_c_c_l(Unifier, OrNode)
         )
     ;   or_succeed(OrNode)
     ).
+
+%   new_ornode(+Unifier, +OrNode)
+%
+%   Fast path of dif_c_c_l/2 for a new OrNode: Unifier is in solved
+%   form, so unifying its left and right sides again yields the same
+%   pairs in reverse order.
+
+new_ornode(Unifier, OrNode) :-
+    reverse(Unifier, Pairs),
+    add_ornode_pairs(Pairs, OrNode),
+    put_attr(OrNode, dif, node(Pairs)).
 
 
 %!  dif_c_c_l(+Unifier, +OrNode)
@@ -133,7 +144,10 @@ dif_c_c_l(Unifier, OrNode) :-
     ->  true
     ;   OldPairs = []
     ),
-    append(Unifier, OldPairs, All),
+    (   Unifier == []
+    ->  All = OldPairs
+    ;   append(Unifier, OldPairs, All)
+    ),
     (   All == []
     ->  true                                 % nothing pending
     ;   eqs_lefts_rights(All, Xs, Ys),
@@ -142,6 +156,8 @@ dif_c_c_l(Unifier, OrNode) :-
             remove_ornode_from_pairs(OldPairs, OrNode),
             add_ornode_pairs(NewPairs, OrNode),
             put_attr(OrNode, dif, node(NewPairs))
+        ;   OldPairs == All
+        ->  or_succeed(OrNode, OldPairs)      % OldPairs from the attribute
         ;   or_succeed(OrNode)
         )
     ).
@@ -220,6 +236,13 @@ add_ornode_var2(X,Y,OrNode) :-
 %   through variable dereferencing when eqs_lefts_rights/3 walks the
 %   pending list.
 
+attr_unify_hook(vardif([OrNode-_], []), Other) :-
+    \+ ( var(Other), get_attr(Other, dif, _) ),
+    !,                                      % fast path: a single OrNode
+    (   var(OrNode)
+    ->  or_one_fail(OrNode)
+    ;   true
+    ).
 attr_unify_hook(vardif(V1, V2), Other) :-
     live_ornodes(V1, V2, MyOrNodes),
     (   var(Other),
@@ -259,11 +282,19 @@ recompute_ornodes([O|T]) :-
 or_succeed(OrNode) :-
     (   get_attr(OrNode,dif,Attr)
     ->  Attr = node(Pairs),
-        del_attr(OrNode,dif),
-        OrNode = (-),
-        del_or_dif(Pairs)
+        or_succeed(OrNode, Pairs)
     ;   true
     ).
+
+%   or_succeed(+OrNode, +Pairs)
+%
+%   As or_succeed/1, where Pairs are the pairs of the attribute of
+%   OrNode.
+
+or_succeed(OrNode, Pairs) :-
+    del_attr(OrNode,dif),
+    OrNode = (-),
+    del_or_dif(Pairs).
 
 del_or_dif([]).
 del_or_dif([X=Y|Xs]) :-
@@ -272,7 +303,8 @@ del_or_dif([X=Y|Xs]) :-
     del_or_dif(Xs).
 
 cleanup_dead_nodes(X) :-
-    (   get_attr(X,dif,Attr)
+    (   var(X),
+        get_attr(X,dif,Attr)
     ->  Attr = vardif(V1,V2),
         filter_dead_ors(V1,NV1),
         filter_dead_ors(V2,NV2),

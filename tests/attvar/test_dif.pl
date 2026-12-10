@@ -49,6 +49,13 @@ test_dif :-
 
 :- begin_tests(dif).
 
+test(identical, fail) :-
+	dif(f(X), f(X)).
+test(identical_atomic, fail) :-
+	dif(a, a).
+test(residual, Gs == [dif(A,B)]) :-
+	dif(X, Y),
+	copy_term([X,Y], [A,B], Gs).
 test(1) :-
 	dif(1, A), \+ A = 1.
 test(2) :-
