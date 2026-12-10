@@ -779,3 +779,21 @@ What remains of an `S_LIST_FF` call (~36 instructions) is mostly the
 clause entry shared with `S_TRUSTME` (`TRUST_CLAUSE_PROLOG`: mode,
 clause, local-stack top, stack check, debugger test; ~12) and the
 dereference and type test of the argument.
+
+### 17a. Clause entry without a C stack frame
+
+`TRUST_CLAUSE_AT()` (S_TRUSTME, S_HSEL_*TRUST, S_CALLWRAPPER, ...) and
+`TRUST_CLAUSE_PROLOG()` (S_LIST, S_LIST_FF) called `growLocalSpace()` on
+their cold path, which made GCC give the instruction a C stack frame
+(`sub`/`add %rsp`), and the debugger test was laid out as a taken branch.
+Growing the stack and the debugger's choicepoint now are a tail call to
+`trust_clause_slow`, which for the `S_LIST` variants runs the clause
+from its start.  `S_TRUSTME`'s fast path went from 21 to 17
+instructions.  All 46 programs use fewer instructions: −0.71% geomean
+(det −3.1%, tak −1.6%, boyer −1.4%); loop time −1.4% geomean (noise
+±5%).
+
+Other hot instructions have such frames for their cold paths as well
+(H_VAR, H_NIL, H_ATOM, B_FIRSTVAR, S_STATIC, I_CUT, ...): together the
+entry `sub` costs ~0.8% of the executed instructions, so ~1.6% with the
+`add`.  These are nearly free in cycles; not pursued.

@@ -178,17 +178,22 @@ Virtual machine instruction names.  Prefixes:
 
 #define TRUST_CLAUSE(cref) \
 	TRUST_CLAUSE_AT(cref, 0)
+/* TRUST_CLAUSE_AT() leaves growing the local stack and the debugger's
+   choicepoint to trust_clause_slow.  Without a call on the fast path,
+   the instruction needs no C stack frame.
+*/
 #define TRUST_CLAUSE_AT(cref, skip) \
-	UMODE = uread; \
-	CL    = cref; \
-	lTop  = (LocalFrame)(ARGP + cref->value.clause->variables); \
-	ENSURE_LOCAL_SPACE(LOCAL_MARGIN, THROW_EXCEPTION); \
-	if ( debugstatus.debugging ) \
-	{ newChoice(CHP_DEBUG, FR); \
-	  SAVE_ARGS(cref->value.clause); \
-	} \
-	PC    = cref->value.clause->codes + (skip); \
-	NEXT_INSTRUCTION;
+	{ ClauseRef cref_ = (cref); \
+	  Clause cl_ = cref_->value.clause; \
+	  UMODE = uread; \
+	  CL    = cref_; \
+	  lTop  = (LocalFrame)(ARGP + cl_->variables); \
+	  if ( unlikely(lacksLocalSpace(LOCAL_MARGIN) || \
+			debugstatus.debugging) ) \
+	    VMH_GOTO(trust_clause_slow, cref_, (skip)); \
+	  PC    = cl_->codes + (skip); \
+	  NEXT_INSTRUCTION; \
+	}
 #define TRY_CLAUSE(cref, cond, altpc) \
 	UMODE = uread; \
 	CL    = cref; \
@@ -197,7 +202,7 @@ Virtual machine instruction names.  Prefixes:
 	if ( cond ) \
 	{ Choice ch = newChoice(CHP_JUMP, FR); \
 	  setJumpChoice(ch, altpc); \
-	} else if ( debugstatus.debugging ) \
+	} else if ( unlikely(debugstatus.debugging) ) \
 	{ newChoice(CHP_DEBUG, FR); \
 	} \
 	PC    = cref->value.clause->codes; \
@@ -2905,7 +2910,7 @@ VMI(I_CUT, VIF_BREAK, 0, ())
     NEXT_INSTRUCTION;
 
 #ifdef O_DEBUGGER
-  if ( debugstatus.debugging )
+  if ( unlikely(debugstatus.debugging) )
   { int action;
 
     SAVE_REGISTERS(QID);
@@ -3766,7 +3771,7 @@ VMI(S_STATIC, 0, 0, ())
   { Choice ch = newChoice(CHP_CLAUSE, FR);
     copyClauseChoice(ch->value.clause, chp);
     SAVE_ARGS_CHP(ch, cl->value.clause);
-  } else if ( debugstatus.debugging )
+  } else if ( unlikely(debugstatus.debugging) )
   { newChoice(CHP_DEBUG, FR);
     SAVE_ARGS(cl->value.clause);
   }
@@ -3910,6 +3915,22 @@ and for the last one of a disjunction.
 TBD: get rid of clause-references
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
+/* The slow path of TRUST_CLAUSE_AT() and TRUST_CLAUSE_PROLOG(): lTop
+   is set; grow the local stack if needed, create the debugger's
+   choicepoint and enter the clause at `skip`.
+*/
+
+VMH(trust_clause_slow, 2, (ClauseRef, int), (cref, skip))
+{ ENSURE_LOCAL_SPACE(LOCAL_MARGIN, THROW_EXCEPTION);
+  if ( debugstatus.debugging )
+  { newChoice(CHP_DEBUG, FR);
+    SAVE_ARGS(cref->value.clause);
+  }
+  PC = cref->value.clause->codes + skip;
+  NEXT_INSTRUCTION;
+}
+END_VMH
+
 VMI(S_TRUSTME, 0, 1, (CA1_CLAUSEREF))
 { ClauseRef cref = code2ptr(ClauseRef, *PC++);
 
@@ -4011,28 +4032,19 @@ the clause after it, as indexing in Ciao does.  The instruction is not
 there if a break point replaced it (D_BREAK).
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-/* As TRUST_CLAUSE(), but ARGP is not yet set.  Growing the local stack
-   may shift the stacks, so we dereference argument 0 again into `w`.
+/* As TRUST_CLAUSE(), but ARGP is not yet set and we continue with the
+   work of the first instruction of the clause.  If we must grow the
+   local stack or the debugger is active, trust_clause_slow runs the
+   clause from its start instead.
 */
-#define TRUST_CLAUSE_PROLOG(cref) \
+#define TRUST_CLAUSE_PROLOG(cref, cl) \
 	UMODE = uread; \
 	CL    = cref; \
-	lTop  = (LocalFrame)(argFrameP(FR, 0) + cref->value.clause->variables); \
-	if ( unlikely(lacksLocalSpace(LOCAL_MARGIN)) ) \
-	{ boolex_t rc; \
-	  SAVE_REGISTERS(QID); \
-	  rc = growLocalSpace(LOCAL_MARGIN, ALLOW_SHIFT); \
-	  LOAD_REGISTERS(QID); \
-	  if ( rc != true ) \
-	  { raiseStackOverflow(rc); \
-	    THROW_EXCEPTION; \
-	  } \
-	  deRef2(argFrameP(FR, 0), k); \
-	  w = *k; \
-	} \
-	if ( debugstatus.debugging ) \
-	{ newChoice(CHP_DEBUG, FR); \
-	  SAVE_ARGS(cref->value.clause); \
+	lTop  = (LocalFrame)(argFrameP(FR, 0) + (cl)->variables); \
+	if ( unlikely(lacksLocalSpace(LOCAL_MARGIN) || \
+		      debugstatus.debugging) ) \
+	{ ARGP = argFrameP(FR, 0); \
+	  VMH_GOTO(trust_clause_slow, cref, 0); \
 	}
 
 VMI(S_LIST, 0, 3, (CA1_INTEGER, CA1_CLAUSEREF, CA1_CLAUSEREF))
@@ -4046,11 +4058,12 @@ VMI(S_LIST, 0, 3, (CA1_INTEGER, CA1_CLAUSEREF, CA1_CLAUSEREF))
   if ( isList(w) )
   { cref = code2ptr(ClauseRef, PC[2]);
     if ( PC[0] == 0 )
-    { Code cp = cref->value.clause->codes;
+    { Clause cl = cref->value.clause;
+      Code cp = cl->codes;
       code op = decode(cp[0]);	/* H_RLIST may be fused */
 
       if ( op == H_LIST_FF )
-      { TRUST_CLAUSE_PROLOG(cref);
+      { TRUST_CLAUSE_PROLOG(cref, cl);
 	Word p = argTermP(w, 0);
 	varFrame(FR, cp[1]) = (needsRef(*p) ? makeRefG(p) : *p);
 	p++;
@@ -4059,12 +4072,12 @@ VMI(S_LIST, 0, 3, (CA1_INTEGER, CA1_CLAUSEREF, CA1_CLAUSEREF))
 	PC = cp+3;
 	NEXT_INSTRUCTION;
       } else if ( op == H_RLIST )
-      { TRUST_CLAUSE_PROLOG(cref);
+      { TRUST_CLAUSE_PROLOG(cref, cl);
 	ARGP = argTermP(w, 0);
 	PC = cp+1;
 	NEXT_INSTRUCTION;
       } else if ( op == H_LIST )
-      { TRUST_CLAUSE_PROLOG(cref);
+      { TRUST_CLAUSE_PROLOG(cref, cl);
 	pushArgumentStack(argFrameP(FR, 1));	/* |uread (0) */
 	ARGP = argTermP(w, 0);
 	PC = cp+1;
@@ -4074,10 +4087,11 @@ VMI(S_LIST, 0, 3, (CA1_INTEGER, CA1_CLAUSEREF, CA1_CLAUSEREF))
   } else if ( isNil(w) )
   { cref = code2ptr(ClauseRef, PC[1]);
     if ( PC[0] == 0 )
-    { Code cp = cref->value.clause->codes;
+    { Clause cl = cref->value.clause;
+      Code cp = cl->codes;
 
       if ( cp[0] == encode(H_NIL) )
-      { TRUST_CLAUSE_PROLOG(cref);
+      { TRUST_CLAUSE_PROLOG(cref, cl);
 	ARGP = argFrameP(FR, 1);
 	PC = cp+1;
 	NEXT_INSTRUCTION;
@@ -4113,10 +4127,11 @@ VMI(S_LIST_FF, 0, 2, (CA1_CLAUSEREF, CA1_CLAUSEREF))
   w = *k;
   if ( isList(w) )
   { cref = code2ptr(ClauseRef, PC[1]);
-    Code cp = cref->value.clause->codes;
+    Clause cl = cref->value.clause;
+    Code cp = cl->codes;
 
     DEBUG(CHK_SECURE, assert(decode(cp[0]) == H_LIST_FF));
-    TRUST_CLAUSE_PROLOG(cref);
+    TRUST_CLAUSE_PROLOG(cref, cl);
     Word p = argTermP(w, 0);
     varFrame(FR, cp[1]) = (needsRef(*p) ? makeRefG(p) : *p);
     p++;
@@ -4126,10 +4141,11 @@ VMI(S_LIST_FF, 0, 2, (CA1_CLAUSEREF, CA1_CLAUSEREF))
     NEXT_INSTRUCTION;
   } else if ( isNil(w) )
   { cref = code2ptr(ClauseRef, PC[0]);
-    Code cp = cref->value.clause->codes;
+    Clause cl = cref->value.clause;
+    Code cp = cl->codes;
 
     DEBUG(CHK_SECURE, assert(decode(cp[0]) == H_NIL));
-    TRUST_CLAUSE_PROLOG(cref);
+    TRUST_CLAUSE_PROLOG(cref, cl);
     ARGP = argFrameP(FR, 1);
     PC = cp+1;
     NEXT_INSTRUCTION;
