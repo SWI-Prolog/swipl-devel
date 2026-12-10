@@ -187,6 +187,7 @@ A csymf			"csymf"
 A cumulative		"cumulative"
 A curl			"{}"
 A current		"current"
+A current_prolog_flag	"current_prolog_flag"
 A current_input		"current_input"
 A current_locale	"current_locale"
 A current_output	"current_output"
@@ -211,6 +212,7 @@ A dtbl_reset		"$tbl_reset"
 A dtbl_tnot		"$tbl_tnot"
 A dcall_continuation	"$call_continuation"
 A dcatch		"$catch"
+A dcurrent_prolog_flag	"$current_prolog_flag"
 A dcont			"$cont$"
 A dcut			"$cut"
 A dde_error		"dde_error"
@@ -1162,12 +1164,14 @@ F cputime		0
 F curl			1
 F cut_call		1
 F cut_exit		1
+F current_prolog_flag	2
 F dand			2
 F date			3
 F date			9
 F heartbeat		0
 F dc_call_prolog	0
 F dcall			1
+F dcurrent_prolog_flag	2
 F dcall_continuation	1
 F dcont			3
 F dcut			1

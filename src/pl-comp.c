@@ -4423,6 +4423,35 @@ light_call(Procedure proc)
 }
 
 
+/* The light procedure '$current_prolog_flag'/2 if a call to proc,
+   current_prolog_flag/2, with flag name `key` can be compiled to it:
+   the name is an atom and proc is the system predicate.  The decompiler
+   maps the call back to current_prolog_flag/2.
+*/
+
+static Procedure
+flag_call_procedure(Procedure proc, Word key, Module tm, compileInfo *ci)
+{ GET_LD
+  Definition def = proc->definition;
+  Procedure lproc;
+
+  deRef(key);
+  if ( !isTextAtom(*key) ||
+       !truePrologFlag(PLFLAG_VMI_BUILTIN) ||
+       (isDefinedProcedure(proc) && def->module != MODULE_system) )
+    return NULL;
+
+  if ( ci->islocal )
+  { lproc = lookupBodyProcedure(FUNCTOR_dcurrent_prolog_flag2, tm);
+  } else
+  { lproc = lookupBodyProcedureRef(FUNCTOR_dcurrent_prolog_flag2, tm);
+    addBuffer(&ci->procs, lproc, Procedure);
+  }
+
+  return light_call(lproc) ? lproc : NULL;
+}
+
+
 /* The functor of the goal of catch(Goal, Catcher, Recover) if the call
    can be compiled to I_CALLCATCH, else 0.  Goal must be callable with
    a known predicate: not a variable, a control structure or a module
@@ -4509,6 +4538,7 @@ compileSubClause(Word arg, code call, compileInfo *ci)
   Module tm;				/* lookup module */
   size_t pc0;
   Word catch_goal = NULL;		/* catch/3: its goal */
+  Word flag_key = NULL;			/* current_prolog_flag/2: its key */
 
   deRef(arg);
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -4659,6 +4689,8 @@ appropriate calling instruction.
   pc0 = PC(ci);
   if ( functor == FUNCTOR_catch3 )
     catch_goal = argTermP(*arg, 0);
+  else if ( functor == FUNCTOR_current_prolog_flag2 )
+    flag_key = argTermP(*arg, 0);
   if ( fdef )				/* term: there are arguments */
   { size_t ar = fdef->arity;
 
@@ -4711,8 +4743,13 @@ appropriate calling instruction.
   { functor_t gf;
 
     if ( tm == ci->module )
-    { if ( light_call(proc) )
+    { Procedure lproc;
+
+      if ( light_call(proc) )
       { Output_1(ci, I_CALLLIGHT, ptr2code(proc));
+      } else if ( flag_key &&
+		  (lproc=flag_call_procedure(proc, flag_key, tm, ci)) )
+      { Output_1(ci, I_CALLLIGHT, ptr2code(lproc));
       } else if ( catch_goal && (gf=catch_goal_functor(catch_goal, ci)) )
       { Procedure gproc;
 
@@ -8232,7 +8269,11 @@ level_start:
       case I_DEPART:
       case I_CALLLIGHT:
       case I_CALL:        { Procedure proc = code2ptr(Procedure, XR(*PC++));
-			    BUILD_TERM(proc->definition->functor->functor);
+			    functor_t f = proc->definition->functor->functor;
+
+			    if ( f == FUNCTOR_dcurrent_prolog_flag2 )
+			      f = FUNCTOR_current_prolog_flag2; /* flag_call_procedure() */
+			    BUILD_TERM(f);
 			    pushed++;
 			    continue;
 			  }

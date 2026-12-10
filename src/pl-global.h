@@ -50,6 +50,7 @@
 #define TRIE_STRIPES 256		/* Write locks for concurrent tries */
 #define TABLE_COMPILE_THRESHOLD 32	/* default for the Prolog flag */
 #define MODULE_CACHE_SIZE 8		/* Per thread cache of lookupModule() */
+#define FLAG_CACHE_SIZE 16		/* Per thread cache of lookupFlag() */
 #define MCALL_CACHE_SIZE  4		/* Per thread cache of the meta-call */
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -311,6 +312,7 @@ struct PL_global_data
 
   struct
   { TableWP	table;			/* global (read-only) features */
+    unsigned int generation;		/* invalidate lookupFlag() caches */
 #ifdef O_PLMT
     simpleMutex	shared_mutex;		/* value of shared flags */
 #endif
@@ -894,6 +896,11 @@ struct PL_local_data
 
   struct
   { TableWP	  table;		/* local Prolog flag table */
+    struct				/* see lookupFlag() */
+    { atom_t		   name[FLAG_CACHE_SIZE];
+      struct _prolog_flag *flag[FLAG_CACHE_SIZE];
+      unsigned int	   generation;
+    } cache;
     pl_features_t mask;			/* Masked access to booleans */
     int		  write_attributes;	/* how to write attvars? */
     occurs_check_t occurs_check;	/* Unify and occurs check */

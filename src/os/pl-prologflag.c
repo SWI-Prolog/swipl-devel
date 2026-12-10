@@ -103,6 +103,9 @@ we want to be able to have a lot of flags and don't harm thread_create/3
 too much.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
+#define FLAG_CACHE_INVALIDATE() /* see lookupFlag() */ \
+	ATOMIC_INC(&GD->prolog_flag.generation)
+
 static void setArgvPrologFlag(const char *flag, int argc, char **argv);
 static void setTmpDirPrologFlag(void);
 static void setTZPrologFlag(void);
@@ -119,6 +122,8 @@ static bool set_flag_type(prolog_flag *f, int flags);
 static bool set_flag_atom(prolog_flag *f, atom_t a);
 
 #define PSEUDO_FLAG ((prolog_flag*)true)
+
+static const struct flag_special *find_special_flag(atom_t k);
 
 #define FF_WARN_NOT_ACCESSED 0x0100
 #define FF_ACCESSED          0x0200
@@ -279,7 +284,9 @@ setPrologFlag(const char *name, unsigned int flags, ...)
     f->flags = flags;
     f->oneof = NULL;
     f->pushed = NULL;
+    f->special = find_special_flag(an);
     addNewHTableWP(GD->prolog_flag.table, an, f);
+    FLAG_CACHE_INVALIDATE();
     first_def = true;
   }
 
@@ -1127,9 +1134,41 @@ set_flag_atom(prolog_flag *f, atom_t a)
 #define lookupFlag(ld, key, flags) \
 	LDFUNC(lookupFlag, ld, key, flags)
 
+/* Find the flag `key` for thread `ld` (default the calling thread) in
+   the tables selected by `flags`.
+
+   The calling thread caches lookups in both tables, including failed
+   ones, in LD->prolog_flag.cache.  The cache holds no references and
+   is only accessed by its thread, so a hit needs no synchronisation.
+   GD->prolog_flag.generation invalidates all caches if the flag a name
+   maps to may change: a new global flag, a new local flag of some
+   thread (copy on write, push_prolog_flag/2) or a deleted flag (popping
+   a flag that was absent).  Changing the value of a flag changes the
+   value in the struct, so it needs no invalidation.
+*/
+
 static prolog_flag *
 lookupFlag(DECL_LD PL_local_data_t *ld, atom_t key, unsigned int flags)
 { prolog_flag *f = NULL;
+  unsigned int ci = 0, gen = 0;
+  bool cache = ( (!ld || ld == LD) &&
+		 (flags&(FF_LOCAL|FF_GLOBAL)) == (FF_LOCAL|FF_GLOBAL) );
+
+  if ( cache )
+  { ci = (unsigned int)(indexAtom(key) & (FLAG_CACHE_SIZE-1));
+    gen = LOAD_SEQ_CST(GD->prolog_flag.generation);
+
+    if ( likely(LD->prolog_flag.cache.name[ci] == key &&
+		LD->prolog_flag.cache.generation == gen) )
+    { f = LD->prolog_flag.cache.flag[ci];
+      goto out;
+    }
+    if ( LD->prolog_flag.cache.generation != gen )
+    { memset(LD->prolog_flag.cache.name, 0,
+	     sizeof(LD->prolog_flag.cache.name));
+      LD->prolog_flag.cache.generation = gen;
+    }
+  }
 
 #ifdef O_PLMT
   if ( (flags&FF_LOCAL) )
@@ -1145,6 +1184,12 @@ lookupFlag(DECL_LD PL_local_data_t *ld, atom_t key, unsigned int flags)
   if ( !f && (flags&FF_GLOBAL) )
     f = lookupHTableWP(GD->prolog_flag.table, key);
 
+  if ( cache )
+  { LD->prolog_flag.cache.name[ci] = key;
+    LD->prolog_flag.cache.flag[ci] = f;
+  }
+
+out:
   if ( f )
     accessed_prolog_flag(f, key);
 
@@ -1259,6 +1304,7 @@ new_prolog_flag(DECL_LD term_t value, unsigned int flags)
   prolog_flag *f = allocHeapOrHalt(sizeof(*f));
   f->index = 0;
   f->oneof = NULL;
+  f->special = NULL;
   f->pushed = NULL;
 
   switch( (flags & FT_MASK) )
@@ -1335,12 +1381,590 @@ new_prolog_flag(DECL_LD term_t value, unsigned int flags)
   return f;
 }
 
+		 /*******************************
+		 *	   SPECIAL FLAGS	*
+		 *******************************/
+
+/* Some flags are more than the value in their struct.  Their struct
+   points at a flag_special that is attached when the struct is created
+   (see find_special_flag()):
+
+     - `get`, if not NULL, computes the value.  The value in the struct
+       is not used.
+     - `set`, if not NULL, validates the new value and realises its
+       side effects.  It is called with the value converted to the type
+       `type` of the flag in `v`, which it may modify.  It returns
+       FLAG_SET_STORE to store `v` in the flag, FLAG_SET_DONE if it
+       stored the value itself or `false` on failure.
+     - FS_PSEUDO flags keep their value elsewhere.  `set` is called with
+       `v` set to NULL and the value is not stored.  These flags are
+       never localised.
+*/
+
+#define FLAG_SET_STORE	1
+#define FLAG_SET_DONE	2
+
+#define FS_PSEUDO	0x1
+
+typedef bool (*flag_getter)(Module m, atom_t k, term_t val);
+typedef int  (*flag_setter)(prolog_flag *f, Module m, atom_t k,
+			    term_t value, flag_value *v);
+
+typedef struct flag_special
+{ atom_t	name;			/* name of the flag */
+  int		type;			/* FT_* type `set` expects */
+  flag_getter	get;			/* compute the value */
+  flag_setter	set;			/* validate and act on a new value */
+  unsigned int	flags;			/* FS_* */
+} flag_special;
+
+#define SETRC(g) ((g) ? FLAG_SET_STORE : false)
+#define BOOLV(v) ((v)->a == ATOM_true)
+
+		 /* Getters */
+
+static bool
+fget_character_escapes(Module m, atom_t k, term_t val)
+{ return PL_unify_bool(val, ison(m, M_CHARESCAPE));
+}
+
+static bool
+fget_var_prefix(Module m, atom_t k, term_t val)
+{ return PL_unify_atom(val, m->var_prefix ? codeToAtom(m->var_prefix)
+					   : ATOM_false);
+}
+
+static bool
+fget_double_quotes(Module m, atom_t k, term_t val)
+{ atom_t v;
+
+  if ( ison(m, DBLQ_CHARS) )
+    v = ATOM_chars;
+  else if ( ison(m, DBLQ_ATOM) )
+    v = ATOM_atom;
+  else if ( ison(m, DBLQ_STRING) )
+    v = ATOM_string;
+  else
+    v = ATOM_codes;
+
+  return PL_unify_atom(val, v);
+}
+
+static bool
+fget_back_quotes(Module m, atom_t k, term_t val)
+{ atom_t v;
+
+  if ( ison(m, BQ_STRING) )
+    v = ATOM_string;
+  else if ( ison(m, BQ_CODES) )
+    v = ATOM_codes;
+  else if ( ison(m, BQ_CHARS) )
+    v = ATOM_chars;
+  else
+    v = ATOM_symbol_char;
+
+  return PL_unify_atom(val, v);
+}
+
+static bool
+fget_rational_syntax(Module m, atom_t k, term_t val)
+{ atom_t v;
+
+  switch(m->flags&RAT_MASK)
+  { case RAT_NATURAL: v = ATOM_natural;       break;
+    case RAT_COMPAT:  v = ATOM_compatibility; break;
+    default:	      v = 0; assert(0);
+  }
+
+  return PL_unify_atom(val, v);
+}
+
+static bool
+fget_var_tag(Module m, atom_t k, term_t val)
+{ return PL_unify_atom(val, getVarTagFlag(m->flags));
+}
+
+static bool
+fget_unknown(Module m, atom_t k, term_t val)
+{ atom_t v;
+
+  switch ( getUnknownModule(m) )
+  { case UNKNOWN_ERROR:
+      v = ATOM_error;
+      break;
+    case UNKNOWN_WARNING:
+      v = ATOM_warning;
+      break;
+    case UNKNOWN_FAIL:
+      v = ATOM_fail;
+      break;
+    default:
+      assert(0);
+      return false;
+  }
+
+  return PL_unify_atom(val, v);
+}
+
+#ifdef O_PLMT
+static bool
+fget_system_thread_id(Module m, atom_t k, term_t val)
+{ return PL_unify_integer(val, system_thread_id(NULL));
+}
+#endif
+
+static bool
+fget_debug(Module m, atom_t k, term_t val)
+{ GET_LD
+  return PL_unify_bool_ex(val, debugstatus.debugging);
+}
+
+static bool
+fget_debugger_show_context(Module m, atom_t k, term_t val)
+{ GET_LD
+  return PL_unify_bool_ex(val, debugstatus.showContext);
+}
+
+static bool
+fget_break_level(Module m, atom_t k, term_t val)
+{ int bl = currentBreakLevel();
+
+  if ( bl >= 0 )
+    return PL_unify_integer(val, bl);
+  return false;
+}
+
+static bool
+fget_access_level(Module m, atom_t k, term_t val)
+{ return PL_unify_atom(val, accessLevel());
+}
+
+static bool
+fget_stack_limit(Module m, atom_t k, term_t val)
+{ GET_LD
+  return PL_unify_int64(val, LD->stacks.limit);
+}
+
+		 /* Setters for booleans */
+
+static int
+fset_character_escapes(prolog_flag *f, Module m, atom_t k,
+		      term_t value, flag_value *v)
+{ if ( BOOLV(v) )
+    set(m, M_CHARESCAPE);
+  else
+    clear(m, M_CHARESCAPE);
+
+  return FLAG_SET_STORE;
+}
+
+static int
+fset_debug(prolog_flag *f, Module m, atom_t k, term_t value, flag_value *v)
+{ if ( BOOLV(v) )
+    return SETRC(debugmode(NULL, true, NULL, DBG_ALL));
+  else
+    return SETRC(tracemode(false, NULL) &&
+		 debugmode(NULL, false, NULL, 0));
+}
+
+static int
+fset_debugger_show_context(prolog_flag *f, Module m, atom_t k,
+			  term_t value, flag_value *v)
+{ GET_LD
+  debugstatus.showContext = BOOLV(v);
+  return FLAG_SET_STORE;
+}
+
+#ifdef O_PLMT
+static int
+fset_threads(prolog_flag *f, Module m, atom_t k, term_t value, flag_value *v)
+{ bool val = BOOLV(v);
+
+  if ( val != !!GD->thread.enabled )
+    return SETRC(enableThreads(val));
+  return FLAG_SET_STORE;
+}
+#endif
+
+static int
+fset_tty_control(prolog_flag *f, Module m, atom_t k,
+		term_t value, flag_value *v)
+{ bool val = BOOLV(v);
+
+  if ( val != (f->value.a == ATOM_true) )
+  { if ( !val && ttymodified )
+    { PopTty(Sinput, &ttytab, false);
+    } else if ( val )
+    { setPrologFlagMask(PLFLAG_TTY_CONTROL);
+      PushTty(Sinput, &ttytab, TTY_SAVE);
+    }
+  }
+
+  return FLAG_SET_STORE;
+}
+
+static int
+fset_debug_on_interrupt(prolog_flag *f, Module m, atom_t k,
+		       term_t value, flag_value *v)
+{ return SETRC(enable_debug_on_interrupt(BOOLV(v)));
+}
+
+static int
+fset_protect_static_code(prolog_flag *f, Module m, atom_t k,
+			term_t value, flag_value *v)
+{ if ( !BOOLV(v) && f->value.a == ATOM_true )
+  { GET_LD
+    term_t ex;
+
+    if ( (ex = PL_new_term_ref()) &&
+	 PL_put_atom(ex, ATOM_protect_static_code) )
+      return PL_permission_error("set", "prolog_flag", ex);
+    return false;
+  }
+
+  return FLAG_SET_STORE;
+}
+
+		 /* Setters for atoms */
+
+static int
+fset_double_quotes(prolog_flag *f, Module m, atom_t k,
+		  term_t value, flag_value *v)
+{ return SETRC(setDoubleQuotes(v->a, &m->flags));
+}
+
+static int
+fset_back_quotes(prolog_flag *f, Module m, atom_t k,
+		term_t value, flag_value *v)
+{ return SETRC(setBackQuotes(v->a, &m->flags));
+}
+
+static int
+fset_rational_syntax(prolog_flag *f, Module m, atom_t k,
+		    term_t value, flag_value *v)
+{ return SETRC(setRationalSyntax(v->a, &m->flags));
+}
+
+static int
+fset_var_tag(prolog_flag *f, Module m, atom_t k, term_t value, flag_value *v)
+{ return SETRC(setVarTagFlag(v->a, &m->flags));
+}
+
+static int
+fset_var_prefix(prolog_flag *f, Module m, atom_t k,
+	       term_t value, flag_value *v)
+{ return SETRC(setVarPrefix(value, &v->a, m));
+}
+
+static int
+fset_unknown(prolog_flag *f, Module m, atom_t k, term_t value, flag_value *v)
+{ return SETRC(setUnknown(value, v->a, m));
+}
+
+static int
+fset_unknown_option(prolog_flag *f, Module m, atom_t k,
+		   term_t value, flag_value *v)
+{ return SETRC(setUnknownOption(value, v->a));
+}
+
+static int
+fset_on_error(prolog_flag *f, Module m, atom_t k,
+	     term_t value, flag_value *v)
+{ return SETRC(checkOnError(value, v->a, k));
+}
+
+#define ATOM_SETTER(name, func) \
+	static int \
+	name(prolog_flag *f, Module m, atom_t k, term_t value, flag_value *v) \
+	{ return SETRC(func(v->a)); \
+	}
+
+ATOM_SETTER(fset_write_attributes,	  setWriteAttributes)
+ATOM_SETTER(fset_occurs_check,		  setOccursCheck)
+ATOM_SETTER(fset_incomparable,		  setIncomparable)
+ATOM_SETTER(fset_ill_typed,		  setIllTyped)
+ATOM_SETTER(fset_gc_code,		  setGCCode)
+ATOM_SETTER(fset_access_level,		  setAccessLevelFromAtom)
+ATOM_SETTER(fset_encoding,		  setEncoding)
+ATOM_SETTER(fset_unicode_atoms,		  setUnicodeAtoms)
+ATOM_SETTER(fset_stream_type_check,	  setStreamTypeCheck)
+ATOM_SETTER(fset_file_name_case_handling, setFileNameCaseHandling)
+ATOM_SETTER(fset_autoload,		  setAutoload)
+ATOM_SETTER(fset_table_monotonic,	  setMonotonicMode)
+
+static int
+fset_theme(prolog_flag *f, Module m, atom_t k, term_t value, flag_value *v)
+{ return setTheme(f, v->a) ? FLAG_SET_DONE : false;
+}
+
+#if O_XOS
+static int
+fset_win_file_access_check_flag(prolog_flag *f, Module m, atom_t k,
+			       term_t value, flag_value *v)
+{ return SETRC(set_win_file_access_check(value));
+}
+#endif
+
+		 /* Setters for integers */
+
+/* Get v as size_t, raising a range error if this is not possible */
+static bool
+size_flag(term_t value, flag_value *v, size_t *sz)
+{ if ( v->i < 0 || (uint64_t)v->i > SIZE_MAX )
+    return (int_range_error(value, ATOM_size_t, true),false);
+  *sz = (size_t)v->i;
+  return true;
+}
+
+#ifdef O_ATOMGC
+static int
+fset_agc_margin(prolog_flag *f, Module m, atom_t k,
+	       term_t value, flag_value *v)
+{ size_t sz;
+
+  if ( !size_flag(value, v, &sz) )
+    return false;
+  GD->atoms.margin = sz;
+  return FLAG_SET_STORE;
+}
+#endif
+
+static int
+fset_table_space(prolog_flag *f, Module m, atom_t k,
+		term_t value, flag_value *v)
+{ GET_LD
+  size_t sz;
+
+  if ( !size_flag(value, v, &sz) )
+    return false;
+  if ( !LD->tabling.node_pool )
+    LD->tabling.node_pool = new_alloc_pool("private_table_space", sz);
+  else
+    LD->tabling.node_pool->limit = sz;
+  return FLAG_SET_STORE;
+}
+
+#ifdef O_PLMT
+static int
+fset_shared_table_space(prolog_flag *f, Module m, atom_t k,
+		       term_t value, flag_value *v)
+{ size_t sz;
+
+  if ( !size_flag(value, v, &sz) )
+    return false;
+  if ( !GD->tabling.node_pool )
+  { alloc_pool *pool = new_alloc_pool("shared_table_space", sz);
+    if ( pool && !COMPARE_AND_SWAP_PTR(&GD->tabling.node_pool, NULL, pool) )
+      free_alloc_pool(pool);
+  } else
+    GD->tabling.node_pool->limit = sz;
+  return FLAG_SET_STORE;
+}
+
+static int
+fset_table_update_log_size(prolog_flag *f, Module m, atom_t k,
+			  term_t value, flag_value *v)
+{ if ( v->i < 1 || (uint64_t)v->i > SIZE_MAX/sizeof(tbl_update) )
+    return int_range_error(value, ATOM_size_t, true);
+  return SETRC(tbl_set_update_log_size((size_t)v->i));
+}
+#endif
+
+static int
+fset_table_compile_threshold(prolog_flag *f, Module m, atom_t k,
+			    term_t value, flag_value *v)
+{ GET_LD
+  return SETRC(size_flag(value, v, &LD->table_flags.compile_threshold));
+}
+
+static int
+fset_table_drop_intermediate(prolog_flag *f, Module m, atom_t k,
+			    term_t value, flag_value *v)
+{ GET_LD
+  return SETRC(size_flag(value, v, &LD->table_flags.drop_intermediate));
+}
+
+static int
+fset_stack_limit(prolog_flag *f, Module m, atom_t k,
+		term_t value, flag_value *v)
+{ size_t sz;
+
+  return SETRC(size_flag(value, v, &sz) && set_stack_limit(sz));
+}
+
+static int
+fset_string_stack_tripwire(prolog_flag *f, Module m, atom_t k,
+			  term_t value, flag_value *v)
+{ GET_LD
+
+  if ( v->i < 0 || v->i > UINT_MAX )
+    return int_range_error(value, ATOM_uint, true);
+  LD->fli.string_buffers.tripwire = (unsigned int)v->i;
+  return FLAG_SET_STORE;
+}
+
+static int
+fset_heartbeat(prolog_flag *f, Module m, atom_t k,
+	      term_t value, flag_value *v)
+{ GET_LD
+
+  if ( v->i < 0 )
+    return PL_error(NULL, 0, NULL, ERR_DOMAIN,
+		    ATOM_not_less_than_zero, value);
+  LD->yield.frequency = (v->i+15)/16;
+  return FLAG_SET_STORE;
+}
+
+		 /* Pseudo flags: families stored elsewhere */
+
+static bool
+fget_restraint_flag(Module m, atom_t k, term_t val)
+{ GET_LD
+  return tbl_get_restraint_flag(val, k) == true;
+}
+
+static int
+fset_restraint_flag(prolog_flag *f, Module m, atom_t k,
+		   term_t value, flag_value *v)
+{ GET_LD
+  return SETRC(tbl_set_restraint_flag(value, k));
+}
+
+static bool
+fget_arith_flag_value(Module m, atom_t k, term_t val)
+{ GET_LD
+  return get_arith_flag(val, k) == true;
+}
+
+static int
+fset_arith_flag_value(prolog_flag *f, Module m, atom_t k,
+		     term_t value, flag_value *v)
+{ GET_LD
+  return SETRC(set_arith_flag(value, k));
+}
+
+static bool
+fget_ci_flag(Module m, atom_t k, term_t val)
+{ GET_LD
+  return ci_get_flag(val, k);
+}
+
+static int
+fset_ci_flag(prolog_flag *f, Module m, atom_t k, term_t value, flag_value *v)
+{ GET_LD
+  return SETRC(ci_set_flag(value, k));
+}
+
+static const flag_special restraint_flag =
+{ 0, 0, fget_restraint_flag,   fset_restraint_flag,   FS_PSEUDO };
+static const flag_special arith_flag =
+{ 0, 0, fget_arith_flag_value, fset_arith_flag_value, FS_PSEUDO };
+static const flag_special ci_flag_special =
+{ 0, 0, fget_ci_flag,	      fset_ci_flag,	    FS_PSEUDO };
+
+#define GET(n, t)    { ATOM_ ## n, t, fget_ ## n, NULL }
+#define SET(n, t)    { ATOM_ ## n, t, NULL, fset_ ## n }
+#define GETSET(n, t) { ATOM_ ## n, t, fget_ ## n, fset_ ## n }
+
+static const flag_special special_flags[] =
+{ GETSET(character_escapes,	  FT_BOOL),
+  GETSET(debug,			  FT_BOOL),
+  GETSET(debugger_show_context,	  FT_BOOL),
+#ifdef O_PLMT
+  SET(threads,			  FT_BOOL),
+  GET(system_thread_id,		  FT_INTEGER),
+#endif
+  SET(tty_control,		  FT_BOOL),
+  SET(debug_on_interrupt,	  FT_BOOL),
+  SET(protect_static_code,	  FT_BOOL),
+  GETSET(double_quotes,		  FT_ATOM),
+  GETSET(back_quotes,		  FT_ATOM),
+  GETSET(rational_syntax,	  FT_ATOM),
+  GETSET(var_tag,		  FT_ATOM),
+  GETSET(var_prefix,		  FT_ATOM),
+  GETSET(unknown,		  FT_ATOM),
+  SET(unknown_option,		  FT_ATOM),
+  { ATOM_on_error,   FT_ATOM, NULL, fset_on_error },
+  { ATOM_on_warning, FT_ATOM, NULL, fset_on_error },
+  SET(write_attributes,		  FT_ATOM),
+  SET(occurs_check,		  FT_ATOM),
+  SET(incomparable,		  FT_ATOM),
+  SET(ill_typed,		  FT_ATOM),
+  SET(gc_code,			  FT_ATOM),
+  GETSET(access_level,		  FT_ATOM),
+  SET(encoding,			  FT_ATOM),
+  SET(unicode_atoms,		  FT_ATOM),
+  SET(stream_type_check,	  FT_ATOM),
+  SET(file_name_case_handling,	  FT_ATOM),
+  SET(autoload,			  FT_ATOM),
+  SET(table_monotonic,		  FT_ATOM),
+  SET(theme,			  FT_ATOM),
+#if O_XOS
+  { ATOM_win_file_access_check, FT_ATOM, NULL,
+    fset_win_file_access_check_flag },
+#endif
+  GET(break_level,		  FT_INTEGER),
+#ifdef O_ATOMGC
+  SET(agc_margin,		  FT_INTEGER),
+#endif
+  SET(table_space,		  FT_INTEGER),
+#ifdef O_PLMT
+  SET(shared_table_space,	  FT_INTEGER),
+  SET(table_update_log_size,	  FT_INTEGER),
+#endif
+  SET(table_compile_threshold,	  FT_INTEGER),
+  SET(table_drop_intermediate,	  FT_INTEGER),
+  GETSET(stack_limit,		  FT_INTEGER),
+  SET(string_stack_tripwire,	  FT_INTEGER),
+  SET(heartbeat,		  FT_INTEGER),
+  { 0 }
+};
+
+#undef GET
+#undef SET
+#undef GETSET
+
+/* Find the special handling for the flag named `k`, NULL if there is
+   none.  Called when the struct for a flag is created.
+*/
+
+static const flag_special *
+find_special_flag(atom_t k)
+{ for(const flag_special *s = special_flags; s->name; s++)
+  { if ( s->name == k )
+      return s;
+  }
+
+  if ( tbl_is_restraint_flag(k) )
+    return &restraint_flag;
+  if ( is_arith_flag(k) )
+    return &arith_flag;
+  if ( ci_is_flag(k) )
+    return &ci_flag_special;
+
+  return NULL;
+}
+
+/* Run the setter of f, if any, for the new value v */
+
+static inline int
+run_flag_setter(prolog_flag *f, Module m, atom_t k,
+		term_t value, flag_value *v)
+{ const flag_special *s = f->special;
+
+  if ( s && s->set && s->type == (int)(f->flags&FT_MASK) )
+    return (*s->set)(f, m, k, value, v);
+
+  return FLAG_SET_STORE;
+}
+
 #define set_flag_value(f, m, k, value) \
 	LDFUNC(set_flag_value, f, m, k, value)
 
 static bool
 set_flag_value(DECL_LD prolog_flag *f, Module m, atom_t k, term_t value)
-{ bool rval = true;
+{ flag_value v;
+  int rc;
 
   switch(f->flags & FT_MASK)
   { case FT_BOOL:
@@ -1348,199 +1972,48 @@ set_flag_value(DECL_LD prolog_flag *f, Module m, atom_t k, term_t value)
 
       if ( !PL_get_stdbool_ex(value, &val) )
 	return false;
+      v.a = (val ? ATOM_true : ATOM_false);
+      if ( (rc=run_flag_setter(f, m, k, value, &v)) != FLAG_SET_STORE )
+	return rc;
 
-					/* deal with side-effects */
-      if ( k == ATOM_character_escapes )
-      { if ( val )
-	  set(m, M_CHARESCAPE);
-	else
-	  clear(m, M_CHARESCAPE);
-      } else if ( k == ATOM_debug )
-      { if ( val )
-	{ rval = debugmode(NULL, true, NULL, DBG_ALL);
-	} else
-	{ rval = ( tracemode(false, NULL) &&
-		   debugmode(NULL, false, NULL, 0) );
-	}
-      } else if ( k == ATOM_debugger_show_context )
-      { debugstatus.showContext = val;
-#ifdef O_PLMT
-      } else if ( k == ATOM_threads )
-      { if ( !!val != !!GD->thread.enabled )
-	{ rval = enableThreads(val);
-	  if ( !rval )
-	    break;			/* do not change value */
-	}
-#endif
-      } else if ( k == ATOM_tty_control )
-      { if ( val != (f->value.a == ATOM_true) )
-	{ if ( !val && ttymodified )
-	  { PopTty(Sinput, &ttytab, false);
-	  } else if ( val )
-	  { setPrologFlagMask(PLFLAG_TTY_CONTROL);
-	    PushTty(Sinput, &ttytab, TTY_SAVE);
-	  }
-	}
-      } else if ( k == ATOM_debug_on_interrupt )
-      {	rval = enable_debug_on_interrupt(val);
-      } else if ( k == ATOM_protect_static_code )
-      { if ( val != (f->value.a == ATOM_true) && val == false )
-	{ term_t ex;
-
-	  if ( (ex = PL_new_term_ref()) &&
-	       PL_put_atom(ex, ATOM_protect_static_code) )
-	    return PL_permission_error("set", "prolog_flag", ex),NULL;
-	  return false;
-	}
-      }
-					/* set the flag value */
-      if ( f->index && rval )
+      if ( f->index )
       { if ( val )
 	  setPrologFlagMask(f->index);
 	else
 	  clearPrologFlagMask(f->index);
       }
       lock_shared_value(f);
-      f->value.a = (val ? ATOM_true : ATOM_false);
+      f->value.a = v.a;
       unlock_shared_value(f);
 
       break;
     }
     case FT_ATOM:
-    { atom_t a;
-
-      if ( !PL_get_atom_ex(value, &a) )
+    { if ( !PL_get_atom_ex(value, &v.a) )
 	return false;
 
-      if ( !check_oneof_flag(f->oneof, a, true) )
+      if ( !check_oneof_flag(f->oneof, v.a, true) )
 	return false;
-
-      if ( k == ATOM_double_quotes )
-      { rval = setDoubleQuotes(a, &m->flags);
-      } else if ( k == ATOM_back_quotes )
-      { rval = setBackQuotes(a, &m->flags);
-      } else if ( k == ATOM_rational_syntax )
-      { rval = setRationalSyntax(a, &m->flags);
-      } else if ( k == ATOM_var_tag )
-      { rval = setVarTagFlag(a, &m->flags);
-      } else if ( k == ATOM_var_prefix )
-      { rval = setVarPrefix(value, &a, m);
-      } else if ( k == ATOM_unknown )
-      { rval = setUnknown(value, a, m);
-      } else if ( k == ATOM_unknown_option )
-      { rval = setUnknownOption(value, a);
-      } else if ( k == ATOM_on_error || k == ATOM_on_warning )
-      { rval = checkOnError(value, a, k);
-      } else if ( k == ATOM_write_attributes )
-      { rval = setWriteAttributes(a);
-      } else if ( k == ATOM_occurs_check )
-      { rval = setOccursCheck(a);
-      } else if ( k == ATOM_incomparable )
-      { rval = setIncomparable(a);
-      } else if ( k == ATOM_ill_typed )
-      { rval = setIllTyped(a);
-      } else if ( k == ATOM_gc_code )
-      { rval = setGCCode(a);
-      } else if ( k == ATOM_access_level )
-      { rval = setAccessLevelFromAtom(a);
-      } else if ( k == ATOM_encoding )
-      { rval = setEncoding(a);
-      } else if ( k == ATOM_unicode_atoms )
-      { rval = setUnicodeAtoms(a);
-      } else if ( k == ATOM_stream_type_check )
-      { rval = setStreamTypeCheck(a);
-      } else if ( k == ATOM_file_name_case_handling )
-      { rval = setFileNameCaseHandling(a);
-      } else if ( k == ATOM_autoload )
-      { rval = setAutoload(a);
-      } else if ( k == ATOM_table_monotonic )
-      { rval = setMonotonicMode(a);
-      } else if ( k == ATOM_theme )
-      { return setTheme(f, a);		/* stores the value itself */
-#if O_XOS
-      } else if ( k == ATOM_win_file_access_check )
-      { rval = set_win_file_access_check(value);
-#endif
-      }
-      if ( !rval )
-	return false;
+      if ( (rc=run_flag_setter(f, m, k, value, &v)) != FLAG_SET_STORE )
+	return rc;
 
       lock_shared_value(f);
-      if ( f->value.a != a )
+      if ( f->value.a != v.a )
       { PL_unregister_atom(f->value.a);
-	f->value.a = a;
-	PL_register_atom(a);
+	f->value.a = v.a;
+	PL_register_atom(v.a);
       }
       unlock_shared_value(f);
       break;
     }
     case FT_INTEGER:
-    { int64_t i;
-
-      if ( !PL_get_int64_ex(value, &i) )
+    { if ( !PL_get_int64_ex(value, &v.i) )
 	return false;
-
-#ifdef O_ATOMGC
-      if ( k == ATOM_agc_margin )
-      { if ( i < 0 || i > SIZE_MAX )
-	  return int_range_error(value, ATOM_size_t, true),NULL;
-	GD->atoms.margin = (size_t)i;
-      } else
-#endif
-      if ( k == ATOM_table_space )
-      { if ( i < 0 || i > SIZE_MAX )
-	  return int_range_error(value, ATOM_size_t, true),NULL;
-	if ( !LD->tabling.node_pool )
-	  LD->tabling.node_pool = new_alloc_pool("private_table_space", (size_t)i);
-	else
-	  LD->tabling.node_pool->limit = (size_t)i;
-      }
-#ifdef O_PLMT
-      else if ( k == ATOM_shared_table_space )
-      { if ( i < 0 || i > SIZE_MAX )
-	  return int_range_error(value, ATOM_size_t, true),NULL;
-	if ( !GD->tabling.node_pool )
-	{ alloc_pool *pool = new_alloc_pool("shared_table_space", (size_t)i);
-	  if ( pool && !COMPARE_AND_SWAP_PTR(&GD->tabling.node_pool, NULL, pool) )
-	    free_alloc_pool(pool);
-	} else
-	  GD->tabling.node_pool->limit = (size_t)i;
-      }
-      else if ( k == ATOM_table_update_log_size )
-      { if ( i < 1 || i > SIZE_MAX/sizeof(tbl_update) )
-	  return int_range_error(value, ATOM_size_t, true),NULL;
-	if ( !tbl_set_update_log_size((size_t)i) )
-	  return false;
-      }
-#endif
-      else if ( k == ATOM_table_compile_threshold )
-      { if ( i < 0 || i > SIZE_MAX )
-	  return int_range_error(value, ATOM_size_t, true),NULL;
-	LD->table_flags.compile_threshold = (size_t)i;
-      }
-      else if ( k == ATOM_table_drop_intermediate )
-      { if ( i < 0 || i > SIZE_MAX )
-	  return int_range_error(value, ATOM_size_t, true),NULL;
-	LD->table_flags.drop_intermediate = (size_t)i;
-      }
-      else if ( k == ATOM_stack_limit )
-      { if ( i < 0 || i > SIZE_MAX )
-	  return int_range_error(value, ATOM_size_t, true),NULL;
-	if ( !set_stack_limit((size_t)i) )
-	  return false;
-      } else if ( k == ATOM_string_stack_tripwire )
-      { if ( i < 0 || i > UINT_MAX )
-	  return int_range_error(value, ATOM_uint, true),NULL;
-	LD->fli.string_buffers.tripwire = (unsigned int)i;
-      } else if ( k == ATOM_heartbeat )
-      { if ( i < 0 )
-	  return PL_error(NULL, 0, NULL, ERR_DOMAIN,
-			  ATOM_not_less_than_zero, value),NULL;
-	LD->yield.frequency = (i+15)/16;
-      }
+      if ( (rc=run_flag_setter(f, m, k, value, &v)) != FLAG_SET_STORE )
+	return rc;
 
       lock_shared_value(f);
-      f->value.i = i;
+      f->value.i = v.i;
       unlock_shared_value(f);
       break;
     }
@@ -1568,7 +2041,7 @@ set_flag_value(DECL_LD prolog_flag *f, Module m, atom_t k, term_t value)
       assert(0);
   }
 
-  return rval;
+  return true;
 }
 
 #ifdef O_PLMT
@@ -1587,6 +2060,7 @@ register_local_flag(DECL_LD atom_t k, prolog_flag *f)
   }
 
   addNewHTableWP(LD->prolog_flag.table, k, f);
+  FLAG_CACHE_INVALIDATE();
 }
 #endif
 
@@ -1676,12 +2150,8 @@ set_prolog_flag_unlocked(DECL_LD Module m, atom_t k, term_t value,
     if ( rc == -1 )
       return NULL;
 
-    if ( tbl_is_restraint_flag(k) )
-      return tbl_set_restraint_flag(value, k) ? PSEUDO_FLAG : NULL;
-    if ( is_arith_flag(k) )
-      return set_arith_flag(value, k) ? PSEUDO_FLAG : NULL;
-    if ( ci_is_flag(k) )
-      return ci_set_flag(value, k) ? PSEUDO_FLAG : NULL;
+    if ( f->special && (f->special->flags&FS_PSEUDO) )
+      return (*f->special->set)(f, m, k, value, NULL) ? PSEUDO_FLAG : NULL;
 
     if ( (flags&FF_ISCREATE) && (flags&FF_SHARED) && !f->index )
       set(f, FF_SHARED);
@@ -1701,6 +2171,7 @@ set_prolog_flag_unlocked(DECL_LD Module m, atom_t k, term_t value,
     prolog_flag *f = new_prolog_flag(value, flags);
     if ( f == NULL )
       return NULL;
+    f->special = find_special_flag(k);
 
 #if O_PLMT
     if ( (flags&FF_LOCAL) )
@@ -1708,6 +2179,7 @@ set_prolog_flag_unlocked(DECL_LD Module m, atom_t k, term_t value,
     else
 #endif
       addNewHTableWP(GD->prolog_flag.table, k, f);
+    FLAG_CACHE_INVALIDATE();
 
     return f;
   }
@@ -1956,7 +2428,7 @@ PRED_IMPL("push_prolog_flag", 2, push_prolog_flag, 0)
   } else
   { prolog_flag *nf = new_prolog_flag(value, FT_FROM_VALUE);
     if ( nf )
-    { prolog_flag *absent = allocHeapOrHalt(sizeof(*absent));
+    { nf->special = find_special_flag(k); prolog_flag *absent = allocHeapOrHalt(sizeof(*absent));
       memset(absent, 0, sizeof(*absent));
       absent->flags = FT_INTEGER|FF_PUSH_ABSENT;
       nf->pushed = absent;
@@ -1965,6 +2437,7 @@ PRED_IMPL("push_prolog_flag", 2, push_prolog_flag, 0)
       PL_register_atom(k);
 #else
       addNewHTableWP(GD->prolog_flag.table, k, nf);
+      FLAG_CACHE_INVALIDATE();
       PL_register_atom(k);
 #endif
       rc = true;
@@ -2019,6 +2492,7 @@ PRED_IMPL("pop_prolog_flag", 1, pop_prolog_flag, 0)
     else
 #endif
       deleteHTableWP(GD->prolog_flag.table, k);
+    FLAG_CACHE_INVALIDATE();		/* before freeing f */
     clean_prolog_flag(f);
     freeHeap(f, sizeof(*f));
     PL_unregister_atom(k);
@@ -2095,93 +2569,8 @@ PL_current_prolog_flag(atom_t name, int type, void *value)
 static bool
 unify_prolog_flag_value(DECL_LD Module m, atom_t key,
 			prolog_flag *f, term_t val)
-{ if ( key == ATOM_character_escapes )
-  { return PL_unify_bool(val, ison(m, M_CHARESCAPE));
-  } else if ( key == ATOM_var_prefix )
-  { return PL_unify_atom(val, m->var_prefix ? codeToAtom(m->var_prefix)
-					     : ATOM_false);
-  } else if ( key == ATOM_double_quotes )
-  { atom_t v;
-
-    if ( ison(m, DBLQ_CHARS) )
-      v = ATOM_chars;
-    else if ( ison(m, DBLQ_ATOM) )
-      v = ATOM_atom;
-    else if ( ison(m, DBLQ_STRING) )
-      v = ATOM_string;
-    else
-      v = ATOM_codes;
-
-    return PL_unify_atom(val, v);
-  } else if ( key == ATOM_back_quotes )
-  { atom_t v;
-
-    if ( ison(m, BQ_STRING) )
-      v = ATOM_string;
-    else if ( ison(m, BQ_CODES) )
-      v = ATOM_codes;
-    else if ( ison(m, BQ_CHARS) )
-      v = ATOM_chars;
-    else
-      v = ATOM_symbol_char;
-
-    return PL_unify_atom(val, v);
-  } else if ( key == ATOM_rational_syntax )
-  { atom_t v;
-
-    switch(m->flags&RAT_MASK)
-    { case RAT_NATURAL: v = ATOM_natural;       break;
-      case RAT_COMPAT:  v = ATOM_compatibility; break;
-      default:		v = 0; assert(0);
-    }
-
-    return PL_unify_atom(val, v);
-  } else if ( key == ATOM_var_tag )
-  { return PL_unify_atom(val, getVarTagFlag(m->flags));
-  } else if ( key == ATOM_unknown )
-  { atom_t v;
-
-    switch ( getUnknownModule(m) )
-    { case UNKNOWN_ERROR:
-	v = ATOM_error;
-	break;
-      case UNKNOWN_WARNING:
-	v = ATOM_warning;
-	break;
-      case UNKNOWN_FAIL:
-	v = ATOM_fail;
-	break;
-      default:
-	assert(0);
-	return false;
-    }
-
-    return PL_unify_atom(val, v);
-#ifdef O_PLMT
-  } else if ( key == ATOM_system_thread_id )
-  { return PL_unify_integer(val, system_thread_id(NULL));
-#endif
-  } else if ( key == ATOM_debug )
-  { return PL_unify_bool_ex(val, debugstatus.debugging);
-  } else if ( key == ATOM_debugger_show_context )
-  { return PL_unify_bool_ex(val, debugstatus.showContext);
-  } else if ( key == ATOM_break_level )
-  { int bl = currentBreakLevel();
-
-    if ( bl >= 0 )
-      return PL_unify_integer(val, bl);
-    return false;
-  } else if ( key == ATOM_access_level )
-  { return PL_unify_atom(val, accessLevel());
-  } else if ( key == ATOM_stack_limit )
-  { return PL_unify_int64(val, LD->stacks.limit);
-  } else if ( tbl_is_restraint_flag(key) )
-  { return tbl_get_restraint_flag(val, key) == true;
-  } else if ( is_arith_flag(key) )
-  { return get_arith_flag(val, key) == true;
-  } else if ( ci_is_flag(key) )
-  { return ci_get_flag(val, key);
-  }
+{ if ( unlikely(f->special && f->special->get) )
+    return (*f->special->get)(m, key, val);
 
   switch(f->flags & FT_MASK)
   { case FT_BOOL:
@@ -2296,6 +2685,7 @@ unify_shared_prolog_flag(DECL_LD Module m, atom_t k, prolog_flag *f,
   lock_shared_value(f);
   copy.flags = (f->flags&FT_MASK);
   copy.value = f->value;
+  copy.special = f->special;
   switch(copy.flags)
   { case FT_ATOM:
     case FT_BOOL:
@@ -2482,6 +2872,29 @@ PRED_IMPL("$current_prolog_flag", 5, dcurrent_prolog_flag, PL_FA_NONDETERMINISTI
 { PRED_LD
 
   return pl_prolog_flag5(A1, A2, A3, A4, A5, PL__ctx);
+}
+
+/* '$current_prolog_flag'(+Key, ?Value) is semidet: current_prolog_flag/2
+   for an atom Key.  It is a light predicate (PL_FA_LIGHT): the compiler
+   compiles current_prolog_flag/2 calls with an atom as first argument to
+   I_CALLLIGHT on this predicate (see pl-comp.c).
+*/
+
+static
+PRED_IMPL("$current_prolog_flag", 2, dcurrent_prolog_flag, 0)
+{ PRED_LD
+  atom_t k;
+  prolog_flag *f;
+  Module module = MODULE_parse;
+
+  if ( !PL_get_atom_ex(A1, &k) )
+    return false;
+  if ( !(f = lookupFlag(NULL, k, FF_LOCAL|FF_GLOBAL)) )
+    return false;
+  if ( ison(f, FF_SHARED) )
+    return unify_shared_prolog_flag(module, k, f, A2, 0, 0);
+
+  return unify_prolog_flag_value(module, k, f, A2);
 }
 
 static
@@ -3106,6 +3519,7 @@ BeginPredDefs(prologflag)
   PRED_DEF("create_prolog_flag",   3, create_prolog_flag,   0)
   PRED_DEF("current_prolog_flag",  2, current_prolog_flag,  PL_FA_ISO|NDET)
   PRED_DEF("$current_prolog_flag", 5, dcurrent_prolog_flag, NDET)
+  PRED_DEF("$current_prolog_flag", 2, dcurrent_prolog_flag, PL_FA_LIGHT)
   PRED_DEF("push_prolog_flag",     2, push_prolog_flag,     0)
   PRED_DEF("pop_prolog_flag",      1, pop_prolog_flag,      0)
 EndPredDefs
