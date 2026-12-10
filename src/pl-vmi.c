@@ -2443,31 +2443,43 @@ VMH(i_exit_alerted, 0, (), ())
   }
 #endif /*O_DEBUGGER*/
 
-  VMH_GOTO(exit_continue);
+  VMH_GOTO(exit_continue_alerted);
 }
 END_VMH
 
-VMH(exit_continue, 0, (), ())
-{ if ( (void *)BFR <= (void *)FR )	/* deterministic */
-  { if ( unlikely(ison(FR, FR_WATCHED)) )
-      VMH_GOTO(exit_watched);
-    FR->clause = NULL;			/* leaveDefinition() destroys clause */
-    leaveDefinition(DEF);		/* dynamic pred only */
-    lTop = FR;
-    DEBUG(3, Sdprintf("Deterministic exit of %s, lTop = #%zd\n",
-		      predicateName(FR->predicate), loffset(lTop)));
-  } else
-  { clearLocal(FR, FR_INBOX);
-    if ( unlikely(ison(FR, FR_DET|FR_DETGUARD)) )
-      VMH_GOTO(exit_det_error);
-  }
+/* exit_continue leaves the frame.  It is only reached with LD->alerted
+   zero, so the profiler is not active (it sets ALERT_PROFILE).  Paths
+   that may run with the profiler active use exit_continue_alerted.
+*/
 
-  RETURN_TO_PARENT();
+#define EXIT_CONTINUE_LEAVE() \
+	do \
+	{ if ( (void *)BFR <= (void *)FR )	/* deterministic */ \
+	  { if ( unlikely(ison(FR, FR_WATCHED)) ) \
+	      VMH_GOTO(exit_watched); \
+	    FR->clause = NULL;	/* leaveDefinition() destroys clause */ \
+	    leaveDefinition(DEF);	/* dynamic pred only */ \
+	    lTop = FR; \
+	  } else \
+	  { clearLocal(FR, FR_INBOX); \
+	    if ( unlikely(ison(FR, FR_DET|FR_DETGUARD)) ) \
+	      VMH_GOTO(exit_det_error); \
+	  } \
+	  RETURN_TO_PARENT(); \
+	} while(0)
+
+VMH(exit_continue, 0, (), ())
+{ EXIT_CONTINUE_LEAVE();
+  NEXT_INSTRUCTION;
+}
+END_VMH
+
+VMH(exit_continue_alerted, 0, (), ())
+{ EXIT_CONTINUE_LEAVE();
 #ifdef O_PROFILE
   if ( unlikely(LD->profile.active) )
     VMH_GOTO(exit_profile);
 #endif
-
   NEXT_INSTRUCTION;
 }
 END_VMH
@@ -8034,7 +8046,7 @@ VMH(debug_exit_continue, 1, (int), (action))
     BFR = BFR->parent;
   }
 
-  VMH_GOTO(exit_continue);
+  VMH_GOTO(exit_continue_alerted);
 }
 END_VMH
 
