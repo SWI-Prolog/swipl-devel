@@ -4423,6 +4423,37 @@ light_call(Procedure proc)
 }
 
 
+/* The functor of the goal of catch(Goal, Catcher, Recover) if the call
+   can be compiled to I_CALLCATCH, else 0.  Goal must be callable with
+   a known predicate: not a variable, a control structure or a module
+   qualified goal.  A transparent predicate meta-calls Goal in its
+   context module, so it needs the normal call.
+*/
+
+static functor_t
+catch_goal_functor(Word g, compileInfo *ci)
+{ GET_LD
+
+  if ( !truePrologFlag(PLFLAG_VMI_BUILTIN) ||
+       !ci->procedure ||
+       ison(ci->procedure->definition, P_TRANSPARENT) )
+    return 0;
+
+  deRef(g);
+  if ( isTerm(*g) )
+  { functor_t f = functorTerm(*g);
+
+    if ( ison(valueFunctor(f), CONTROL_F) || f == FUNCTOR_colon2 )
+      return 0;
+    return f;
+  }
+  if ( isTextAtom(*g) && *g != ATOM_cut )
+    return lookupFunctorDef(word2atom(*g), 0);
+
+  return 0;
+}
+
+
 Procedure
 lookupBodyProcedure(functor_t functor, Module tm)
 { GET_LD
@@ -4477,6 +4508,7 @@ compileSubClause(Word arg, code call, compileInfo *ci)
   Procedure proc;
   Module tm;				/* lookup module */
   size_t pc0;
+  Word catch_goal = NULL;		/* catch/3: its goal */
 
   deRef(arg);
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -4625,6 +4657,8 @@ appropriate calling instruction.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
   pc0 = PC(ci);
+  if ( functor == FUNCTOR_catch3 )
+    catch_goal = argTermP(*arg, 0);
   if ( fdef )				/* term: there are arguments */
   { size_t ar = fdef->arity;
 
@@ -4674,9 +4708,21 @@ appropriate calling instruction.
     }
   } else
 #endif
-  { if ( tm == ci->module )
+  { functor_t gf;
+
+    if ( tm == ci->module )
     { if ( light_call(proc) )
       { Output_1(ci, I_CALLLIGHT, ptr2code(proc));
+      } else if ( catch_goal && (gf=catch_goal_functor(catch_goal, ci)) )
+      { Procedure gproc;
+
+	if ( ci->islocal )
+	{ gproc = lookupBodyProcedure(gf, tm);
+	} else
+	{ gproc = lookupBodyProcedureRef(gf, tm);
+	  addBuffer(&ci->procs, gproc, Procedure);
+	}
+	Output_2(ci, I_CALLCATCH, ptr2code(proc), ptr2code(gproc));
       } else
       { Output_1(ci, call, ptr2code(proc));
 	if ( call == I_DEPART &&
@@ -8186,6 +8232,12 @@ level_start:
       case I_DEPART:
       case I_CALLLIGHT:
       case I_CALL:        { Procedure proc = code2ptr(Procedure, XR(*PC++));
+			    BUILD_TERM(proc->definition->functor->functor);
+			    pushed++;
+			    continue;
+			  }
+      case I_CALLCATCH:   { Procedure proc = code2ptr(Procedure, XR(*PC++));
+			    PC++;		/* goal procedure */
 			    BUILD_TERM(proc->definition->functor->functor);
 			    pushed++;
 			    continue;

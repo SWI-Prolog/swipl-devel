@@ -1990,6 +1990,91 @@ VMI(I_CALL, VIF_BREAK, 1, (CA1_LPROC))
 END_VMI
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+I_CALLCATCH catch3proc goalproc: call catch(Goal, Catcher, Recover),
+where the compiler knows the procedure of Goal.  The three arguments are
+pushed as for I_CALL.
+
+If the engine is not alerted and catch3proc is the system catch/3, we
+build the state catch/3 builds itself: its frame, running the catch/3
+clause, with the CHP_CATCH choicepoint, and call goalproc in it, with
+the goal returning to I_EXITCATCH.  We do not qualify Goal and Recover
+(S_MQUAL): catch/3 is transparent, so the context module of its frame
+is that of the caller, and Recover runs in that module (but see
+b_throw_resume).  A transparent Goal gets the same context module.
+Otherwise, behave as I_CALL catch3proc.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+VMI(I_CALLCATCH, VIF_BREAK, 2, (CA1_LPROC, CA1_LPROC))
+{ Procedure cproc = code2ptr(Procedure, PC[0]);
+  Procedure gproc = code2ptr(Procedure, PC[1]);
+  Definition catch3 = PROCEDURE_catch3->definition;
+  LocalFrame cfr = lTop;
+  Definition gdef;
+  Word gp;
+
+  PC += 2;
+  if ( unlikely(LD->alerted ||
+		cproc->definition != catch3 ||
+		!hasLocalSpace(2*LOCAL_MARGIN)) )
+    VMH_GOTO(i_callcatch_slow, cproc);
+
+  gdef = gproc->definition;
+  gp = argFrameP(cfr, 0);
+  deRef(gp);
+  if ( isTerm(*gp) )
+  { if ( unlikely(functorTerm(*gp) != gdef->functor->functor) )
+      VMH_GOTO(i_callcatch_slow, cproc);
+  } else if ( unlikely(!isAtom(*gp) || gdef->functor->arity != 0) )
+  { VMH_GOTO(i_callcatch_slow, cproc);
+  }
+
+  { Clause cl = catch3->impl.clauses.first_clause->value.clause;
+    LocalFrame gfr;
+
+    setNextFrameFlags(cfr, FR);
+    open_call_frame(cfr, FR, catch3, PC);
+    cfr->clause = catch3->impl.clauses.first_clause;
+    environment_frame = FR = cfr;
+    LD->statistics.inferences++;
+    lTop = (LocalFrame)argFrameP(cfr, cl->variables);
+    newChoice(CHP_CATCH, cfr);
+					/* the goal frame */
+    gfr = lTop;
+    if ( isTerm(*gp) )
+    { Word args = argTermP(*gp, 0);
+      Word ap = argFrameP(gfr, 0);
+      size_t arity = gdef->functor->arity;
+
+      for(; arity-- > 0; ap++, args++)
+	*ap = linkValI(args);
+    }
+    PC = findCatchExit()-1;		/* I_EXITCATCH */
+    DEF = gdef;
+    setNextFrameFlags(gfr, cfr);
+    open_call_frame(gfr, cfr, DEF, PC);
+    environment_frame = FR = gfr;
+  }
+
+  VMH_GOTO(depart_or_retry_continue);
+}
+END_VMI
+
+VMH(i_callcatch_slow, 1, (Procedure), (cproc))
+{ LocalFrame nfr = lTop;
+
+  setNextFrameFlags(nfr, FR);
+  DEF = cproc->definition;
+  open_call_frame(nfr, FR, DEF, PC);
+  environment_frame = FR = nfr;
+
+  if ( unlikely(!hasLocalSpace(LOCAL_MARGIN)) )
+    VMH_GOTO(normal_call_grow);
+
+  VMH_GOTO(depart_or_retry_continue);
+}
+END_VMH
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 I_CALLLIGHT: call a light foreign predicate (P_LIGHT, see PL_FA_LIGHT).
 
 If the engine is not alerted (no debugger, profiler, coverage, signals,
@@ -6323,15 +6408,25 @@ VMH(b_throw_resume, 2, (term_t, Stack), (catchfr_ref, outofstack))
     lTop = (LocalFrame) argFrameP(FR, 3); /* above the catch/3 */
     if ( (w=uncachableException(exception_term)) )
     { Word p = gTop;
+      Word rp = argFrameP(FR, 2);
 
-      if ( !has_emergency_space(&LD->stacks.global, 3*sizeof(word)) )
+      if ( !has_emergency_space(&LD->stacks.global, 6*sizeof(word)) )
 	fatalError("Cannot wrap abort exception\n");
 
       argFrame(lTop, 0) = consCompound(p);
       p[0] = FUNCTOR_drecover_and_rethrow2;
-      p[1] = argFrame(FR, 2);
       p[2] = w;
-      gTop = p+3;
+      deRef(rp);
+      if ( hasFunctor(*rp, FUNCTOR_colon2) )
+      { p[1] = argFrame(FR, 2);
+	gTop = p+3;
+      } else				/* I_CALLCATCH: not qualified */
+      { p[1] = consCompound(p+3);
+	p[3] = FUNCTOR_colon2;
+	p[4] = contextModule(FR)->name;
+	p[5] = argFrame(FR, 2);
+	gTop = p+6;
+      }
     } else
     { argFrame(lTop, 0) = argFrame(FR, 2);  /* copy recover goal */
     }

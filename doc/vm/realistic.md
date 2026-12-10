@@ -44,6 +44,33 @@ abolish of a pinned procedure (a procedure that becomes *undefined*
 must also invalidate: calling it raises an existence error rather
 than resolving through the import modules).
 
+## Done: I_CALLCATCH
+
+`catch(p(1), _, true)` cost 921 instructions over the loop against 95
+for `p(1)`: qualifying Goal and Recover (`S_MQUAL`, `S_LMQUAL`, about
+200, plus GC of the `:/2` terms) and stripping them again in the
+meta-call (130), the meta-call itself (130) and the catch/3 VMIs (90).
+The compiler now emits `I_CALLCATCH catch3proc goalproc` if Goal is a
+call to a known predicate (not a variable, control structure or
+qualified goal) in a predicate that is not transparent.  It builds the
+catch/3 frame, clause and `CHP_CATCH` choicepoint and calls goalproc
+returning to `I_EXITCATCH`.  Goal and Recover stay unqualified: catch/3
+is transparent, so its context module is that of the caller.  Only
+`b_throw_resume` must qualify Recover when wrapping it in
+`'$recover_and_rethrow'/2`.  Alerted (debugger, profiler, ...) it is a
+plain call of catch/3.
+
+| 3M iterations | seconds |
+|---|---:|
+| `p(1)` | 0.020 |
+| `catch(p(1), _, true)` before | 0.109 |
+| `catch(p(1), _, true)` I_CALLCATCH | 0.044 |
+
+A catch/3 around a control structure still meta-calls a temporary
+clause: 3440 instructions over the loop for `catch((p(1),p(1)),_,true)`.
+With the flag `compile_meta_arguments` set to `control`, the conjunction
+becomes an aux predicate, a known goal for I_CALLCATCH: 394.
+
 ## Measured and not pursued
 
 * **Hazard-pointer barriers.**  Every hash-table lookup

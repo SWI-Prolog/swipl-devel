@@ -54,7 +54,8 @@ test_call :-
 		    snip,
 		    no_autoload,
 		    setup_call_cleanup,
-		    catch
+		    catch,
+		    compiled_catch
 		  ]).
 
 :- begin_tests(call1).
@@ -463,3 +464,54 @@ t2(X) :- catch(t3, f(2,1), X = 2).
 t3 :- throw(f(_,2)).
 
 :- end_tests(catch).
+
+:- begin_tests(compiled_catch).
+
+% A compiled catch/3 whose goal is a known predicate calls the goal
+% directly (I_CALLCATCH).  The goal and recover handler are not module
+% qualified; they run in the context module of the caller.  The clauses
+% are added to fresh modules, so the recover handlers are not visible
+% from this module.
+
+cc_module(M) :-
+	gensym(test_compiled_catch_, M),
+	assertz(M:(t(X) :- catch(g, E, r(E, X)))),
+	assertz(M:(g :- throw(oops))),
+	assertz(M:r(E, rec(E))),
+	assertz(M:(nd(L) :- findall(X, catch(between(1, 3, X), _, true), L))),
+	assertz(M:(ctx(C) :- catch(context_module(C), _, true))),
+	assertz(M:(undef(PI) :-
+		       catch(undefined_cc(_),
+			     error(existence_error(procedure, PI), _),
+			     true))),
+	assertz(M:(det :- catch(true, _, true))),
+	assertz(M:(exit :- catch(thread_exit(done), _, r))),
+	assertz(M:(r :- assertz(ran))).
+
+test(recover, X == rec(oops)) :-
+	cc_module(M),
+	call(M:t(X)).
+test(nondet, L == [1,2,3]) :-
+	cc_module(M),
+	call(M:nd(L)).
+test(transparent, C == M) :-
+	cc_module(M),
+	call(M:ctx(C)).
+test(det, Catcher == exit) :-
+	cc_module(M),
+	setup_call_catcher_cleanup(true, M:det, Catcher, true).
+test(undefined, PI == M:undefined_cc/1) :-
+	cc_module(M),
+	call(M:undef(PI)).
+test(decompile, Body =@= catch(g, E, r(E, X))) :-
+	cc_module(M),
+	clause(M:t(X), Body).
+test(unwind, [ condition(current_prolog_flag(threads, true)),
+	       Status == exited(done)
+	     ]) :-
+	cc_module(M),
+	thread_create(M:exit, Id),
+	thread_join(Id, Status),
+	once(M:ran).
+
+:- end_tests(compiled_catch).
