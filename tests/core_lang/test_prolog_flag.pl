@@ -526,7 +526,9 @@ test(unify, fail) :-
     cf_get(world).
 test(undefined, fail) :-
     cf_undefined.
-test(thread_local, V == local) :-
+test(thread_local, [ condition(current_prolog_flag(threads, true)),
+                     V == local
+                   ]) :-
     set_prolog_flag(test_compiled_flag_call, global),
     in_thread(( set_prolog_flag(test_compiled_flag_call, local),
                 cf_get(V)
@@ -544,7 +546,9 @@ test(cache_push_pop, [V0,V1,V2] == [none,pushed,none]) :-
     flag_or_none(V1),
     pop_prolog_flag(test_compiled_flag_pushed),
     flag_or_none(V2).
-test(cache_localise, [V0,V1] == [global,local]) :-
+test(cache_localise, [ condition(current_prolog_flag(threads, true)),
+                       [V0,V1] == [global,local]
+                     ]) :-
     set_prolog_flag(test_compiled_flag_call, global),
     in_thread(( cf_get(V0),
                 set_prolog_flag(test_compiled_flag_call, local),
