@@ -46,6 +46,7 @@ meta-calling. Please define a test-set for each predicate.
 test_call :-
 	run_tests([ call1,
 		    apply,
+		    forall,
 		    callN,
 		    cross_module_call,
 		    at2,
@@ -85,6 +86,39 @@ test(error, error(type_error(callable, 1))) :-
 	apply(1, [a,b]).
 
 :- end_tests(apply).
+
+:- begin_tests(forall).
+
+% forall/2 compiles a control structure Action once (see boot/apply.pl)
+
+test(conj) :-
+	forall(member(X-Y, [1-1,2-2]), (Z = X, Z == Y)).
+test(conj, fail) :-
+	forall(member(X-Y, [1-1,2-3]), (Z = X, Z == Y)).
+test(if_then_else) :-
+	forall(member(X, [1,2]), (X == 1 -> true ; X == 2)).
+test(disj, fail) :-
+	forall(member(X, [1,2]), (X == 1 ; X == 3)).
+test(not) :-
+	forall(member(X, [1,2]), \+ X == 3).
+test(cut) :-
+	forall(member(X, [1,2,3]), (X > 0, !)).
+test(var_goal) :-
+	forall(member(G, [true,(true,true)]), (G, true)).
+test(qualified) :-
+	forall(member(X, [a]), lists:(append([X], [], [X]), true)).
+test(side_effects, L == [1,2,3]) :-
+	nb_setval(fa_l, []),
+	forall(member(X, [1,2,3]),
+	       ( nb_getval(fa_l, L0), append(L0, [X], L1), nb_setval(fa_l, L1) )),
+	nb_getval(fa_l, L).
+test(invalid_unreached) :-
+	forall(fail, (true, 1)).
+test(invalid, throws(error(type_error(callable, (true,1)),
+			   context('$apply':forall/2, _)))) :-
+	forall(true, (true, 1)).
+
+:- end_tests(forall).
 
 
 :- begin_tests(callN).

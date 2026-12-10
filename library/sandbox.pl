@@ -1107,6 +1107,7 @@ safe_meta('$syspreds':call_with_depth_limit(0,*,*)).
 safe_meta('$syspreds':undo(0)).
 safe_meta(^(*,0)).
 safe_meta(\+(0)).
+safe_meta('$apply':forall(0,0)).
 safe_meta(call(0)).
 safe_meta(call(1,*)).
 safe_meta(call(2,*,*)).
