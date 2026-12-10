@@ -107,6 +107,41 @@ test(remove, Removed == [false]) :-
 
 ok.
 
+% Inside sig_atomic/1 the signal stays pending and calls do not keep
+% trying to handle it.  It must be handled as soon as the section ends.
+test(after_atomic, [In-After == false-true]) :-
+    nb_setval(test_signals_v2, false),
+    thread_self(Me),
+    sig_atomic(( thread_signal(Me, nb_setval(test_signals_v2, true)),
+		 numlist(1, 10, L), sum_list(L, _),
+		 nb_getval(test_signals_v2, In))),
+    ok,
+    nb_getval(test_signals_v2, After).
+
+% The GC signals are not blocked by sig_atomic/1.  Without a gc thread,
+% the global clause GC runs from SIG_CLAUSE_GC in the section.
+test(cgc_in_atomic,
+     [ setup(stop_gc_thread(Old)),
+       cleanup(set_prolog_gc_thread(Old)),
+       true(C1 > C0)
+     ]) :-
+    sig_atomic(( statistics(cgc, C0),
+		 churn(50_000),
+		 statistics(cgc, C1))).
+
+:- dynamic test_signals_dyn/1.
+
+churn(0) :- !.
+churn(N) :-
+    assertz(test_signals_dyn(N)),
+    retract(test_signals_dyn(N)),
+    N1 is N-1,
+    churn(N1).
+
+stop_gc_thread(Old) :-
+    current_prolog_flag(gc_thread, Old),
+    set_prolog_gc_thread(false).
+
 test(backtrack, X == 42) :-
     b_setval(test_signals_v1, 0),
     thread_self(Me),

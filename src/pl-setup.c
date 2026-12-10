@@ -484,6 +484,23 @@ is_fatal_signal(int sig)
   return false;
 }
 
+/* The GC signals are handled in a critical section (sig_atomic/1,
+ * loading a file, cleanup handlers): the section only blocks signals
+ * that may abandon it, such as ^C, timeouts and thread signals.
+ */
+
+static bool
+is_gc_signal(int sig)
+{ return ( sig == SIG_GC ||
+	   sig == SIG_CLAUSE_GC ||
+	   sig == SIG_TUNE_GC ||
+	   sig == SIG_TRACE_GC
+#ifdef SIG_ATOM_GC
+	   || sig == SIG_ATOM_GC
+#endif
+	 );
+}
+
 
 void
 dispatch_signal(int sig, int sync)
@@ -536,7 +553,8 @@ dispatch_signal(int sig, int sync)
 	       sig, signal_name(sig), LD->gc.stats.totals.collections);
   }
 
-  if ( (LD->critical || (ison(sh, PLSIG_SYNC) && !sync))
+  if ( ((LD->critical && !is_gc_signal(sig)) ||
+	(ison(sh, PLSIG_SYNC) && !sync))
        && sh->handler != PL_interrupt
        && !is_fatal_signal(sig)	)
   { PL_raise(sig);			/* wait for better times! */
@@ -839,47 +857,6 @@ agc_handler(int sig)
   else if ( localSweepWanted() )
     considerLocalSweep();
 }
-
-/* SIG_ATOM_GC in a critical section such as sig_atomic/1, which notably
- * runs load_files/2.  The local sweep calls no Prolog, so we do it now.
- * Otherwise the signal remains pending until the section ends, which
- * makes every call take the slow path and every new local atom raise
- * the signal again.  Global AGC may print messages, so it must wait.
- */
-
-/* SIG_CLAUSE_GC in a critical section.  The local clause GC calls no
- * Prolog unless there is an event hook for erased clauses.  If it cannot
- * run, we postpone it.  The global clause GC must wait, so without a gc
- * thread the signal remains pending if there are dirty predicates.
- */
-
-#define criticalClauseGC(_) LDFUNC(criticalClauseGC, _)
-static void
-criticalClauseGC(DECL_LD)
-{ if ( localClauseGCDue() )
-  { if ( hasEventHook(PLEV_ERASED_CLAUSE) )
-      postponeLocalClauseGC();
-    else
-      localClauseGC();
-  }
-  if ( gcByGCThread() || GD->procedures.dirty->size == 0 )
-  { WSIGMASK_CLEAR(LD->signal.pending, SIG_CLAUSE_GC);
-    updateAlerted(LD);
-  }
-}
-
-#define criticalAtomGC(_) LDFUNC(criticalAtomGC, _)
-static void
-criticalAtomGC(DECL_LD)
-{ if ( AGC_wanted() && !gcByGCThread() )
-    return;
-
-  WSIGMASK_CLEAR(LD->signal.pending, SIG_ATOM_GC);
-  if ( !gc_status.blocked && localSweepWanted() )
-    considerLocalSweep();
-  updateAlerted(LD);
-}
-
 
 static void
 gc_handler(int sig)
@@ -1320,15 +1297,35 @@ handleSignals(DECL_LD)
   if ( (done=handleSigInt()) )
     return done;
 #endif
-  if ( LD->critical )
-  { if ( WSIGMASK_ISSET(LD->signal.pending, SIG_ATOM_GC) )
-      criticalAtomGC();
-    if ( WSIGMASK_ISSET(LD->signal.pending, SIG_CLAUSE_GC) )
-      criticalClauseGC();
+  if ( LD->critical )			/* only the GC signals */
+  { static const int gc_signals[] =
+    { SIG_GC, SIG_CLAUSE_GC, SIG_TUNE_GC, SIG_TRACE_GC,
+#ifdef SIG_ATOM_GC
+      SIG_ATOM_GC,
+#endif
+    };
+
+    for(size_t j=0; j<sizeof(gc_signals)/sizeof(gc_signals[0]); j++)
+    { int sig = gc_signals[j];
+
+      if ( WSIGMASK_ISSET(LD->signal.pending, sig) )
+      { WSIGMASK_CLEAR(LD->signal.pending, sig);
+	done++;
+	dispatch_signal(sig, true);
+	if ( exception_term )
+	  return -1;
+      }
+    }
+					/* the others wait for the end */
+    if ( is_signalled() )		/* of the section, which sets */
+      alertSignal(LD, false);		/* ALERT_SIGNAL again */
+    else if ( done )
+      updateAlerted(LD);
     DEBUG(MSG_THREAD_SIGNAL,
-	  Sdprintf("[%d]: ignoring signal (critical = %d)\n",
-		   PL_thread_self(), LD->critical));
-    return 0;
+	  if ( is_signalled() )
+	    Sdprintf("[%d]: delaying signals (critical = %d)\n",
+		     PL_thread_self(), LD->critical));
+    return done;
   }
 
   for(i=0; i<SIGMASK_WORDS; i++)
@@ -1406,8 +1403,12 @@ startCritical(DECL_LD)
 
 bool
 endCritical(DECL_LD)
-{ if ( --LD->critical == 0 && LD->alerted && exception_term )
-    return false;
+{ if ( --LD->critical == 0 )
+  { if ( is_signalled() )
+      alertSignal(LD, true);		/* see handleSignals() */
+    if ( LD->alerted && exception_term )
+      return false;
+  }
 
   return true;
 }
