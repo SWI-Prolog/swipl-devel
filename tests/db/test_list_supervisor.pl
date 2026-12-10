@@ -100,11 +100,12 @@ test(partial_list, [nondet, N == 2]) :-
     len_ff([a|T], N),
     T = [_].
 % Growing the local stack in the supervisor may shift the stacks
-test(shift, N == 200000) :-
+test(shift, [condition(current_prolog_flag(threads, true)), N == 200000]) :-
     numlist(1, 200000, L),
     thread_create((len_ff(L, N0), thread_exit(N0)), Id, []),
     thread_join(Id, exited(N)).
-test(shift_sum, S == 20000100000) :-
+test(shift_sum, [condition(current_prolog_flag(threads, true)),
+                S == 20000100000]) :-
     findall(f(X), between(1, 200000, X), L),
     thread_create((sum(L, 0, S0), thread_exit(S0)), Id, []),
     thread_join(Id, exited(S)).
