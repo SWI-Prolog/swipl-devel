@@ -52,6 +52,7 @@ are reported as for a normal source file.
 test_meta_arg_compile :-
 	run_tests([ meta_arg_semantics,
 		    meta_arg_structure,
+		    meta_arg_modules,
 		    meta_arg_warnings
 		  ]).
 
@@ -97,6 +98,31 @@ load_program(Flag, Text, M, Messages) :-
 load_program(Flag, Text, M) :-
 	load_program(Flag, Text, M, Messages),
 	assertion(Messages == []).
+
+%!	load_qlf(+Flag, +Text, -Module) is det.
+%
+%	Compile the program Text to a .qlf file with the flag
+%	`compile_meta_arguments` set to Flag and load the .qlf file into
+%	a new module.
+
+load_qlf(Flag, Text, M) :-
+	gensym(test_mac_, M),
+	tmp_file_stream(File, Out, [extension(pl), encoding(utf8)]),
+	format(Out, ":- module(~q, []).~n~s~n", [M, Text]),
+	close(Out),
+	file_name_extension(Base, pl, File),
+	file_name_extension(Base, qlf, Qlf),
+	current_prolog_flag(compile_meta_arguments, Old),
+	setup_call_cleanup(
+	    set_prolog_flag(compile_meta_arguments, Flag),
+	    ( qcompile(File, [silent(true)]),
+	      unload_file(File),
+	      load_files(Qlf, [silent(true)])
+	    ),
+	    ( set_prolog_flag(compile_meta_arguments, Old),
+	      catch(delete_file(File), _, true),
+	      catch(delete_file(Qlf), _, true)
+	    )).
 
 %!	aux_calls(+Head, -Calls) is det.
 %
@@ -228,6 +254,14 @@ program(same_goal_two_modules,
 	 t(A, B) :-
 	     findall(X, (val(X) ; X = 2), A),
 	     findall(X, test_mac_data:(val(X) ; X = 2), B).",
+	A-B, t(A, B), [[0,2]-[1,2]]).
+
+% The same for a module qualified goal that holds the meta-argument
+program(same_goal_qualified_call,
+	"val(0).
+	 t(A, B) :-
+	     findall(X, (val(X) ; X = 2), A),
+	     test_mac_data:findall(X, (val(X) ; X = 2), B).",
 	A-B, t(A, B), [[0,2]-[1,2]]).
 
 test_mac_data:val(1).
@@ -371,6 +405,44 @@ test(module_qualified, Body = (lists:member(_,_), lists:(_>_))) :-
 	clause(M:Call, Body).
 
 :- end_tests(meta_arg_structure).
+
+		 /*******************************
+		 *            MODULES		*
+		 *******************************/
+
+% The aux predicate is defined in the module of the clause, also if the
+% goal that holds the meta-argument is module qualified.  The
+% meta-argument runs in the module of the qualification.  A .qlf file
+% stores the aux predicate in the module of the clause: if the clause
+% calls it in another module, the clause works when loaded from source
+% and raises an existence error when loaded from the .qlf file.
+
+:- begin_tests(meta_arg_modules).
+
+test(qualified_goal, L-Home == [1,2]-M) :-
+	load_program(control,
+		     "t(L) :- test_mac_data:findall(X, (val(X) ; X = 2), L).",
+		     M),
+	M:t(L),
+	clause(M:t(_), Body),
+	once(( sub_term(Home:Call, Body),
+	       aux(Call)
+	     )).
+test(qualified_goal_qlf, L == [1,3]) :-
+	load_qlf(control,
+		 "t(L) :- test_mac_data:findall(X, (val(X) ; X = 3), L).",
+		 M),
+	M:t(L).
+test(same_goal_qlf, A-B == [0,4]-[1,4]) :-
+	load_qlf(control,
+		 "val(0).
+		  t(A, B) :-
+		      findall(X, (val(X) ; X = 4), A),
+		      test_mac_data:findall(X, (val(X) ; X = 4), B).",
+		 M),
+	M:t(A, B).
+
+:- end_tests(meta_arg_modules).
 
 		 /*******************************
 		 *           WARNINGS		*

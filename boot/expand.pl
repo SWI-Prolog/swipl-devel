@@ -629,7 +629,7 @@ expand_goal(A, P, A, P).
     extend_arg_pos(G0, P0, Ex, G1, P1),
     expand_goal(G1, P1, G2, P2),
     term_variables(G0, VL),
-    remove_arg_pos(G2, P2, [], VL, Ex, G, P).
+    remove_arg_pos(G2, P2, [], [], VL, Ex, G, P).
 
 
 expand_goal(G0, P0, G, P, MList, Term) :-
@@ -669,7 +669,9 @@ expand_goal(M:G, P0, M:EG, P, _M, _MList, Term, Done) :-
     '$def_modules'(M:[goal_expansion/4,goal_expansion/2], MList),
     setup_call_cleanup(
         '$set_source_module'(Old, M),
-        '$expand':expand_goal(G, PB0, EG, PB, M, MList, Term, Done),
+        (   in_clause_module(Term, Old, Term1),
+            '$expand':expand_goal(G, PB0, EG, PB, M, MList, Term1, Done)
+        ),
         '$set_source_module'(Old)).
 expand_goal(G0, P0, G, P, M, MList, Term, Done) :-
     (   already_expanded(G0, Done, Done1)
@@ -877,7 +879,8 @@ expand_meta_arg(N, A0, P0, true, _, A, P, M, MList, Term, Done) :-
     expand_goal(A1, PA1, A2, PA2, M, MList, Term, Done),
     compile_meta_call(A0, A2, A3, M, Term),
     term_variables(A0, VL),
-    remove_arg_pos(A3, PA2, M, VL, Ex, A, P).
+    clause_module(Term, Home),
+    remove_arg_pos(A3, PA2, M, Home, VL, Ex, A, P).
 expand_meta_arg(^, A0, PA0, true, _, A, PA, M, MList, Term, Done) :-
     !,
     expand_setof_goal(A0, PA0, A, PA, M, MList, Term, Done).
@@ -906,13 +909,20 @@ variant_sha1_nat(Term, Hash) :-
     copy_term_nat(Term, TNat),
     variant_sha1(TNat, Hash).
 
-wrap_meta_arguments(A0, M, VL, Ex, A) :-
+%!  wrap_meta_arguments(+A0, +M, +Home, +VL, +Ex, -A) is det.
+%
+%   A is a closure for the goal A0, which runs in M and has the extra
+%   arguments Ex of the closure not as its last arguments.  The wrapper
+%   is added to Home, the module of the clause that is being expanded.
+
+wrap_meta_arguments(A0, M, Home, VL, Ex, A) :-
     '$append'(VL, Ex, AV),
     variant_sha1_nat(M:A0+AV, Hash),
     atom_concat('__aux_wrapper_', Hash, AuxName),
     H =.. [AuxName|AV],
-    compile_auxiliary_clause(M, (H :- A0)),
-    A =.. [AuxName|VL].
+    compile_auxiliary_clause(Home, M, (H :- A0)),
+    A1 =.. [AuxName|VL],
+    aux_call(M, Home, A1, A).
 
 %!  extend_arg_pos(+A0, +P0, +Ex, -A, -P) is det.
 %
@@ -943,23 +953,26 @@ extend_term(Term0, Extra, Term) :-
     '$append'(Args0, Extra, Args),
     compound_name_arguments(Term, Name, Args).
 
-%!  remove_arg_pos(+A0, +P0, +M, +Ex, +VL, -A, -P) is det.
+%!  remove_arg_pos(+A0, +P0, +M, +Home, +VL, +Ex, -A, -P) is det.
 %
 %   Removes the Ex arguments  from  A0   and  the  respective  extra
 %   positions from P0. Note that  if  they   are  not  at the end, a
 %   wrapper with the elements of VL as arguments is generated to put
 %   them in order.
 %
-%   @see wrap_meta_arguments/5
+%   @arg M is the module in which A0 is called or `[]` if no wrapper
+%        may be generated.
+%   @arg Home is the module of the clause that is being expanded.
+%   @see wrap_meta_arguments/6
 
-remove_arg_pos(A, P, _, _, _, A, P) :-
+remove_arg_pos(A, P, _, _, _, _, A, P) :-
     var(A),
     !.
-remove_arg_pos(M:A0, P0, _, VL, Ex, M:A, P) :-
+remove_arg_pos(M:A0, P0, _, Home, VL, Ex, M:A, P) :-
     !,
     f2_pos(P, PM, PA0, P0, PM, PA),
-    remove_arg_pos(A0, PA, M, VL, Ex, A, PA0).
-remove_arg_pos(A0, P0, M, VL, Ex0, A, P) :-
+    remove_arg_pos(A0, PA, M, Home, VL, Ex, A, PA0).
+remove_arg_pos(A0, P0, M, Home, VL, Ex0, A, P) :-
     callable(A0),
     !,
     length(Ex0, N),
@@ -970,10 +983,10 @@ remove_arg_pos(A0, P0, M, VL, Ex0, A, P) :-
     ->  extended_pos(P, N, P0),
         A =.. [F|Args0]
     ;   M \== [],
-        wrap_meta_arguments(A0, M, VL, Ex0, A),
+        wrap_meta_arguments(A0, M, Home, VL, Ex0, A),
         wrap_meta_pos(P0, P)
     ).
-remove_arg_pos(A, P, _, _, _, A, P).
+remove_arg_pos(A, P, _, _, _, _, A, P).
 
 wrap_meta_pos(P0, P) :-
     (   nonvar(P0)
@@ -1441,19 +1454,32 @@ eval_false(false).
 %   Compile (complex) meta-calls into a clause.  CallIn is the result
 %   of goal expansion on Source, the meta-argument as it appears in
 %   Term.
+%
+%   @arg Module is the module in which the meta-predicate is called.
+%   @arg Term is the clause in which the meta-argument appears.  See
+%        expand_goal/8.
 
-compile_meta_call(_, CallIn, CallIn, _, Term) :-
+compile_meta_call(Source, CallIn, CallOut, Module, Term) :-
+    compile_meta_call(Source, CallIn, CallOut, Module, Module, Term).
+
+%!  compile_meta_call(+Source, +CallIn, -CallOut,
+%!                    +Context, +Module, +Term) is det.
+%
+%   @arg Context is the module in which CallOut is called.
+%   @arg Module is the module in which CallIn runs.
+
+compile_meta_call(_, CallIn, CallIn, _, _, Term) :-
     var(Term),
     !.                   % explicit call; no context
-compile_meta_call(_, CallIn, CallIn, _, _) :-
+compile_meta_call(_, CallIn, CallIn, _, _, _) :-
     var(CallIn),
     !.
-compile_meta_call(_, CallIn, CallIn, _, _) :-
+compile_meta_call(_, CallIn, CallIn, _, _, _) :-
     (   compile_meta_mode(false)
     ;   current_prolog_flag(xref, true)
     ),
     !.
-compile_meta_call(_, CallIn, CallIn, _, _) :-
+compile_meta_call(_, CallIn, CallIn, _, _, _) :-
     strip_module(CallIn, _, Call),
     (   is_aux_meta(Call)
     ;   \+ control(Call),
@@ -1463,15 +1489,17 @@ compile_meta_call(_, CallIn, CallIn, _, _) :-
         )
     ),
     !.
-compile_meta_call(Source, M:CallIn, CallOut, _, Term) :-
+compile_meta_call(Source, M:CallIn, CallOut, Context, _, Term) :-
     !,
     (   atom(M), callable(CallIn)
-    ->  compile_meta_call(Source, CallIn, CallOut, M, Term)
+    ->  compile_meta_call(Source, CallIn, CallOut, Context, M, Term)
     ;   CallOut = M:CallIn
     ).
-compile_meta_call(Source, CallIn, CallOut, Module, Term) :-
-    compile_meta(Source, CallIn, CallOut, Module, Term, Clause),
-    compile_auxiliary_clause(Module, Clause).
+compile_meta_call(Source, CallIn, CallOut, Context, Module, Term) :-
+    clause_module(Term, Home),
+    compile_meta(Source, CallIn, Head, Module, Home, Term, Clause),
+    compile_auxiliary_clause(Home, Module, Clause),
+    aux_call(Context, Home, Head, CallOut).
 
 %!  compile_meta_mode(?Mode) is semidet.
 %
@@ -1489,15 +1517,81 @@ compile_meta_mode(Mode) :-
     ;   Mode = Flag
     ).
 
-compile_auxiliary_clause(Module, Clause) :-
-    Clause = (Head:-Body),
+%!  compile_auxiliary_clause(+Home, +Module, +Clause) is det.
+%
+%   Add the auxiliary Clause to the module Home, unless Home already
+%   defines the predicate. The body of Clause runs in Module. Home is
+%   the module of the clause that is being expanded (clause_module/2).
+%   This is not the current source module while we expand the goal of
+%   a term Module:Goal. We must leave that module while we compile
+%   Clause: a clause that is compiled while the source module is
+%   changed for expanding a goal is saved in a .qlf file as a clause
+%   of the module of the file.
+
+compile_auxiliary_clause(Home, _, (Head:-_)) :-
+    predicate_property(Home:Head, defined),
+    !.
+compile_auxiliary_clause(Home, Module, (Head:-Body)) :-
+    (   Module == Home
+    ->  Clause = (Head:-Body)
+    ;   Clause = (Head:-Module:Body)
+    ),
     '$current_source_module'(SM),
-    (   predicate_property(SM:Head, defined)
-    ->  true
-    ;   SM == Module
+    (   SM == Home
     ->  compile_aux_clauses([Clause])
-    ;   compile_aux_clauses([Head:-Module:Body])
+    ;   setup_call_cleanup(
+            '$set_source_module'(Home),
+            compile_aux_clauses([Clause]),
+            '$set_source_module'(SM))
     ).
+
+%!  aux_call(+Context, +Home, +Head, -Call) is det.
+%
+%   Call calls the auxiliary predicate Head of the module Home from the
+%   module Context.
+
+aux_call(Context, Home, Head, Call) :-
+    (   Context == Home
+    ->  Call = Head
+    ;   Call = Home:Head
+    ).
+
+%!  clause_module(+Term, -Module) is det.
+%
+%   Module is the module of the clause that is being expanded, where
+%   Term is the context of expand_goal/8.  This is the current source
+%   module, unless we are expanding the goal of a term Module:Goal,
+%   for which expand_goal/8 changes the source module and adds the
+%   module of the clause to Term.
+
+clause_module(Term, Module) :-
+    clause_module_(Term, Module0),
+    !,
+    Module = Module0.
+clause_module(_, Module) :-
+    '$current_source_module'(Module).
+
+clause_module_(Term, Module) :-
+    nonvar(Term),
+    Term = Term0/Part,
+    (   clause_module_(Term0, Module0)
+    ->  Module = Module0
+    ;   nonvar(Part),
+        Part = '$clause_module'(Module)
+    ).
+
+%!  in_clause_module(+Term0, +Module, -Term) is det.
+%
+%   Add the module of the clause that is being expanded to the context
+%   Term0 if we do not know it yet.
+
+in_clause_module(Term0, _, Term) :-
+    (   var(Term0)
+    ;   clause_module_(Term0, _)
+    ),
+    !,
+    Term = Term0.
+in_clause_module(Term0, Module, Term0/'$clause_module'(Module)).
 
 control((_,_)).
 control((_;_)).
@@ -1511,16 +1605,18 @@ is_aux_meta(Term) :-
     functor(Term, Name, _),
     sub_atom(Name, 0, _, _, '__aux_meta_call_').
 
-%!  compile_meta(+Source, +CallIn, -CallOut, +Module, +Term, -Clause)
+%!  compile_meta(+Source, +CallIn, -Head, +Module, +Home, +Term, -Clause)
 %
-%   The head of the aux clause holds the variables of CallIn that also
-%   appear in the context of Source in Term (see meta_context/3).
-%   Source is the meta-argument before goal expansion, as CallIn need
-%   not appear in Term.  The name of the aux predicate is a hash of
-%   CallIn, the module in which it runs and the head variables: a
-%   module may hold the same meta-argument for several modules.
+%   Clause is the auxiliary clause for the meta-argument CallIn and Head
+%   is its head.  Head holds the variables of CallIn that also appear in
+%   the context of Source in Term (see meta_context/3).  Source is the
+%   meta-argument before goal expansion, as CallIn need not appear in
+%   Term.  Home is the module of the clause that is being expanded.
+%   The name of the predicate is a hash of CallIn, the module in which
+%   it runs and the arguments: Home may hold the same goal for several
+%   modules.
 
-compile_meta(Source, CallIn, CallOut, M, Term, (CallOut :- Body)) :-
+compile_meta(Source, CallIn, Head, M, Home, Term, (Head :- Body)) :-
     meta_context(Source, Term, Term2),
     term_variables(Term2, AllVars),
     term_variables(CallIn, InVars),
@@ -1528,13 +1624,14 @@ compile_meta(Source, CallIn, CallOut, M, Term, (CallOut :- Body)) :-
     copy_term_nat(M:CallIn+HeadVars, NAT),
     variant_sha1(NAT, Hash),
     atom_concat('__aux_meta_call_', Hash, AuxName),
-    expand_goal(CallIn, _Pos0, Body, _Pos, M, [], (CallOut:-CallIn), []),
+    expand_goal(CallIn, _Pos0, Body, _Pos, M, [],
+                (Head:-CallIn)/'$clause_module'(Home), []),
     length(HeadVars, Arity),
     (   Arity > 256                 % avoid 1024 arity limit
     ->  HeadArgs = [v(HeadVars)]
     ;   HeadArgs = HeadVars
     ),
-    CallOut =.. [AuxName|HeadArgs].
+    Head =.. [AuxName|HeadArgs].
 
 %!  meta_context(+Source, +Term, -Context) is det.
 %
