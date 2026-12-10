@@ -908,7 +908,7 @@ variant_sha1_nat(Term, Hash) :-
 
 wrap_meta_arguments(A0, M, VL, Ex, A) :-
     '$append'(VL, Ex, AV),
-    variant_sha1_nat(A0+AV, Hash),
+    variant_sha1_nat(M:A0+AV, Hash),
     atom_concat('__aux_wrapper_', Hash, AuxName),
     H =.. [AuxName|AV],
     compile_auxiliary_clause(M, (H :- A0)),
@@ -1516,14 +1516,16 @@ is_aux_meta(Term) :-
 %   The head of the aux clause holds the variables of CallIn that also
 %   appear in the context of Source in Term (see meta_context/3).
 %   Source is the meta-argument before goal expansion, as CallIn need
-%   not appear in Term.
+%   not appear in Term.  The name of the aux predicate is a hash of
+%   CallIn, the module in which it runs and the head variables: a
+%   module may hold the same meta-argument for several modules.
 
 compile_meta(Source, CallIn, CallOut, M, Term, (CallOut :- Body)) :-
     meta_context(Source, Term, Term2),
     term_variables(Term2, AllVars),
     term_variables(CallIn, InVars),
     intersection_eq(InVars, AllVars, HeadVars),
-    copy_term_nat(CallIn+HeadVars, NAT),
+    copy_term_nat(M:CallIn+HeadVars, NAT),
     variant_sha1(NAT, Hash),
     atom_concat('__aux_meta_call_', Hash, AuxName),
     expand_goal(CallIn, _Pos0, Body, _Pos, M, [], (CallOut:-CallIn), []),

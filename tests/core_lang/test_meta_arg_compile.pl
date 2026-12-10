@@ -221,6 +221,17 @@ program(dict_functions,
 	"t(Ds, L) :- findall(X, (member(D, Ds), X = D.a), L).",
 	L, t([_{a:1}, _{a:2}], L), [[1,2]]).
 
+% The same meta-argument for two modules.  Each needs its own aux
+% predicate: val/1 is a different predicate in the two modules.
+program(same_goal_two_modules,
+	"val(0).
+	 t(A, B) :-
+	     findall(X, (val(X) ; X = 2), A),
+	     findall(X, test_mac_data:(val(X) ; X = 2), B).",
+	A-B, t(A, B), [[0,2]-[1,2]]).
+
+test_mac_data:val(1).
+
 semantics(Flag, Name, Solutions) :-
 	program(Name, Text, Template, Goal, _),
 	load_program(Flag, Text, M),
