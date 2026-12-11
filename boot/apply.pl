@@ -48,32 +48,8 @@
 %   True if Action if true for all variable bindings for which Condition
 %   if true.
 
-% If Action is a control structure, meta-calling `\+ Action` compiles
-% Action again for each solution of Condition.  Meta-calling the
-% conjunction as a whole compiles Action once.  A simple Action needs
-% no compilation, so we call it directly.  If Action is not a valid
-% body, compiling the conjunction raises an error before Condition
-% runs; we then use the plain version, which raises the error for
-% Action when it is reached.
-
 forall(Cond, Action) :-
-    (   Action = _:Plain,
-        nonvar(Plain),
-        '$forall_control'(Plain)
-    ->  Goal = (\+ (Cond, \+ Action)),
-        catch(Goal, error(type_error(callable, Goal), _), Invalid = true),
-        (   Invalid == true
-        ->  \+ (Cond, \+ Action)
-        ;   true
-        )
-    ;   \+ (Cond, \+ Action)
-    ).
-
-'$forall_control'((_,_)).
-'$forall_control'((_;_)).
-'$forall_control'((_->_)).
-'$forall_control'((_*->_)).
-'$forall_control'(\+(_)).
+    \+ (Cond, \+ Action).
 
 %!  apply(:Goal, +ExtraArgs) is nondet.
 %

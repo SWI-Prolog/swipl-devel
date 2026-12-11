@@ -92,7 +92,7 @@ test(error, error(type_error(callable, 1))) :-
 
 :- begin_tests(forall).
 
-% forall/2 compiles a control structure Action once (see boot/apply.pl)
+% forall/2 with a control structure as Action
 
 test(conj) :-
 	forall(member(X-Y, [1-1,2-2]), (Z = X, Z == Y)).

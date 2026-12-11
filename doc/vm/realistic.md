@@ -7,14 +7,19 @@ DCG, assoc, exceptions and nb_getval/2.  `cmp.sh A B` gives best of 5
 per workload.  Compared to the stable build (10.0.x), VM work since
 then shows up only as noise in these workloads (−13% to +16%).
 
-## Done: forall/2 with a control-structure action
+## Reverted: forall/2 with a control-structure action
 
 `forall(C, (A,B))` meta-called `\+ (A,B)` for each solution of C,
 compiling the conjunction to a local clause every time
 (`analyseVariables2()`/`compileClause()` took 16–35% of the
-workloads).  forall/2 now meta-calls the whole `\+ (C, \+ A)` once if
-A is a control structure.  nb −73%, atoms −50%, string −38%.  A
-forall/2 with a simple action pays ~10 ns for the test.
+workloads).  For a while forall/2 meta-called the whole
+`\+ (C, \+ A)` once if A is a control structure: nb −73%, atoms
+−50%, string −38%.  This is reverted now that `compile_meta_arguments`
+defaults to `optimise`: under -O the action is compiled to an aux
+predicate at compile time, so forall/2 calls a simple goal.  Without
+-O the action is still compiled for each solution of C.  Meta-calling
+the whole goal for every forall/2 call costs 170–250 ns more if the
+action is simple.
 
 ## Done: meta-call cache
 
