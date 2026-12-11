@@ -36,12 +36,11 @@ policy require an approver, do so at <https://app.signpath.io>; the job
 waits up to five hours. The organisation, project and policy are spelled out
 in the workflow.
 
-Verify the download on Linux with
-
-    osslsigncode verify swipl-<version>-1.x64.exe
-
-and on Windows with `Get-AuthenticodeSignature` or the *Digital
-Signatures* tab of the file properties.
+Verify the download on Linux with `osslsigncode verify -CAfile r45.pem
+...`, where `r45.pem` is the GlobalSign code-signing root (see
+`CODE_SIGNING.md`; without it the check fails), and on Windows with
+`Get-AuthenticodeSignature` or the *Digital Signatures* tab of the file
+properties.
 
 ### One-time setup
 
