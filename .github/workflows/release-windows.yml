@@ -162,9 +162,12 @@ jobs:
             ls -la signed/ >&2
             exit 1
           fi
-          sha256sum "$installer" | tee "$installer.sha256"
+          # Checksum the bare name, so `sha256sum -c` works next to the
+          # downloaded installer.
+          name=$(basename "$installer")
+          (cd "$(dirname "$installer")" && sha256sum "$name" | tee "$name.sha256")
           echo "path=$installer" >> "$GITHUB_OUTPUT"
-          echo "name=$(basename "$installer")" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
 
       - name: Upload signed installer as workflow artifact
         uses: actions/upload-artifact@v4
