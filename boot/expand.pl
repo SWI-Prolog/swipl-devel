@@ -667,10 +667,19 @@ expand_goal(M:G, P0, M:EG, P, _M, _MList, Term, Done) :-
     !,
     f2_pos(P0, PA, PB0, P, PA, PB),
     '$def_modules'(M:[goal_expansion/4,goal_expansion/2], MList),
+    aux_module(AuxM),
+    (   nb_current('$expand_aux_module', AuxM0)
+    ->  true
+    ;   AuxM0 = []
+    ),
     setup_call_cleanup(
-        '$set_source_module'(Old, M),
+        ( '$set_source_module'(Old, M),
+          b_setval('$expand_aux_module', AuxM)
+        ),
         '$expand':expand_goal(G, PB0, EG, PB, M, MList, Term, Done),
-        '$set_source_module'(Old)).
+        ( '$set_source_module'(Old),
+          b_setval('$expand_aux_module', AuxM0)
+        )).
 expand_goal(G0, P0, G, P, M, MList, Term, Done) :-
     (   already_expanded(G0, Done, Done1)
     ->  expand_control(G0, P0, G, P, M, MList, Term, Done1)
@@ -875,7 +884,7 @@ expand_meta_arg(N, A0, P0, true, _, A, P, M, MList, Term, Done) :-
     mark_vars_non_fresh(Ex),
     extend_arg_pos(A0, P0, Ex, A1, PA1),
     expand_goal(A1, PA1, A2, PA2, M, MList, Term, Done),
-    compile_meta_call(A0, A2, A3, M, Term),
+    compile_meta_call(A0, A2, A3, M, Term, Ex),
     term_variables(A0, VL),
     remove_arg_pos(A3, PA2, M, VL, Ex, A, P).
 expand_meta_arg(^, A0, PA0, true, _, A, PA, M, MList, Term, Done) :-
@@ -911,7 +920,8 @@ wrap_meta_arguments(A0, M, VL, Ex, A) :-
     variant_sha1_nat(A0+AV, Hash),
     atom_concat('__aux_wrapper_', Hash, AuxName),
     H =.. [AuxName|AV],
-    compile_auxiliary_clause(M, (H :- A0)),
+    '$current_source_module'(SM),
+    compile_auxiliary_clause(SM, M, (H :- A0)),
     A =.. [AuxName|VL].
 
 %!  extend_arg_pos(+A0, +P0, +Ex, -A, -P) is det.
@@ -1004,11 +1014,15 @@ expand_setof_goal(V^G, P0, V^EG, P, M, MList, Term, Done) :-
 expand_setof_goal(M0:G, P0, M0:EG, P, M, MList, Term, Done) :-
     !,
     f2_pos(P0, PA0, PB, P, PA, PB),
-    expand_setof_goal(G, PA0, EG, PA, M, MList, Term, Done).
+    (   atom(M0)
+    ->  GM = M0                     % G runs in M0
+    ;   GM = M
+    ),
+    expand_setof_goal(G, PA0, EG, PA, GM, MList, Term, Done).
 expand_setof_goal(G, P0, EG, P, M, MList, Term, Done) :-
     !,
     expand_goal(G, P0, EG0, P, M, MList, Term, Done),
-    compile_meta_call(G, EG0, EG1, M, Term),
+    compile_meta_call(G, EG0, EG1, M, Term, G), % free variables of G
     (   extend_existential(G, EG1, V)
     ->  EG = V^EG1
     ;   EG = EG1
@@ -1437,23 +1451,30 @@ eval_false(false).
 					% boot files cannot compile aux clauses
 
 %!  compile_meta_call(+Source, +CallIn, -CallOut, +Module, +Term) is det.
+%!  compile_meta_call(+Source, +CallIn, -CallOut, +Module, +Term,
+%!                    +Shared) is det.
 %
 %   Compile (complex) meta-calls into a clause.  CallIn is the result
 %   of goal expansion on Source, the meta-argument as it appears in
-%   Term.
+%   Term.  The variables of Shared are passed to the aux predicate,
+%   as if they appear in the context of Source.  This is used for
+%   bagof/3 and setof/3, which must see the free variables of the goal.
 
-compile_meta_call(_, CallIn, CallIn, _, Term) :-
+compile_meta_call(Source, CallIn, CallOut, Module, Term) :-
+    compile_meta_call(Source, CallIn, CallOut, Module, Term, []).
+
+compile_meta_call(_, CallIn, CallIn, _, Term, _) :-
     var(Term),
     !.                   % explicit call; no context
-compile_meta_call(_, CallIn, CallIn, _, _) :-
+compile_meta_call(_, CallIn, CallIn, _, _, _) :-
     var(CallIn),
     !.
-compile_meta_call(_, CallIn, CallIn, _, _) :-
+compile_meta_call(_, CallIn, CallIn, _, _, _) :-
     (   compile_meta_mode(false)
     ;   current_prolog_flag(xref, true)
     ),
     !.
-compile_meta_call(_, CallIn, CallIn, _, _) :-
+compile_meta_call(_, CallIn, CallIn, _, _, _) :-
     strip_module(CallIn, _, Call),
     (   is_aux_meta(Call)
     ;   \+ control(Call),
@@ -1463,15 +1484,46 @@ compile_meta_call(_, CallIn, CallIn, _, _) :-
         )
     ),
     !.
-compile_meta_call(Source, M:CallIn, CallOut, _, Term) :-
+compile_meta_call(Source, CallIn, CallOut, Module, Term, Shared) :-
+    goal_module(CallIn, Module, GoalModule, Goal),
     !,
-    (   atom(M), callable(CallIn)
-    ->  compile_meta_call(Source, CallIn, CallOut, M, Term)
-    ;   CallOut = M:CallIn
+    compile_meta(Source, Goal, Aux, GoalModule, Term, Shared, Clause),
+    aux_module(AuxM),
+    compile_auxiliary_clause(AuxM, GoalModule, Clause),
+    (   Module == AuxM
+    ->  CallOut = Aux
+    ;   CallOut = AuxM:Aux
     ).
-compile_meta_call(Source, CallIn, CallOut, Module, Term) :-
-    compile_meta(Source, CallIn, CallOut, Module, Term, Clause),
-    compile_auxiliary_clause(Module, Clause).
+compile_meta_call(_, CallIn, CallIn, _, _, _).
+
+%!  goal_module(+Goal0, +Module0, -Module, -Goal) is semidet.
+%
+%   Goal is Goal0 without module qualifiers and Module is the module in
+%   which it runs if Goal0 is called in Module0.  Fails if a module is
+%   unbound or Goal is not callable.
+
+goal_module(M:G0, _, M1, G) :-
+    !,
+    atom(M),
+    goal_module(G0, M, M1, G).
+goal_module(G, M, M, G) :-
+    callable(G).
+
+%!  aux_module(-Module) is det.
+%
+%   Module is the module that holds the auxiliary predicates for
+%   compiled meta-arguments.  This is the module of the clause, also
+%   while expand_goal/2 temporarily changes the source module to
+%   expand M:Goal.  Defining the auxiliary predicate in M is not a good
+%   idea: M may be a system module or a module that is (re)loaded
+%   later, which wipes the auxiliary predicate.
+
+aux_module(M) :-
+    nb_current('$expand_aux_module', M),
+    M \== [],
+    !.
+aux_module(M) :-
+    '$current_source_module'(M).
 
 %!  compile_meta_mode(?Mode) is semidet.
 %
@@ -1489,14 +1541,24 @@ compile_meta_mode(Mode) :-
     ;   Mode = Flag
     ).
 
-compile_auxiliary_clause(Module, Clause) :-
-    Clause = (Head:-Body),
-    '$current_source_module'(SM),
-    (   predicate_property(SM:Head, defined)
+%!  compile_auxiliary_clause(+AuxModule, +GoalModule, +Clause) is det.
+%
+%   Define Clause, (Head :- Body), in AuxModule, where Body runs in
+%   GoalModule.
+
+compile_auxiliary_clause(AuxM, GoalM, (Head:-Body)) :-
+    (   predicate_property(AuxM:Head, defined)
     ->  true
-    ;   SM == Module
-    ->  compile_aux_clauses([Clause])
-    ;   compile_aux_clauses([Head:-Module:Body])
+    ;   (   GoalM == AuxM
+        ->  Clause0 = (Head:-Body)
+        ;   Clause0 = (Head:-GoalM:Body)
+        ),
+        '$current_source_module'(SM),
+        (   SM == AuxM
+        ->  Clause = Clause0
+        ;   Clause = AuxM:Clause0
+        ),
+        compile_aux_clauses([Clause])
     ).
 
 control((_,_)).
@@ -1511,25 +1573,31 @@ is_aux_meta(Term) :-
     functor(Term, Name, _),
     sub_atom(Name, 0, _, _, '__aux_meta_call_').
 
-%!  compile_meta(+Source, +CallIn, -CallOut, +Module, +Term, -Clause)
+%!  compile_meta(+Source, +CallIn, -CallOut, +Module, +Term, +Shared,
+%!               -Clause)
 %
 %   The head of the aux clause holds the variables of CallIn that also
-%   appear in the context of Source in Term (see meta_context/3).
-%   Source is the meta-argument before goal expansion, as CallIn need
-%   not appear in Term.
+%   appear in the context of Source in Term (see meta_context/3),
+%   followed by the variables of Shared.  Source is the meta-argument
+%   before goal expansion, as CallIn need not appear in Term.  If
+%   Source is a closure, Shared holds the extra arguments, which must
+%   be the last arguments of the aux predicate.
 
-compile_meta(Source, CallIn, CallOut, M, Term, (CallOut :- Body)) :-
+compile_meta(Source, CallIn, CallOut, M, Term, Shared, (CallOut :- Body)) :-
     meta_context(Source, Term, Term2),
-    term_variables(Term2, AllVars),
+    term_variables(Term2, CtxVars),
     term_variables(CallIn, InVars),
-    intersection_eq(InVars, AllVars, HeadVars),
-    copy_term_nat(CallIn+HeadVars, NAT),
-    variant_sha1(NAT, Hash),
+    term_variables(Shared, SharedVars),
+    intersection_eq(InVars, CtxVars, CtxInVars),
+    subtract_eq(CtxInVars, SharedVars, ShareVars),
+    '$append'(ShareVars, SharedVars, HeadVars),
+    copy_term_nat(M:CallIn+HeadVars, NAT),  % same goal in another module
+    variant_sha1(NAT, Hash),                % needs another aux predicate
     atom_concat('__aux_meta_call_', Hash, AuxName),
     expand_goal(CallIn, _Pos0, Body, _Pos, M, [], (CallOut:-CallIn), []),
     length(HeadVars, Arity),
     (   Arity > 256                 % avoid 1024 arity limit
-    ->  HeadArgs = [v(HeadVars)]
+    ->  HeadArgs = [v(ShareVars)|SharedVars]
     ;   HeadArgs = HeadVars
     ),
     CallOut =.. [AuxName|HeadArgs].
@@ -1544,13 +1612,22 @@ compile_meta(Source, CallIn, CallOut, M, Term, (CallOut :- Body)) :-
 %   we replace the occurrences that are ==/2.  If Source occurs in only
 %   one branch of a disjunction, the other branch is replaced by `true`
 %   as well: its bindings are undone before Source is executed and vice
-%   versa.
+%   versa.  If Source appears inside \+/1 or forall/2, the goals that
+%   are executed after this are replaced by `true`: these goals cannot
+%   bind variables before Source is executed and the bindings of Source
+%   are undone after it completes.
 
 meta_context(Source, Term, Context) :-
-    meta_context(same_term, Source, Term, Context, true),
+    meta_context(same_term, Source, Term, Context, Found),
+    Found \== false,
     !.
 meta_context(Source, Term, Context) :-
     meta_context(==, Source, Term, Context, _).
+
+%!  meta_context(:Eq, +Source, +Term, -Context, -Found) is det.
+%
+%   Found is one of `false` (Source does not appear in Term), `true` or
+%   `negated` (Source appears inside \+/1 or forall/2).
 
 meta_context(Eq, Source, Term, Context, Found) :-
     (   call(Eq, Source, Term)
@@ -1560,19 +1637,36 @@ meta_context(Eq, Source, Term, Context, Found) :-
         Term = (A;B)
     ->  meta_context(Eq, Source, A, CA, FA),
         meta_context(Eq, Source, B, CB, FB),
-        (   FA == true, FB == false
+        (   FA \== false, FB == false
         ->  Context = CA,
-            Found = true
-        ;   FA == false, FB == true
+            Found = FA
+        ;   FA == false, FB \== false
         ->  Context = CB,
-            Found = true
+            Found = FB
         ;   Context = (CA;CB),
             Found = FA
+        )
+    ;   compound(Term),
+        sequence(Term, A, B, Context, CA, CB)
+    ->  meta_context(Eq, Source, A, CA, FA),
+        (   FA == negated
+        ->  CB = true,
+            Found = negated
+        ;   meta_context(Eq, Source, B, CB, FB),
+            (   FA == false
+            ->  Found = FB
+            ;   Found = FA
+            )
         )
     ;   compound(Term)
     ->  compound_name_arity(Term, Name, Arity),
         compound_name_arity(Context, Name, Arity),
-        meta_context_args(1, Arity, Eq, Source, Term, Context, false, Found)
+        meta_context_args(1, Arity, Eq, Source, Term, Context, false, Found0),
+        (   Found0 \== false,
+            no_bindings(Term)
+        ->  Found = negated
+        ;   Found = Found0
+        )
     ;   Context = Term,
         Found = false
     ).
@@ -1583,13 +1677,28 @@ meta_context_args(I, Arity, Eq, Source, Term, Context, Found0, Found) :-
     ;   arg(I, Term, A),
         arg(I, Context, CA),
         meta_context(Eq, Source, A, CA, FA),
-        (   FA == true
-        ->  Found1 = true
-        ;   Found1 = Found0
+        (   FA == false
+        ->  Found1 = Found0
+        ;   Found1 = FA
         ),
         I2 is I+1,
         meta_context_args(I2, Arity, Eq, Source, Term, Context, Found1, Found)
     ).
+
+%!  sequence(+Term, -A, -B, -Context, -CA, -CB) is semidet.
+%
+%   Term is a control structure that executes B after A.
+
+sequence((A,B),   A, B, (CA,CB),   CA, CB).
+sequence((A->B),  A, B, (CA->CB),  CA, CB).
+sequence((A*->B), A, B, (CA*->CB), CA, CB).
+
+%!  no_bindings(+Goal) is semidet.
+%
+%   Goal never binds variables of its arguments.
+
+no_bindings(\+(_)).
+no_bindings(forall(_,_)).
 
 
 %!  intersection_eq(+Small, +Big, -Shared) is det.
@@ -1603,6 +1712,19 @@ intersection_eq([H|T0], L, List) :-
     ->  List = [H|T],
         intersection_eq(T0, L, T)
     ;   intersection_eq(T0, L, List)
+    ).
+
+%!  subtract_eq(+List, +Delete, -Rest) is det.
+%
+%   Rest are the elements of List that are not ==/2 to an element of
+%   Delete.
+
+subtract_eq([], _, []).
+subtract_eq([H|T0], L, List) :-
+    (   member_eq(H, L)
+    ->  subtract_eq(T0, L, List)
+    ;   List = [H|T],
+        subtract_eq(T0, L, T)
     ).
 
 member_eq(E, [H|T]) :-
