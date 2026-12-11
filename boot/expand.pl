@@ -1547,7 +1547,7 @@ compile_meta_mode(Mode) :-
 %   GoalModule.
 
 compile_auxiliary_clause(AuxM, GoalM, (Head:-Body)) :-
-    (   predicate_property(AuxM:Head, defined)
+    (   aux_defined(AuxM, Head)
     ->  true
     ;   (   GoalM == AuxM
         ->  Clause0 = (Head:-Body)
@@ -1560,6 +1560,17 @@ compile_auxiliary_clause(AuxM, GoalM, (Head:-Body)) :-
         ),
         compile_aux_clauses([Clause])
     ).
+
+%!  aux_defined(+Module, +Head) is semidet.
+%
+%   True when Module itself defines Head.  A definition that Module
+%   inherits from `user` or `system` must not be used: a .qlf file has
+%   to hold the auxiliary clauses of its own module.
+
+aux_defined(Module, Head) :-
+    '$c_current_predicate'(_, Module:Head),
+    '$get_predicate_attribute'(Module:Head, defined, 1),
+    \+ '$get_predicate_attribute'(Module:Head, imported, _).
 
 control((_,_)).
 control((_;_)).
