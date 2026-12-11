@@ -41,21 +41,30 @@ installing or operating it.
 
 ## Verification
 
-Signed files carry an Authenticode signature issued to the SWI-Prolog
-project and a trusted timestamp, so they remain verifiable after the
-signing certificate expires.
+Signed files carry an Authenticode signature with **SignPath
+Foundation** as the signer and a trusted timestamp, so they remain
+verifiable after the signing certificate expires.  The certificate is
+issued by *GlobalSign GCC R45 CodeSigning CA 2020*.
 
 On **Windows**, right-click the installer in Explorer and choose
 *Properties → Digital Signatures*, or from a command prompt:
 
     signtool verify /pa /v swipl-*.x64.exe
 
-On **Linux** or **macOS**, install `osslsigncode` and run:
+On **Linux** or **macOS**, install `osslsigncode`.  The system trust
+store holds TLS roots only, so provide the code-signing root, which
+Windows trusts, yourself:
 
-    osslsigncode verify swipl-*.x64.exe
+    curl -LO https://secure.globalsign.com/cacert/codesigningrootr45.crt
+    openssl x509 -inform DER -in codesigningrootr45.crt -out r45.pem
+    osslsigncode verify -CAfile r45.pem -in swipl-*.x64.exe
 
-A valid signature reports SWI-Prolog as the signer, a chain that
-terminates in a public root CA, and a matching message digest.
+Without `-CAfile`, `osslsigncode` reports the signature as failed with
+*self-signed certificate in certificate chain*.
+
+A valid signature reports SignPath Foundation as the signer, a chain
+that terminates in *GlobalSign Code Signing Root R45*, a verified
+timestamp, and a matching message digest.
 
 ## Reporting issues
 
