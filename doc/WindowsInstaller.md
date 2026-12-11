@@ -7,7 +7,11 @@ use under their free plan for open source projects.
 
 ## Automated
 
-Push a release tag (V*)
+Push a release tag `VX.Y.Z` or `VX.Y.Z-REL`. The installer is named
+`swipl-X.Y.Z-REL.<arch>.exe`, where REL defaults to 1, so `V11.0.2-2`
+produces `swipl-11.0.2-2.x64.exe`. X.Y.Z must match `VERSION` in the
+tagged sources. The release number reaches the build as the CMake
+variable `SWIPL_PACKAGE_RELEASE`, passed through the container's `OPTS`.
 
 ## By hand
 

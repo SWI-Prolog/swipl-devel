@@ -57,10 +57,21 @@ jobs:
       - name: Resolve build ref
         id: ref
         run: |
+          # A release tag is VX.Y.Z or VX.Y.Z-REL.  REL becomes the
+          # package release, as in swipl-X.Y.Z-REL.<arch>.exe; it
+          # defaults to 1.
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "ref=${{ inputs.ref }}" >> "$GITHUB_OUTPUT"
+            echo "release=1" >> "$GITHUB_OUTPUT"
           else
-            echo "ref=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+            tag="${{ github.ref_name }}"
+            if [[ ! "$tag" =~ ^V([0-9]+\.[0-9]+\.[0-9]+)(-([A-Za-z0-9.]+))?$ ]]; then
+              echo "Tag $tag is not VX.Y.Z or VX.Y.Z-REL" >&2
+              exit 1
+            fi
+            echo "ref=$tag" >> "$GITHUB_OUTPUT"
+            echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+            echo "release=${BASH_REMATCH[3]:-1}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Log in to GHCR
@@ -76,6 +87,7 @@ jobs:
       - name: Cross-build Windows installer
         run: |
           docker run --name swipl-build \
+            -e OPTS="-DSWIPL_PACKAGE_RELEASE=${{ steps.ref.outputs.release }}" \
             --cap-add=SYS_PTRACE \
             --security-opt seccomp=unconfined \
             "${{ matrix.image }}" \
@@ -100,6 +112,15 @@ jobs:
             echo "No installer produced" >&2
             ls -la out/ >&2
             exit 1
+          fi
+          # For a tag, the sources' VERSION must agree with the tag.
+          version="${{ steps.ref.outputs.version }}"
+          if [ -n "$version" ]; then
+            expected="swipl-$version-${{ steps.ref.outputs.release }}.${{ matrix.arch }}.exe"
+            if [ "$(basename "$installer")" != "$expected" ]; then
+              echo "Built $(basename "$installer"), expected $expected" >&2
+              exit 1
+            fi
           fi
           echo "path=$installer" >> "$GITHUB_OUTPUT"
           echo "name=$(basename "$installer")" >> "$GITHUB_OUTPUT"
