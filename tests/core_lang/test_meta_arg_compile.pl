@@ -162,6 +162,13 @@ program(nested,
 program(bagof_free,
 	"t(Y, L) :- bagof(X, (member(X-Y, [1-a,2-b,3-a]), X > 0), L).",
 	Y-L, t(Y, L), [a-[1,3], b-[2]]).
+% Y only appears in the goal: bagof/3 groups by it
+program(bagof_free_local,
+	"t(Ls) :- findall(L, bagof(X, (member(X-Y, [1-a,2-b,3-a]), atom(Y)), L), Ls).",
+	Ls, t(Ls), [[[1,3],[2]]]).
+program(setof_free_local,
+	"t(Ls) :- findall(L, setof(X, (member(X-Y, [3-a,2-b,1-a]), atom(Y)), L), Ls).",
+	Ls, t(Ls), [[[1,3],[2]]]).
 program(bagof_exists,
 	"t(L) :- bagof(X, Y^(member(X-Y, [1-a,2-b,3-a]), X > 0), L).",
 	L, t(L), [[1,2,3]]).
@@ -183,6 +190,31 @@ program(catch_throw,
 program(module_qualified,
 	"t(L) :- findall(X, lists:(member(X, [1,2]), X > 1), L).",
 	L, t(L), [[2]]).
+% The same goal in another module needs another aux predicate
+program(other_module,
+	"val(here).
+	 t(A, B) :-
+	     findall(X, (val(X) ; X = 2), A),
+	     findall(X, test_meta_arg_compile:(val(X) ; X = 2), B).",
+	A-B, t(A, B), [[here,2]-[there,2]]).
+% The meta-predicate is called in another module
+program(qualified_meta_call,
+	"t(L) :- test_meta_arg_compile:findall(X, (member(X, [1,2,3]), X > 1), L).",
+	L, t(L), [[2,3]]).
+program(bagof_module_qualified,
+	"t(L) :- bagof(X, lists:(member(X, [1,2,3]), X > 1), L).",
+	L, t(L), [[2,3]]).
+% Goal expansion rewrites a closure into a control structure
+program(closure_expansion,
+	":- meta_predicate app(1, ?).
+	 app(G, X) :- call(G, X).
+	 goal_expansion(twice_pos(X, Y), (Y is X*2, Y > 0)).
+	 t(Y) :- app(twice_pos(3), Y).",
+	Y, t(Y), [6]).
+% A variable shared with a goal before \+ is passed to the aux predicate
+program(negation_before,
+	"t(List) :- Y = 3, \\+ catch((member(X, List), X == Y), _, fail).",
+	List, (member(List, [[1,2],[2,3]]), t(List)), [[1,2]]).
 program(meta_var,
 	"t(G, L) :- findall(x, G, L).",
 	L, t((true;true), L), [[x,x]]).
@@ -220,6 +252,8 @@ program(goal_expansion,
 program(dict_functions,
 	"t(Ds, L) :- findall(X, (member(D, Ds), X = D.a), L).",
 	L, t([_{a:1}, _{a:2}], L), [[1,2]]).
+
+val(there).				% for program(other_module, ...)
 
 semantics(Flag, Name, Solutions) :-
 	program(Name, Text, Template, Goal, _),
@@ -359,6 +393,17 @@ test(module_qualified, Body = (lists:member(_,_), lists:(_>_))) :-
 	aux_calls(M:t(_), [Call]),
 	clause(M:Call, Body).
 
+% The aux predicate is defined in the module of the clause, also if the
+% meta-predicate is called in another module
+test(qualified_meta_call, AuxM == M) :-
+	load_program(control,
+		     "t(L) :- test_meta_arg_compile:findall(X, (member(X, [1,2,3]), X > 1), L).",
+		     M),
+	clause(M:t(_), Body),
+	once(( sub_term(AuxM:Aux, Body),
+	       aux(Aux)
+	     )).
+
 :- end_tests(meta_arg_structure).
 
 		 /*******************************
@@ -395,6 +440,19 @@ warning_program(goal_expansion_outer,
 	     each(safely(b(Term)),
 	          safely((u(reply(Term), Message), s(S, Message, From)))).
 	 b(_). u(_, m). s(_, _, _).").
+
+% A variable in \+ or forall/2 that is shared with goals after it only
+warning_program(negation_after,
+	"t(List, R) :-
+	     \\+ catch((member(Y, List), Y > 5), _, fail),
+	     Y = none,
+	     R = Y.").
+warning_program(forall_after,		% as library(apply_macros)
+	"goal_expansion(forall(C, A), \\+ (C, \\+ A)).
+	 t(List, R) :-
+	     forall(member(X, List), catch((atom(X), Y = X), _, true)),
+	     Y = none,
+	     R = Y.").
 
 :- begin_tests(meta_arg_warnings).
 
