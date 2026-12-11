@@ -129,6 +129,8 @@ else()
 endif()
 set(VMI_FUSE_LEVEL ${DEFAULT_VMI_FUSE_LEVEL} CACHE STRING
     "Fused VM instructions: 0 (none, smallest VM) ... max (fastest VM)")
+set(SWIPL_PACKAGE_RELEASE 1 CACHE STRING
+    "Package release, as in swipl-<version>-<release>.<arch>.exe")
 option(USE_SIGNALS
        "Enable signal handling"
        ON)
