@@ -118,7 +118,11 @@ jobs:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: '850aee92-c331-4e54-a97d-64cf5f08080a'
           project-slug: 'swipl-devel'
-          signing-policy-slug: 'test-signing'
+          # Only tag pushes get the release certificate: there the built
+          # sources and the commit the workflow runs from (whose origin
+          # SignPath records) are the same.  A dispatched run may build a
+          # different ref and uses the test certificate.
+          signing-policy-slug: ${{ startsWith(github.ref, 'refs/tags/V') && 'release-signing' || 'test-signing' }}
           github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
           wait-for-completion: true
           # Production signing requires manual approval in the SignPath
