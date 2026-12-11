@@ -263,6 +263,11 @@ typedef struct qlf_state
 } qlf_state;
 
 
+typedef struct qlf_part_module
+{ Module		  module;	/* module of the part */
+  struct qlf_part_module *parent;	/* enclosing part */
+} qlf_part_module;
+
 typedef struct wic_state
 { char *wicFile;			/* name of output file */
   char *mkWicFile;			/* Wic file under construction */
@@ -270,6 +275,7 @@ typedef struct wic_state
 
   Definition currentPred;		/* current procedure */
   SourceFile currentSource;		/* current source file */
+  qlf_part_module *part_module;		/* see openPredicateWic() */
 
   Table idMap;				/* mapped identifiers */
   TableWW savedXRTable;			/* saved XR entries */
@@ -3162,6 +3168,49 @@ predicateFlags(Definition def, atom_t sclass)
 }
 
 
+/* 'P' defines a predicate in the module the loader is in at that
+   point.  That is normally the source module while writing, which
+   directives that are replayed when loading may change.  The source
+   module may also be changed temporarily, e.g., expand_goal/2 makes M
+   the source module while expanding M:Goal.  Auxiliary clauses compiled
+   while expanding (see compile_aux_clauses/1) are defined in M, but the
+   loader is in the module of the enclosing part.  We use 'P' only if
+   both agree and use 'O', which names the module, otherwise.
+*/
+
+#define wic_load_module(state, def) LDFUNC(wic_load_module, state, def)
+static inline bool
+wic_load_module(DECL_LD wic_state *state, Definition def)
+{ return ( def->module == LD->modules.source &&
+	   (!state->part_module ||
+	    state->part_module->module == LD->modules.source) );
+}
+
+static void
+push_part_module(wic_state *state, Module m)
+{ qlf_part_module *pm = allocHeapOrHalt(sizeof(*pm));
+
+  pm->module = m;
+  pm->parent = state->part_module;
+  state->part_module = pm;
+}
+
+static void
+pop_part_module(wic_state *state)
+{ qlf_part_module *pm;
+
+  if ( (pm = state->part_module) )
+  { state->part_module = pm->parent;
+    freeHeap(pm, sizeof(*pm));
+  }
+}
+
+static void
+free_part_modules(wic_state *state)
+{ while(state->part_module)
+    pop_part_module(state);
+}
+
 #define openPredicateWic(state, def, sclass) \
 	LDFUNC(openPredicateWic, state, def, sclass)
 
@@ -3174,7 +3223,7 @@ openPredicateWic(DECL_LD wic_state *state, Definition def, atom_t sclass)
     closePredicateWic(state);
     state->currentPred = def;
 
-    if ( def->module != LD->modules.source )
+    if ( !wic_load_module(state, def) )
     { Sputc('O', fd);
       saveXR(state, def->module->name);
     } else
@@ -3812,6 +3861,7 @@ qlfClose(DECL_LD wic_state *state)
   destroyXR(state);
 
   LD->qlf.write_state = state->parent;
+  free_part_modules(state);
   freeHeap(state, sizeof(*state));
 
   return rc == 0;
@@ -4035,6 +4085,7 @@ qlfStartModule(DECL_LD wic_state *state, Module m)
 { IOSTREAM *fd = state->wicFd;
   ListCell c;
   closePredicateWic(state);
+  push_part_module(state, m);
   Sputc('Q', fd);
   Sputc('M', fd);
   saveXR(state, m->name);
@@ -4079,6 +4130,7 @@ qlfStartSubModule(DECL_LD wic_state *state, Module m)
 { IOSTREAM *fd = state->wicFd;
 
   closePredicateWic(state);
+  push_part_module(state, m);
   Sputc('M', fd);
   saveXR(state, m->name);
 
@@ -4088,9 +4140,11 @@ qlfStartSubModule(DECL_LD wic_state *state, Module m)
 
 static bool
 qlfStartFile(wic_state *state, SourceFile f)
-{ IOSTREAM *fd = state->wicFd;
+{ GET_LD
+  IOSTREAM *fd = state->wicFd;
 
   closePredicateWic(state);
+  push_part_module(state, LD->modules.source);
   Sputc('Q', fd);
   qlfSaveSource(state, f);
 
@@ -4103,6 +4157,7 @@ qlfEndPart(wic_state *state)
 { IOSTREAM *fd = state->wicFd;
 
   closePredicateWic(state);
+  pop_part_module(state);
   Sputc('X', fd);
 
   succeed;
@@ -4386,6 +4441,7 @@ PRED_IMPL("$close_wic", 0, close_wic, 0)
   { writeWicTrailer(state);
 
     LD->qlf.write_state = state->parent;
+    free_part_modules(state);
     freeHeap(state, sizeof(*state));
 
     succeed;
@@ -4834,6 +4890,7 @@ compileFileList(IOSTREAM *fd, int argc, char **argv)
     rc = writeWicTrailer(state);
 
   LD->qlf.write_state = NULL;
+  free_part_modules(state);
   freeHeap(state, sizeof(*state));
 
   return rc;
@@ -4863,6 +4920,7 @@ qlfCleanup(void)
     }
 
     LD->qlf.write_state = state->parent;
+    free_part_modules(state);
     freeHeap(state, sizeof(*state));
   }
 

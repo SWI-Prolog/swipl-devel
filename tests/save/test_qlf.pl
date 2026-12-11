@@ -145,7 +145,41 @@ test(many_vars,
     test_qlf_many_vars:many_vars(L),
     length(L, Len).
 
+% An aux clause compiled while expanding M:Goal is defined in M
+test(expansion_aux,
+     [ X == 42,
+       setup(expansion_aux_file(Pl, Qlf)),
+       cleanup(remove_files([Pl, Qlf]))
+     ]) :-
+    qcompile(Pl),
+    unload_file(Pl),
+    load_files(Qlf, []),
+    test_qlf_expansion_aux:t(X).
+
 :- end_tests(qlf).
+
+%!  expansion_aux_file(-PlFile, -QlfFile) is det.
+%
+%   A source where goal expansion in another module compiles an
+%   auxiliary clause.
+
+expansion_aux_file(Pl, Qlf) :-
+    current_prolog_flag(tmp_dir, Tmp),
+    directory_file_path(Tmp, 'test_qlf_expansion_aux.pl', Pl),
+    file_name_extension(Base, pl, Pl),
+    file_name_extension(Base, qlf, Qlf),
+    remove_files([Qlf]),
+    setup_call_cleanup(
+        open(Pl, write, Out),
+        ( format(Out, ':- module(test_qlf_expansion_aux, [t/1]).~n', []),
+          portray_clause(Out,
+                         ( test_qlf_aux_other:goal_expansion(aux_goal(X),
+                                                             aux(X)) :-
+                             compile_aux_clauses([aux(42)])
+                         )),
+          portray_clause(Out, (t(X) :- test_qlf_aux_other:aux_goal(X)))
+        ),
+        close(Out)).
 
 %!  many_vars_file(-PlFile, -QlfFile) is det.
 %
