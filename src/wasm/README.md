@@ -68,7 +68,26 @@ Node 20).  With optimized code, bench/ `run(1)` takes (Emscripten
 | Node 24 (`--no-liftoff`), Emscripten 7.0.4 | 132% |
 
 `-DVMI_FUNCTIONS=ON` without tail calls returns to a dispatch loop for
-each instruction and is about twice as slow as the switch.
+each instruction and is 14 times slower than the switch (Emscripten
+7.0.4).  Label addresses (`goto *p`) are compiled into a switch by
+Clang and make no difference.
+
+Fused instructions (`VMI_FUSE_LEVEL`, see `FUSE()` in pl-vmi.c) do not
+help.  Relative to all fused instructions (`max`), Emscripten 7.0.4,
+Node 24, `-Os`:
+
+| VMI_FUSE_LEVEL | Optimized | Tiered | .wasm |  brotli |
+|----------------|----------:|-------:|------:|--------:|
+| max            |      100% |   100% | 2.19M |    655K |
+| 4              |      100% |    99% | 2.19M |    655K |
+| 3              |      101% |    99% | 2.18M |    654K |
+| 2              |      104% |   104% | 2.15M |    651K |
+| 1              |      108% |   107% | 2.13M |    648K |
+| 0 (default)    |       98% |    97% | 2.12M |    647K |
+
+The effect is not monotonic, probably because V8's register allocation
+and code layout for the VM function change with the number of cases.
+Re-measure after changing the VM.
 
 ### Compiler and Emscripten options
 
@@ -83,7 +102,7 @@ src/swipl.wasm.
 | `-O3 -DNDEBUG`, pl-wam.c `-O2`   |      100% |   100% | 2.56M |    715K |
 | `-O3 -DNDEBUG`, pl-wam.c `-Os`   |       94% |    93% | 2.55M |    714K |
 | `-O2 -DNDEBUG`, pl-wam.c `-Os`   |       96% |    97% | 2.52M |    701K |
-| `-Os -DNDEBUG` (default)         |       95% |    95% | 2.19M |    655K |
+| `-Os -DNDEBUG` (default, fused)  |       95% |    95% | 2.19M |    655K |
 | `-Oz -DNDEBUG`, pl-wam.c `-Os`   |      101% |   101% | 2.05M |    624K |
 | `-Oz -DNDEBUG`                   |      124% |   116% | 2.03M |    622K |
 | `-O3`, pl-wam.c `-O2` (assert()) |       96% |    96% | 2.59M |    732K |

@@ -120,7 +120,14 @@ option(ENGINES
 option(VMI_FUNCTIONS
        "Create a function for each VM instruction"
        ${DEFAULT_VMI_FUNCTIONS})
-set(VMI_FUSE_LEVEL max CACHE STRING
+# WASM: fused instructions make the VM slower and larger (see
+# src/wasm/README.md)
+if(EMSCRIPTEN)
+  set(DEFAULT_VMI_FUSE_LEVEL 0)
+else()
+  set(DEFAULT_VMI_FUSE_LEVEL max)
+endif()
+set(VMI_FUSE_LEVEL ${DEFAULT_VMI_FUSE_LEVEL} CACHE STRING
     "Fused VM instructions: 0 (none, smallest VM) ... max (fastest VM)")
 option(USE_SIGNALS
        "Enable signal handling"
