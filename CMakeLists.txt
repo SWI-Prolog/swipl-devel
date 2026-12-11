@@ -119,6 +119,8 @@ option(ENGINES
 option(VMI_FUNCTIONS
        "Create a function for each VM instruction"
        ${DEFAULT_VMI_FUNCTIONS})
+set(SWIPL_PACKAGE_RELEASE 1 CACHE STRING
+    "Package release, as in swipl-<version>-<release>.<arch>.exe")
 option(USE_SIGNALS
        "Enable signal handling"
        ON)
