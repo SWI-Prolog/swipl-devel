@@ -404,6 +404,27 @@ test(qualified_meta_call, AuxM == M) :-
 	       aux(Aux)
 	     )).
 
+% A helper that only exists in user must not satisfy "already defined"
+% for another module: the module needs its own clause for .qlf.
+test(own_definition, Impl == M) :-
+	Text = "t(L) :- findall(X, lists:(member(X, [1,2,3]), X > 1), L).\n",
+	current_prolog_flag(compile_meta_arguments, Old),
+	setup_call_cleanup(
+	    ( set_prolog_flag(compile_meta_arguments, control),
+	      open_string(Text, In),
+	      load_files(user:test_mac_user,
+			 [stream(In), silent(true)]),
+	      close(In)
+	    ),
+	    ( load_program(control, Text, M),
+	      clause(M:t(_), Body),
+	      once(( sub_term(Call, Body), aux(Call) )),
+	      predicate_property(M:Call, implementation_module(Impl))
+	    ),
+	    ( unload_file(test_mac_user),
+	      set_prolog_flag(compile_meta_arguments, Old)
+	    )).
+
 :- end_tests(meta_arg_structure).
 
 		 /*******************************
