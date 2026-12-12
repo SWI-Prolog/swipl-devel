@@ -7183,6 +7183,10 @@ characters for which an ISO Prolog single character escape, e.g.,
 option \const{character_escapes_unicode}. If this flag applies(default)
 the widely accepted \verb$\uXXXX$ or \verb$\UXXXXXXXX$ is used.
 Otherwise the ISO Prolog \verb$\x<hex>\$ syntax is used.
+Which atoms need quotes depends on the Prolog syntax of the version.
+Notably, Unicode bracket and quote characters such as \verb$“$ and
+\verb$«$ are quoted since version 10.1.7, but older versions wrote
+them unquoted.  See \secref{unicode-pairs-compat}.
 
     \termitem{quote_non_ascii}{Bool}
 Quote an atom that contains non-ASCII, i.e., larger than 127 code
@@ -7190,6 +7194,8 @@ points.  The Prolog standard only describes non-quoted atom syntax
 containing ASCII characters.  While SWI-Prolog extends this to
 Unicode (see \secref{unicodesyntax}), transferring atoms holding
 non-ASCII text to other Prolog implementations may cause problems.
+The same holds for exchanging data between SWI-Prolog versions whose
+Unicode syntax differs (see \secref{unicode-pairs-compat}).
 This flag is used by write_canonical/1.
 
     \termitem{pattern_syntax_solo}{Bool}
