@@ -3881,6 +3881,23 @@ U+201C/U+201D, which are absent from \verb$BidiMirroring.txt$.
 Mismatched closes and unmatched opens raise \except{syntax_error}.
 \end{itemlist}
 
+\paragraph{Compatibility of bracket and quote pairs}
+\label{sec:unicode-pairs-compat}
+Bracket pairs and quote pairs were introduced in version 10.1.7.
+Before then, the characters involved, such as \verb$“$, \verb$”$,
+\verb$«$, \verb$»$, \verb$⟨$ and \verb$⟩$, were ordinary symbol
+characters.  write_term/2 using \term{quoted}{true} therefore wrote an
+atom such as \verb$'“'$ \emph{without} quotes.  When text that older
+versions wrote is read by a newer version, these characters now open a
+bracket or quote pair.  An unquoted \verb$“$, for example, starts a
+quoted text that runs to the next \verb$”$, which may be many lines
+later.  The result is a syntax error or, worse, a different term.  The
+writer of the newer versions quotes atoms holding these characters, so
+re-creating the data with the new version resolves the issue.  Data
+that must remain readable by both old and new versions can be written
+using the write_term/2 option \term{quote_non_ascii}{true}, which
+quotes every atom containing non-ASCII characters.
+
 The features above let source text contain Unicode without escapes:
 
 \begin{code}
