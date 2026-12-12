@@ -527,7 +527,7 @@ emit_fused_body(FILE *out, const char *text, const char *name,
 	{ fprintf(stderr, "%s: too many labels\n", name);
 	  exit(1);
 	}
-	labels[nlabels++] = strndup(s, e-s);
+	labels[nlabels++] = my_strndup(s, e-s);
       }
       s = e;
     } else
