@@ -3919,7 +3919,7 @@ T = ⟨a, b⟩.
 ?- term_string(T, "⟨ ⟩").     % empty pair is the atom
 T = ⟨⟩.
 
-?- term_string(T, "«hello").  % quote pair (Pi/Pf)
+?- term_string(T, "«hello»").  % quote pair (Pi/Pf)
 T = '«»'("hello").
 \end{code}
 
