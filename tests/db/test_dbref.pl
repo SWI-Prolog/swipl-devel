@@ -88,6 +88,73 @@ test(recorded_vt, [true([K1,K2] == [test_1,test_2]), nondet]) :-
 	erase(R1),
 	erase(R2).
 
+mkterm(T) :-
+	string_codes(S, `hello`),
+	current_prolog_flag(max_tagged_integer, X),
+	BigNum is X * 3,
+	NegBigNum is -X*5,
+	T = term(atom,			% an atom
+		 S,			% a string
+		 1,			% an integer
+		 BigNum,		% large integer
+		 -42,			% small negative integer
+		 NegBigNum,		% large negative integer
+		 3.4,			% a float
+		 _,			% a singleton
+		 A, A,			% a shared variable
+		 [a, list]).		% a list
+
+erase_all(Key) :-
+	forall(recorded(Key, _, Ref), erase(Ref)).
+
+:- dynamic
+	a/1.
+
+test(recorda, T1 =@= T0) :-
+	erase_all(r1),
+	mkterm(T0),
+	recorda(r1, T0, Ref),
+	recorded(r1, T1),
+	erase(Ref).
+test(recorded_ref, K-T1 =@= r2-T0) :-
+	erase_all(r2),
+	mkterm(T0),
+	recorda(r2, T0, Ref),
+	recorded(K, T1, Ref),
+	erase(Ref).
+test(current_key) :-
+	erase_all(r3),
+	\+ current_key(r3),
+	recorda(r3, test, Ref),
+	current_key(r3),
+	erase(Ref).
+test(order, Xs == [noot, aap, mies]) :-
+	erase_all(r4),
+	recorda(r4, aap, R1),
+	recorda(r4, noot, R2),
+	recordz(r4, mies, R3),
+	findall(X, recorded(r4, X), Xs),
+	erase(R1), erase(R2), erase(R3).
+test(no_match) :-
+	recorda(bla,sign(a,(b,c),d), Ref),
+	\+ recorded(bla, sign(_,(B,B),_)),
+	\+ ( recorded(bla,S),
+	      S=sign(_,(B,B),_)
+	    ),
+	erase(Ref).
+test(erase_record, Xs == [noot]) :-
+	erase_all(r5),
+	recorda(r5, aap, R),
+	recorda(r5, noot, R2),
+	erase(R),
+	findall(X, recorded(r5, X), Xs),
+	erase(R2).
+test(erase_clause, Xs == []) :-
+	retractall(a(_)),
+	assert(a(1), Ref),
+	erase(Ref),
+	findall(X, a(X), Xs).
+
 :- end_tests(recorded).
 
 :- begin_tests(dbref_blobs).

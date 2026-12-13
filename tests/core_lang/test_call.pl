@@ -45,6 +45,8 @@ meta-calling. Please define a test-set for each predicate.
 
 test_call :-
 	run_tests([ call1,
+		    meta_call,
+		    call_cleanup,
 		    apply,
 		    forall,
 		    mcall_cache,
@@ -83,10 +85,125 @@ link_clause(N, V0, V, (succ(V0, V1), G)) :-
 
 :- end_tests(call1).
 
+:- begin_tests(meta_call).
+
+test_call_meta:hello(world).
+
+ten(10).
+
+test(call_1, X == 10) :-
+	call(ten(X)).
+test(call_2, fail) :-
+	call(ten(20)).
+test(call_3, fail) :-
+	call((between(0,3,X), !, X = 2)).
+test(call_4) :-
+	length(X, 50000),
+	call((is_list(X) -> true ; fail)).
+test(call_5) :-
+	call((X=a;X=b)),
+	X = b.
+test(call_6, X == world) :-
+	call((test_call_meta:hello(X)->true)).
+test(call_7, Y == x(a)) :-
+	call((X=a,x(X)=Y)).
+test(call_8) :-
+	string_codes(S, `hello world`),
+	call((string(S), true)).
+test(call_9) :-
+	call((test_call_meta:true, true)).
+test(call_10) :-
+	call((A=x, B=x, A==B)).		% avoid I_CALL_FVX for dynamic call
+test(call_11, Count == 3) :-
+	A = (   member(_,[1,2,3]),
+		flag(a, F, F+1),
+		(   F >= 999999
+		->  fail
+		;   true
+		)
+	    ),
+	flag(a, Old, 0),
+	forall(A, true),
+	flag(a, Count, Old).
+test(call_12, error(type_error(callable, _))) :-
+	G = 1,				% avoid in-line expansion
+	call(G).
+
+:- end_tests(meta_call).
+
+:- begin_tests(call_cleanup).
+
+:- dynamic
+	clean_rval/1.
+
+cleanup_1.
+cleanup_2(a).
+cleanup_2(b).
+cleanup_3 :-
+	fail.
+
+ex(error("Nice term")).
+
+genex1(1) :- ex(Ex), throw(Ex).
+genex1(2).
+
+genex2(1).
+genex2(2) :- ex(Ex), throw(Ex).
+genex2(3).
+
+genex3(1).
+genex3(2).
+genex3(3) :- ex(Ex), throw(Ex).
+
+test(exit, R == exit) :-
+	retractall(clean_rval(_)),
+	call_cleanup(cleanup_1, R0, assert(clean_rval(R0))),
+	retract(clean_rval(R)).
+test(cut, R == !) :-
+	retractall(clean_rval(_)),
+	call_cleanup(cleanup_2(_), R0, assert(clean_rval(R0))),
+	!,
+	retract(clean_rval(R)).
+test(fail, R == fail) :-
+	retractall(clean_rval(_)),
+	\+ call_cleanup(cleanup_3, R0, assert(clean_rval(R0))),
+	retract(clean_rval(R)).
+test(throw, throws(a)) :-
+	call_cleanup(throw(a), true).
+test(throw_in_cleanup, throws(a)) :-	% ISO Proposal
+	call_cleanup(throw(a), throw(b)).
+test(cleanup_throws_after_exit, throws(b)) :-
+	call_cleanup(true, throw(b)).
+test(cleanup_throws_after_fail, throws(b)) :-
+	call_cleanup(fail, throw(b)).
+test(notrace) :-			% check handling of CHP_TOP
+	notrace(call_cleanup(true, true)). % notrace/1 does a call-back via C
+test(bagof, R == exit) :-
+	retractall(clean_rval(_)),
+	call_cleanup(bagof(x, cleanup_1, _Xs), Reason,
+		     assert(clean_rval(Reason))),
+	retract(clean_rval(R)).
+test(findall_1, throws(error("Nice term"))) :-
+	findall(X, genex1(X), _).
+test(findall_2, throws(error("Nice term"))) :-
+	findall(X, genex2(X), _).
+test(findall_3, throws(error("Nice term"))) :-
+	findall(X, genex3(X), _).
+test(gc) :-
+	garbage_collect.
+
+:- end_tests(call_cleanup).
+
 :- begin_tests(apply).
 
 test(error, error(type_error(callable, 1))) :-
 	apply(1, [a,b]).
+test(apply_1) :-
+	apply(=, [a,a]).
+test(apply_2) :-
+	apply(=(a), [a]).
+test(apply_3) :-
+	apply(a=a, []).
 
 :- end_tests(apply).
 

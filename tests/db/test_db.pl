@@ -52,7 +52,12 @@ test_db :-
 		    protect,
 		    res_compiler,
 		    copy_predicate_clauses,
-		    vm_assert
+		    vm_assert,
+		    db_misc,
+		    clause,
+		    assert_types,
+		    update_view,
+		    flag
 		  ]).
 
 :- begin_tests(assert).
@@ -509,3 +514,207 @@ vm_codes(Fact, Codes) :-
 	retractall(Fact).
 
 :- end_tests(vm_assert).
+
+:- begin_tests(db_misc).
+
+foo(1, a).
+foo(2, b).
+foo(3, c).
+foo(1, d).
+foo(2, e).
+foo(3, f).
+
+cpxx.					% for test current_predicate
+cpxx(_,_).
+
+cp_one :-
+	assert(cp_foo(a)),
+	assert(cp_foo(b)),
+	cp_foo(_),
+	compile_predicates([cp_foo/1]),
+	abolish(cp_foo/1).
+
+test(retractall, L1-L2 == [1-a, 3-c, 1-d, 3-f]-[]) :-
+	forall(foo(A,B), assert(myfoo(A,B))),
+	retractall(myfoo(2, _)),
+	findall(A-B, myfoo(A,B), L1),
+	retractall(myfoo(_,_)),
+	findall(A-B, myfoo(A,B), L2).
+test(retract_enum, Xs == [a, d]) :-
+	forall(foo(A,B), assert(myfoo(A,B))),
+	findall(X, retract(myfoo(1, X)), Xs),
+	forall(retract(myfoo(_,_)), true),
+	\+ clause(myfoo(_,_), _).
+test(retract_body, Body == (A is B + 3)) :-
+	assert((test_retract_2(X, Y) :- X is Y + 3)),
+	retract((test_retract_2(A, B) :- Body)).
+test(retract_rule, X == x) :-
+	assert(myunit(1)),
+	assert((myunit(2) :- x)),
+	retract((myunit(2) :- X)),
+	retractall(myunit(_)).
+test(current_predicate, L == [0, 2]) :-
+	setof(X, current_predicate(cpxx/X), L). % order is not defined!
+test(compile_predicates, nondet) :-		% Bug#152
+	cp_one, !, cp_one.
+test(erase_static, throws(_)) :-
+	clause(cpxx(_,_), true, Ref),
+	erase(Ref).
+test(current_predicate_type, error(type_error(atom, foo(bar)))) :-
+	current_predicate(foo(bar) : baz/0).
+
+:- end_tests(db_misc).
+
+:- begin_tests(clause).
+
+:- dynamic
+	tcl/1.
+
+tcl(a).
+tcl(b) :- true.
+tcl(c) :- write(hello).
+tcl(a(X)) :- b(X).
+tcl(x(G)) :- G.
+tcl(a(X,X)) :- a(X).
+tcl(scut) :- ( a *-> true ; b *-> c ).
+tcl(cut) :-  ( a -> true  ; b -> c ).
+tcl(vf) :- v(X), X = Y, v(Y).		% B_UNIFY_VF argument ordering
+
+v(_).
+
+test_db_mtcl:tcl(a) :- a.
+test_db_mtcl:tcl(b) :- a, b.
+test_db_mtcl:(tcl(c) :- a, b).
+
+test(call, X == call(G)) :-
+	clause(tcl(x(G)), X).
+test(fact, X == true) :-
+	clause(tcl(a), X).
+test(true, X == true) :-
+	clause(tcl(b), X).
+test(body, X == write(hello)) :-
+	clause(tcl(c), X).
+test(head_var, B == b(X)) :-
+	clause(tcl(a(X)), B).
+test(body_bound, [nondet, H == a(a)]) :-
+	clause(tcl(H), b(a)).
+test(shared_head_var, X-B == a-a(a)) :-
+	clause(tcl(a(a,X)), B).
+test(module, [nondet, H-M == a-Unit]) :-
+	context_module(Unit),
+	clause(test_db_mtcl:tcl(H), M:a).
+test(soft_cut, Body == ( a *-> true ; b *-> c )) :-
+	clause(tcl(scut), Body).
+test(if_then_else, Body == ( a -> true ; b -> c )) :-
+	clause(tcl(cut), Body).
+test(unify_vf, Body =@= (v(X), X = Y, v(Y))) :-
+	clause(tcl(vf), Body).
+
+:- end_tests(clause).
+
+%	This suite tests whether all data-types can be compiled properly
+%	and handled by the decompiler.
+
+:- begin_tests(assert_types).
+
+:- dynamic
+	compiler_test/1.
+
+mkterm(T) :-
+	string_codes(S, `hello`),
+	current_prolog_flag(max_tagged_integer, X),
+	BigNum is X * 3,
+	NegBigNum is -X*5,
+	T = term(atom,			% an atom
+		 S,			% a string
+		 1,			% an integer
+		 BigNum,		% large integer
+		 -42,			% small negative integer
+		 NegBigNum,		% large negative integer
+		 3.4,			% a float
+		 _,			% a singleton
+		 A, A,			% a shared variable
+		 [a, list]).		% a list
+
+unify(X, X).
+
+test(head, T =@= T0) :-			% verify head compile mode
+	mkterm(T0),
+	assert(compiler_test(T0)),
+	compiler_test(T),
+	retractall(compiler_test(_)).
+test(head_unify) :-
+	mkterm(T0),
+	assert(compiler_test(T0)),
+	compiler_test(T0),
+	retractall(compiler_test(_)).
+test(body, T =@= T0) :-			% verify body compile mode
+	mkterm(T0),
+	assert((compiler_test(X) :- unify(X, T0))),
+	compiler_test(T),
+	retractall(compiler_test(_)).
+test(retract, T =@= T0) :-
+	mkterm(T0),
+	assert(compiler_test(T0)),
+	retract(compiler_test(T)).
+test(retract_unify) :-
+	mkterm(T0),
+	assert(compiler_test(T0)),
+	retract(compiler_test(T0)).
+test(many_args) :-
+	numlist(0, 100, L),
+	append(L, [_], A),
+	T =.. [x|A],
+	assert(T, Ref),
+	once(T),
+	erase(Ref).
+test(decompile, BC =@= Body) :-
+	Body = (a(A), A=[B|C], a(B), a(C)),
+	Clause = (at:-Body),
+	assert(Clause, Ref),
+	clause(_H, BC, Ref),
+	erase(Ref).
+
+:- end_tests(assert_types).
+
+:- begin_tests(update_view).
+
+:- dynamic
+	a/1.
+
+test(assert, fail) :-
+	retractall(a(_)),
+	assert(a(1)),
+	assert(a(2)),
+	a(X),
+	assert(a(3)),
+	X = 3.
+test(retract, Xs == [3,3]) :-
+	retractall(a(_)),
+	(   assert(a(1)),
+	    assert(a(2)),
+	    retract(a(_)),
+	    assert(a(3)),
+	    fail
+	;   findall(X, a(X), Xs)
+	),
+	retractall(a(_)).
+test(retract_2) :-
+	retractall(a(_)),
+	assert(a(1)),
+	assert(a(2)),
+	a(X),
+	ignore(retract(a(2))),
+	X = 2,
+	retractall(a(_)).
+
+:- end_tests(update_view).
+
+:- begin_tests(flag).
+
+test(arith, NV == 1) :-
+	flag(f, Old, 0),
+	flag(f, V, V+1),
+	flag(f, NV, Old).
+
+:- end_tests(flag).

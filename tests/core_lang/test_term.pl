@@ -50,7 +50,10 @@ test_term :-
 		    variant,
 		    compound,
 		    zero_arity_compound,
-		    term_singletons
+		    term_singletons,
+		    functor,
+		    setarg,
+		    univ
 		  ]).
 
 :- begin_tests(numbervars).
@@ -278,3 +281,48 @@ test(out) :-
 	term_singletons(zus,[]).
 
 :- end_tests(term_singletons).
+
+:- begin_tests(functor).
+
+test(decompose, N/A == test/2) :-
+	functor(test(a, b), N, A).
+test(check) :-
+	functor(test(a, b), test, 2).
+test(create) :-
+	functor(X, test, 2),
+	forall(arg(_, X, A), var(A)).
+test(arg_enum, T == [ 1=a, 2=b, 3=c ]) :-
+	findall(N=A, arg(N, hello(a,b,c), A), T).
+
+:- end_tests(functor).
+
+:- begin_tests(setarg).
+
+test(setarg, Term == foo(c, b)) :-
+	Term = foo(a, b),
+	setarg(1, Term, c).
+test(backtrack, Term == foo(a, b)) :-
+	Term = foo(a, b),
+	(   setarg(1, Term, c),
+	    garbage_collect,
+	    fail
+	;   true
+	).
+
+:- end_tests(setarg).
+
+:- begin_tests(univ).
+
+test(shared_var, A =@= a(C,C)) :-
+	A =.. [a, B, B].
+test(float, A == 4.5) :-
+	A =.. [4.5].
+test(float_decompose, X == [3.4]) :-
+	3.4 =.. X.
+test(partial, L == [b,c]) :-
+	a(a,b,c) =.. [a, a | L].
+test(cyclic, [sto(rational_trees), error(type_error(list, L))]) :-
+	L = [a|L],
+	_T =.. L.
+
+:- end_tests(univ).

@@ -50,7 +50,10 @@ This module is a Unit test for Prolog file-handling primitives.
 */
 
 test_files :-
-	run_tests([ files
+	run_tests([ files,
+		    file_basics,
+		    unicode_file,
+		    seek
 		  ]).
 
 :- begin_tests(files).
@@ -281,3 +284,155 @@ long_segment(N, Seg) :-
 	atom_chars(Seg, L).
 
 :- end_tests(files).
+
+:- begin_tests(file_basics).
+
+testfile(File) :-
+	module_property(test_files, file(File)).
+
+root(Root) :-
+	(   current_prolog_flag(windows, true)
+	->  atom_concat(L, ':/', Root),
+	    char_type(L, alpha)
+	;   Root == (/)
+	).
+
+touch(File) :-
+	open(File, update, Out),
+	close(Out).
+
+test(canonicalise_1, true(root(X))) :-
+	absolute_file_name('/foo/..', X).
+test(canonicalise_2, true(root(X))) :-
+	absolute_file_name('/foo/../..', X).
+test(canonicalise_3, true(root(X))) :-
+	absolute_file_name('/foo/../../..', X).
+test(canonicalise_4, true(root(X))) :-
+	absolute_file_name('/foo/../../../', X).
+test(exists_file, fail) :-
+	exists_file(foobar26).
+test(exists_file) :-
+	testfile(File),
+	exists_file(File).
+test(exists_file_dir, fail) :-
+	exists_file('.').
+test(exists_directory) :-
+	exists_directory('.').
+test(exists_directory_file, fail) :-
+	testfile(File),
+	exists_directory(File).
+test(cwd) :-
+	working_directory(CWD, CWD),
+	exists_directory(CWD),
+	same_file(CWD, '.').
+test(absfile) :-			% canonicaliseDir() caching issues
+	current_prolog_flag(pid, Pid),
+	atom_concat('pl-test-x-', Pid, X),
+	atom_concat('pl-test-y-', Pid, Y),
+	atom_concat(X, '/file', XF),
+	atom_concat(Y, '/file', YF),
+	make_directory(X),
+	touch(XF),
+	absolute_file_name(XF, Abs1),
+	atom_concat(_, XF, Abs1),
+	delete_file(XF),
+	delete_directory(X),
+	make_directory(Y),
+	touch(YF),
+	absolute_file_name(YF, Abs2),
+	delete_file(YF),
+	delete_directory(Y),
+	atom_concat(_, YF, Abs2).
+test(ext, fail) :-
+	file_name_extension(foo, _, 'bar.pl').	% Bug#69
+test(open_lock, error(domain_error(lock, qqq))) :-
+	open(foobar, read, _, [lock(qqq)]).
+
+:- end_tests(file_basics).
+
+%!  unicode_file_locale
+%
+%   True if out filesystem can   handle Unicode filenames. Difficult
+%   to have a good test.
+
+unicode_file_locale :-
+	current_prolog_flag(encoding, utf8),
+	!.
+unicode_file_locale :-
+	catch(file_name_extension(_,_,[1050]), E, true),
+	(   var(E)
+	->  true
+	;   E \= error(representation_error(encoding), _)
+	).
+
+:- begin_tests(unicode_file, [condition(unicode_file_locale)]).
+
+unicode_file_name(Name) :-
+	current_prolog_flag(pid, Pid),
+	atom_codes(Name0, [1074, 1086, 1079, 1076, 1091, 1093, 1072]),
+	atomic_list_concat([Name0, -, Pid], Name).
+
+test(mkdir) :-				% create Cyrillic directory
+	unicode_file_name(Dir),
+	catch(delete_directory(Dir), _, true),
+	make_directory(Dir),
+	exists_directory(Dir),
+	working_directory(Old, Dir),
+	working_directory(O2, '..'),
+	same_file(Old, '.'),
+	same_file(O2, Dir),
+	delete_directory(Dir).
+test(file, Read =@= Term) :-		% create Cyrillic file
+	unicode_file_name(File),
+	Term = hello(world),
+	catch(delete_file(File), _, true),
+	open(File, write, Out),
+	format(Out, '~q.~n', [Term]),
+	close(Out),
+	exists_file(File),
+	open(File, read, In),
+	read(In, Read),
+	close(In),
+	delete_file(File).
+test(absfile, Base == File) :-
+	unicode_file_name(File),
+	absolute_file_name(File, Path),
+	file_directory_name(Path, Dir),
+	same_file(Dir, '.'),
+	file_base_name(Path, Base).
+test(ext) :-
+	atom_codes(File, [1074, 1086, 1079, 1076, 0'., 1091, 1093, 1072]),
+	file_name_extension(Base, Ext, File),
+	atom_codes(Base, [1074, 1086, 1079, 1076]),
+	atom_codes(Ext, [1091, 1093, 1072]).
+
+:- end_tests(unicode_file).
+
+:- begin_tests(seek).
+
+must_read([], _) :- !.
+must_read([H|T], In) :-
+	get_byte(In, Byte),
+	H == Byte,
+	must_read(T, In).
+
+test(write) :-
+	tmp_file(seek, File),
+	open(File, write, S, [type(binary)]),
+	Max = 999,
+	forall(between(0, Max, _),
+	       format(S, '1234567890~n', [])),
+	forall(between(0, Max, N),
+	       (   Pos is N * 11 + 6,
+		   seek(S, Pos, bof, _),
+		   format(S, 'x', [])
+	       )),
+	close(S),
+	open(File, read, In, [type(binary)]),
+	atom_codes('123456x890\n', Bytes),
+	forall(between(0, Max, _),
+	       must_read(Bytes, In)),
+	close(In),
+	delete_file(File).
+
+:- end_tests(seek).

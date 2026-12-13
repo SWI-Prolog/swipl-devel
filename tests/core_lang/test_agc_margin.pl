@@ -247,6 +247,34 @@ test(global_disable_wins,
           assertion(C1 =:= C0) ),
         set_prolog_flag(agc_margin, Old)).
 
+%  The count based agc_margin collects global atoms.  The atoms must be
+%  made global: those made by atom_concat/3 are local atoms that the
+%  thread sweeps itself, which does not show in statistics(agc).  Recording
+%  an atom promotes it to a global atom, erasing the record makes it
+%  garbage.  10 margins worth of atoms should be about 10 collections, each
+%  reclaiming about a margin.
+
+test(count_margin_collects,
+     [ setup(setup_agc(S)), cleanup(cleanup_agc(S)),
+       true(Runs >= 5), true(Runs =< 20), true(Gained > Runs*Margin*0.7)
+     ]) :-
+    Margin = 1000,
+    setup_call_cleanup(
+        ( current_prolog_flag(agc_margin, Old),
+          set_prolog_flag(agc_margin, Margin) ),
+        ( statistics(agc, AGC0),
+          statistics(agc_gained, Gained0),
+          UpTo is Margin*10+400,
+          forall(between(0, UpTo, I),
+                 ( atom_concat(agc_count_margin_, I, A),
+                   recorda(agc_count_margin, A, Ref),
+                   erase(Ref) )),
+          statistics(agc, AGC1),
+          statistics(agc_gained, Gained1) ),
+        set_prolog_flag(agc_margin, Old)),
+    Runs is AGC1-AGC0,
+    Gained is Gained1-Gained0.
+
 :- end_tests(agc_margin_trigger).
 
 

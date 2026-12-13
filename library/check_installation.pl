@@ -582,8 +582,7 @@ test_installation(_Options) :-
 test_installation_run(TestFile, Options) :-
     (   option(package(_), Options)
     ->  merge_options(Options,
-                      [ core(false),
-                        subdirs(false)
+                      [ subdirs(false)
                       ], TestOptions)
     ;   merge_options(Options,
                       [ packages(true)

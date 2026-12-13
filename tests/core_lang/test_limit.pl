@@ -40,7 +40,8 @@
 :- use_module(library(debug)).
 
 test_limit :-
-	run_tests([ program_space
+	run_tests([ program_space,
+		    depth_limit
 		  ]).
 
 :- begin_tests(program_space, []).
@@ -94,3 +95,56 @@ assert_retractall :-
 	retractall(program_space_repeat:test(_)).
 
 :- end_tests(program_space).
+
+:- begin_tests(depth_limit,
+	       [ condition(current_predicate(system:call_with_depth_limit/3))
+	       ]).
+
+dl_det(1) :- !.
+dl_det(N) :-
+	NN is N - 1,
+	dl_det(NN).
+
+dl_ndet(1).
+dl_ndet(N) :-
+	NN is N - 1,
+	dl_ndet(NN).
+
+dl_fail(1) :- !, fail.
+dl_fail(N) :-
+	NN is N - 1,
+	dl_fail(NN).
+
+det_1 :-
+	G = dl_det(1),
+	call_with_depth_limit(G, 10, 1),
+	deterministic(true).
+
+test(det_1) :-
+	det_1.
+test(det_2) :-
+	G = dl_det(10),
+	call_with_depth_limit(G, 10, 10).
+test(det_3) :-
+	G = dl_det(10),
+	call_with_depth_limit(G, 9, depth_limit_exceeded).
+test(ndet, L == [5, depth_limit_exceeded]) :-
+	G = dl_ndet(5),
+	findall(X, call_with_depth_limit(G, 10, X), L).
+test(fail, fail) :-
+	call_with_depth_limit(dl_fail(2), 10, _).
+test(level, L =:= L0+1) :-		% levels are computed lazily
+	level_parent(L0, L).
+
+level_parent(L0, L) :-
+	prolog_current_frame(F),
+	prolog_frame_attribute(F, level, L0),
+	level_child(L),
+	true.
+
+level_child(L) :-
+	prolog_current_frame(F),
+	prolog_frame_attribute(F, level, L),
+	true.
+
+:- end_tests(depth_limit).

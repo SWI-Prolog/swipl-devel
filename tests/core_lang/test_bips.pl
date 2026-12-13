@@ -34,7 +34,8 @@ test_bips :-
                 arg,
                 eq,
                 length,
-                is_most_general_term
+                is_most_general_term,
+                type_test
               ]).
 
 has_occurs_check_flag :-
@@ -249,3 +250,23 @@ test(shared, fail) :-
     is_most_general_term([_, Y, Y]).
 
 :- end_tests(is_most_general_term).
+
+:- begin_tests(type_test).
+
+test(var) :-
+    X = Y, var(X), Y = a, nonvar(X).
+:- style_check(-no_effect).             % tests on constants are intended
+test(atom) :-
+    atom(hello), \+ atom(10), \+ atom("hello").
+:- style_check(+no_effect).
+test(callable) :-
+    call(callable, atom),
+    call(callable, term(a)),
+    \+ call(callable, _Var).
+test(blob_is_not_atom) :-
+    setup_call_cleanup(
+        open_null_stream(X),
+        \+ atom(X),
+        close(X)).
+
+:- end_tests(type_test).

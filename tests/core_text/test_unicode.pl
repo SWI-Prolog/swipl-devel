@@ -45,6 +45,7 @@
 test_unicode :-
     run_tests([ numbers,
 		unicode_preds,
+		wide_compare,
 		utf8_decode,
 		encoding_errors
 	      ]).
@@ -76,6 +77,26 @@ test(string_length, Len == 1) :-
     atom_length('\U0001F600', Len).
 
 :- end_tests(unicode_preds).
+
+:- begin_tests(wide_compare).
+
+wchar_string("abc").                            % ISO Latin-1
+wchar_string([1097, 1098, 1099]).               % UCS
+wchar_string([97, 98, 99, 1097, 1098, 1099]).   % Mixed
+wchar_string([1097, 1098, 1099, 97, 98, 99]).   % Mixed
+
+test(atom, forall(( wchar_string(S1), wchar_string(S2) ))) :-
+    atom_codes(A1, S1),
+    atom_codes(A2, S2),
+    compare(Diff, A1, A2),
+    compare(Diff, S1, S2).
+test(string, forall(( wchar_string(S1), wchar_string(S2) ))) :-
+    string_codes(A1, S1),
+    string_codes(A2, S2),
+    compare(Diff, A1, A2),
+    compare(Diff, S1, S2).
+
+:- end_tests(wide_compare).
 
 :- begin_tests(utf8_decode).
 

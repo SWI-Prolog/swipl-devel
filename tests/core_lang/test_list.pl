@@ -110,6 +110,14 @@ test(grow_stacks, L1 == L2) :-		% unification needs to grow the trail
 	length(L2, 500000),
 	memberchk(f(L1), [g, f([]), f(L2)]).
 
+test(member) :-
+	memberchk(a, [b, a]).
+test(empty, fail) :-
+	memberchk(a, []).
+test(open_list, L =@= [a,b|_]) :-
+	memberchk(a, L),
+	memberchk(b, L).
+
 :- end_tests(memberchk).
 
 :- begin_tests(member, []).

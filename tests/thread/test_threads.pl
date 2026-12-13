@@ -36,6 +36,7 @@
 :- module(test_threads, [test_threads/0]).
 :- use_module(library(plunit)).
 :- use_module(library(debug)).
+:- use_module(library(gensym)).
 
 /** <module> Test basic threading predicates
 
@@ -47,6 +48,7 @@ This module is a Unit test for Prolog built-ins that process threads.
 
 test_threads :-
 	run_tests([ thread_create,
+		    thread_basics,
 		    thread_output,
 		    thread_errors,
 		    thread_property,
@@ -69,6 +71,54 @@ test(anonymous) :-
 	assertion(Status == true).
 
 :- end_tests(thread_create).
+
+:- begin_tests(thread_basics).
+
+:- dynamic
+	th_data/1,
+	at_exit_called/0.
+
+at_exit_work :-
+	thread_at_exit(assert(at_exit_called)),
+	thread_exit(true).
+
+th_do_something :-
+	forall(between(1, 5, X),
+	       assert(th_data(X))).
+th_check_done :-
+	findall(X, retract(th_data(X)), [1,2,3,4,5]).
+
+test(queue_property) :-			% crash if no queue exists?
+	findall(Q, message_queue_property(Q,_), _).
+test(join, Exit == true) :-
+	thread_create(th_do_something, Id, []),
+	thread_join(Id, Exit),
+	th_check_done.
+test(message) :-
+	thread_self(Me),
+	thread_create(thread_send_message(Me, hello), Id, []),
+	thread_get_message(hello),
+	thread_join(Id, true).
+test(signal, Exit == exception(stopit)) :-
+	thread_create((repeat, fail), Id, []),
+	thread_signal(Id, throw(stopit)),
+	thread_join(Id, Exit).
+test(at_exit, [ condition(current_predicate(system:thread_exit/1)) ]) :-
+	retractall(at_exit_called),
+	thread_create(at_exit_work, Id, []),
+	thread_join(Id, exited(true)),
+	retract(at_exit_called).
+test(status) :-
+	thread_create(true, Id, []),
+	between(0, 100, _),
+	sleep(0.01),
+	thread_property(Id2, status(Status)),
+	Id2 == Id,
+	Status == true,
+	!,
+	thread_join(Id2, _).
+
+:- end_tests(thread_basics).
 
 :- begin_tests(thread_output).
 
@@ -240,6 +290,31 @@ gone(M) :-
 	      error(existence_error(mutex, M), _),
 	      Gone = true),
 	Gone == true.
+
+test(trylock, fail) :-
+	gensym(mutex, Mutex),
+	thread_self(Main),
+	thread_create(( mutex_lock(Mutex),
+			thread_send_message(Main, locked),
+			thread_get_message(_),
+			mutex_unlock(Mutex)),
+		      Id, []),
+	thread_get_message(locked),
+	call_cleanup(mutex_trylock(Mutex),
+		     ( thread_send_message(Id, done),
+		       thread_join(Id, true),
+		       mutex_destroy(Mutex)
+		     )).
+test(unlock, error(permission_error(unlock, mutex, Mutex))) :-
+	gensym(mutex, Mutex),
+	mutex_lock(Mutex),
+	mutex_unlock(Mutex),
+	call_cleanup(mutex_unlock(Mutex),
+		     mutex_destroy(Mutex)).
+test(create_named) :-
+	gensym(mutex, Mutex),
+	mutex_create(Mutex),
+	mutex_destroy(Mutex).
 
 :- end_tests(mutex).
 

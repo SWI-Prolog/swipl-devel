@@ -58,7 +58,10 @@ test_text :-
                 sub_atom,
                 atomic_list_concat,
                 substring,
-                surrogate
+                surrogate,
+                atom_length,
+                atom_number,
+                current_atom
               ]).
 
 :- begin_tests(char_code).
@@ -180,6 +183,21 @@ test(attvar, X-Y == ab-ok) :-
     freeze(X, Y = ok),
     atom_concat(a, b, X).
 
+test(concat, true) :-
+    atom_concat(gnu, gnat, gnugnat).
+test(prefix, X == gnu) :-
+    atom_concat(X, gnat, gnugnat).
+test(suffix, X == gnat) :-
+    atom_concat(gnu, X, gnugnat).
+test(empty, X == '') :-
+    atom_concat('', X, '').
+test(enum, Pairs == [''-abc, a-bc, ab-c, abc-'']) :-
+    findall(X-Y, atom_concat(X, Y, 'abc'), Pairs).
+test(empty_prefix, X == '') :-
+    atom_concat(X, a, a).
+test(empty_both, X-Y == ''-'') :-
+    atom_concat(X, Y, '').
+
 :- end_tests(atom_concat).
 
 
@@ -191,6 +209,25 @@ test(read, T == foo(a)) :-
     term_to_atom(T, 'foo(a)').
 test(read, T == '\'a\\nb\\\\c\'') :-
     term_to_atom('a\nb\\c', T).
+
+
+s(0, 0) :- !.
+s(N, s(S)) :-
+    NN is N - 1,
+    s(NN, S).
+
+termtest(N) :-
+    s(N, S),
+    term_to_atom(S, A),
+    atom_length(A, L),
+    L =:= 3*N+1,
+    atom_to_term(A, S2, []),
+    S == S2.
+
+test(nested_10) :-
+    termtest(10).
+test(nested_1000) :-
+    termtest(1000).
 
 :- end_tests(term_to_atom).
 
@@ -323,6 +360,17 @@ test(atom, X == '42 ') :-
 test(atom, X == '42 \u8607') :-         % test wchar conversion
     name(X, `42 \u8607`).
 
+test(atom, X == `hello`) :-
+    name(hello, X).
+test(int, V == 5) :-
+    name(V, `5`).
+test(float, V =:= 50000) :-
+    name(V, `5.0e4`).
+test(not_a_number, V == '5.0e4a') :-
+    name(V, `5.0e4a`).
+test(empty, V == '') :-
+    name(V, ``).
+
 :- end_tests(name).
 
 :- begin_tests(sub_atom).
@@ -349,6 +397,15 @@ test(icasechk_start_non_bmp) :-         % Start counts code points
     sub_atom_icasechk('\x10400\\x10401\X', 2, x).
 test(icasechk_start_fail, fail) :-
     sub_atom_icasechk('ΣΟΦΙΑ', 1, 'φια').
+
+test(after_too_long, fail) :-
+    sub_atom(a, _, _, 3, _).
+test(len_too_long, fail) :-
+    sub_atom(a, _, 3, _, _).
+test(before_too_long, fail) :-
+    sub_atom(a, 3, _, _, _).
+test(shared_vars, List == [t(0, 1, a), t(2, 0, '')]) :-
+    findall(t(B,L,S), sub_atom(ab, B, L, L, S), List).
 
 :- end_tests(sub_atom).
 
@@ -434,3 +491,46 @@ remove_suffix2(Atom, Suffix, FirstPart) :-
     atom_concat(FirstPart, Suffix, Atom).
 
 :- end_tests(substring).
+
+:- begin_tests(atom_length).
+
+test(len, X == 5) :-
+    atom_length('hello', X).
+
+:- end_tests(atom_length).
+
+:- begin_tests(atom_number).
+
+test(int, X == 42) :-
+    atom_number('42', X).
+test(float) :-
+    atom_number('1.0', X),
+    float(X).
+test(float_to_atom, X == '1.0') :-
+    atom_number(X, 1.0).
+test(int_to_atom, X == '42') :-
+    atom_number(X, 42).
+test(bigint, A2 == A) :-
+    A is 1<<42,
+    number_codes(A, Codes),
+    number_codes(A2, Codes).
+
+:- end_tests(atom_number).
+
+:- begin_tests(current_atom).
+
+test(enum) :-
+    findall(X, current_atom(X), Atoms),
+    maplist(atom, Atoms),
+    memberchk(atom, Atoms),
+    memberchk(current_atom, Atoms),
+    memberchk('', Atoms),
+    memberchk(foobar, Atoms),
+    length(Atoms, L),
+    L > 100.                            % else something is wrong!
+test(complete) :-
+    '$atom_completions'(stat, List),
+    length(List, Len),
+    Len > 2.
+
+:- end_tests(current_atom).

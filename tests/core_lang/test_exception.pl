@@ -45,7 +45,8 @@ Please define a test-set for each predicate.
 
 test_exception :-
 	run_tests([ throw,
-		    ex_coroutining
+		    ex_coroutining,
+		    catch_throw
 		  ]).
 
 :- begin_tests(throw).
@@ -87,3 +88,42 @@ test(failing_catchers, R == outer(2)) :-	% catchers whose wakeup fails
 
 attr_unify_hook(no, _) :-
 	fail.
+
+:- begin_tests(catch_throw).
+
+do_exception_1 :-
+	unbound(A),
+	A.
+
+unbound(_).
+
+rethrow(G) :-
+	catch(G, E, throw(E)).
+
+throwit :-
+	throw(foo(_)).
+
+catchme :-
+	catch(throwit, _, true).
+
+tcatch :-
+	catch(ierror, E, throw(ok(E))).
+
+ierror :-
+	garbage_collect,
+	atom_codes(_,_).
+
+test(call, error(instantiation_error)) :-
+	do_exception_1.
+test(fail_handler, fail) :-
+	catch(do_exception_1, _, fail).
+test(rethrow, error(instantiation_error)) :-
+	rethrow(do_exception_1).
+test(bind_ball, X == a) :-
+	catch(throwit, foo(X), X = a).
+test(catch_in_handler) :-
+	catch(throwit, _, catchme).
+test(gc, throws(ok(error(_,_)))) :-
+	tcatch.
+
+:- end_tests(catch_throw).

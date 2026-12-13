@@ -47,7 +47,8 @@ test_gc :-
 		    gc_crash,
 		    gc_crash2,
 		    gc_mark,
-		    agc
+		    agc,
+		    gc_basic
 		  ]).
 
 :- module_transparent
@@ -299,3 +300,31 @@ test(usercall, A == Ok) :-
 	atom_concat(abcd, efgh, Ok).
 
 :- end_tests(agc).
+
+:- begin_tests(gc_basic).
+
+gc_data(a).
+
+test(gc) :-
+	garbage_collect.
+test(not_unify) :-			% Beautiful crash.  See compilation of \+
+	\+( x(X,2) == x(X,1) ),
+	garbage_collect,
+	true.
+test(double_neg) :-
+	\+ \+ ( gc_data(X),
+		garbage_collect,
+		X == a
+	      ).
+test(catch_var) :-
+	catch(_,_,garbage_collect).
+test(catch_int) :-
+	G = 25,
+	catch(G,_,garbage_collect).
+test(catch_float) :-
+	G = 1.25,
+	catch(G,_,garbage_collect).
+test(agc) :-
+	garbage_collect_atoms.
+
+:- end_tests(gc_basic).

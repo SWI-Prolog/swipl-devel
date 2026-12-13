@@ -57,6 +57,17 @@ test(reserved, R == [[],a,W]) :-		% blobs sort before text
 	atom_codes(W, [1040,1041]),
 	sort([a,[],W], R).
 
+test(one, R == [x]) :-
+	sort([x], R).
+test(dupl, R == [b,c,e]) :-
+	sort([e,b,c,e], R).
+test(partial_output, G == [g]) :-
+	sort([a,g,b], [a,b|G]).
+test(var, X == Y) :-
+	sort([X], [Y]).
+test(vars) :-
+	sort([_X, _Y], [_,_]).
+
 :- end_tests(sort).
 
 :- begin_tests(msort).
@@ -74,6 +85,9 @@ test(cyclic, [ sto(rational_trees),setup(L=[a,b,c|L]),
 	       error(type_error(list, L))
 	     ]) :-
 	msort(L, _).
+
+test(dupl, R == [b,c,e,e]) :-
+	msort([e,b,c,e], R).
 
 :- end_tests(msort).
 
@@ -96,6 +110,9 @@ test(element, [error(type_error(pair,1))]) :- % 8.18.5.3 d
 	keysort([1],_).
 %test(output, [error(type_error(list,[_|a]))]) :- % 8.18.5.3 e missing
 %	keysort([a-b],[_|a]).
+test(stable, R == [b-5,c-6,e-2,e-1]) :-
+	keysort([e-2,b-5,c-6,e-1], R).
+
 :- end_tests(keysort).
 
 :- begin_tests(sort4).

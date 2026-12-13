@@ -34,6 +34,8 @@
 
 test_arith :-
 	run_tests([ arith_basics,
+		    arith_text,
+		    int_overflow,
 		    div,
 		    gdiv,
 		    rem,
@@ -146,6 +148,45 @@ test(cmp_1) :-
     A is 100.0e6, 67 < A.
 
 :- end_tests(arith_basics).
+
+:- begin_tests(arith_text).
+
+test(string, A == 97) :-
+    A is "a".
+test(list, A == 97) :-
+    A is [a].
+
+:- end_tests(arith_text).
+
+% Only for bounded integers.
+
+:- begin_tests(int_overflow,
+               [ condition(( current_prolog_flag(iso, false),
+                             current_prolog_flag(max_integer, _)))
+               ]).
+
+test(add) :-
+    current_prolog_flag(max_integer, MI),
+    ToHigh is MI + 10000,
+    float(ToHigh).
+test(syntax_1) :-
+    (   current_prolog_flag(max_integer, 2147483647)
+    ->  term_to_atom(X, 2147483648)
+    ;   current_prolog_flag(max_integer, 9223372036854775807)
+    ->  term_to_atom(X, 9223372036854775808)
+    ),
+    float(X).
+test(syntax_2, X =:= Float) :-
+    (   current_prolog_flag(max_integer, 2147483647)
+    ->  Chars = `41234567891`,
+        Float = 41234567891.0
+    ;   Chars = `9223372036854775900`,
+        Float = 9223372036854775900.0
+    ),
+    name(X, Chars),
+    float(X).
+
+:- end_tests(int_overflow).
 
 :- begin_tests(div).
 

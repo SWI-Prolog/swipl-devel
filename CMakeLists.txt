@@ -391,13 +391,10 @@ endif()
 
 add_test(NAME swipl:abi-version
 	 COMMAND ${PROG_SWIPL} --abi-version)
-add_test(NAME swipl:basic
-	 COMMAND ${PROG_SWIPL} -f none --no-packs --on-error=status
-	 -q ${CMAKE_CURRENT_SOURCE_DIR}/tests/test.pl --no-subdirs)
 foreach(test ${SWIPL_TEST_DIRS})
   add_test(NAME swipl:${test}
 	   COMMAND ${PROG_SWIPL} -f none --no-packs --on-error=status
-	   -q ${CMAKE_CURRENT_SOURCE_DIR}/tests/test.pl --no-core ${test})
+	   -q ${CMAKE_CURRENT_SOURCE_DIR}/tests/test.pl ${test})
 endforeach()
 
 # Some source files are copied between packages because the packages

@@ -49,7 +49,8 @@ This module is a Unit test for predicates that manage string objects.
 
 test_string :-
 	run_tests([ string,
-		    string_bytes
+		    string_bytes,
+		    string_misc
 		  ]).
 
 :- begin_tests(string).
@@ -142,3 +143,23 @@ test(hello, error(representation_error(encoding))) :-
 	string_bytes(今日は, _, iso_latin_1).
 
 :- end_tests(string_bytes).
+
+:- begin_tests(string_misc).
+
+:- set_prolog_flag(back_quotes, string).
+test(sub_string, fail) :-
+	sub_string(`HTTP/1.1 404 Not Found`, _, _, _, `OK`).
+test(compare) :-
+	`hello` == `hello`.
+:- set_prolog_flag(back_quotes, codes).
+
+test(atom_string_atom, X == an_atom) :-
+	atom_string(X, an_atom).
+test(atom_string_list, X == a_list) :-
+	atom_codes(a_list, Codes),
+	atom_string(X, Codes).
+test(atom_string_string, X == a_string) :-
+	atom_string(a_string, String),
+	atom_string(X, String).
+
+:- end_tests(string_misc).

@@ -37,7 +37,8 @@
 :- use_module(library(debug)).
 
 test_gvar :-
-    run_tests([ nb_setval
+    run_tests([ nb_setval,
+                gvar
               ]).
 
 :- begin_tests(nb_setval).
@@ -57,3 +58,48 @@ test(plain_attvar) :-
     ).
 
 :- end_tests(nb_setval).
+
+:- begin_tests(gvar).
+
+nogvar(Var) :-
+    catch(nb_getval(Var, _), E, true),
+    subsumes_term(error(existence_error(variable, Var), _), E).
+
+test(set) :-
+    nb_setval(gnu, gnat),
+    nb_getval(gnu, gnat),
+    \+ nb_getval(gnu, x),
+    nb_getval(gnu, X),
+    X == gnat,
+    nb_delete(gnu),
+    nogvar(gnu).
+test(backtrack_compound) :-
+    nb_setval(gnu, gnat(1)),
+    (   b_setval(gnu, gnat(2)),
+        garbage_collect,
+        b_getval(gnu, gnat(2)),
+        fail
+    ;   b_getval(gnu, gnat(1))
+    ),
+    nb_delete(gnu).
+test(backtrack_atom) :-
+    nb_setval(gnu, gnat),
+    (   b_setval(gnu, gnat),
+        garbage_collect,
+        b_getval(gnu, gnat),
+        fail
+    ;   b_getval(gnu, gnat)
+    ),
+    nb_delete(gnu).
+test(backtrack_new) :-
+    (   b_setval(gnu, 1),
+        fail
+    ;   nogvar(gnu)
+    ),
+    nb_delete(gnu).
+test(attvar, A =@= B) :-
+    freeze(A, fail),
+    nb_setval(gvar1, A),
+    nb_getval(gvar1, B).
+
+:- end_tests(gvar).

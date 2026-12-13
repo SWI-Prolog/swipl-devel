@@ -53,4 +53,17 @@ test(long, Got == Set) :-
 	setenv(tv, Set),
 	getenv(tv, Got).
 
+test(getenv) :-
+	(   current_prolog_flag(wine_version, _)
+	->  getenv('WINEPREFIX', _)
+	;   getenv('PATH', _)
+	).
+test(setenv, X == yes) :-
+	setenv(pltestsetenv, yes),
+	getenv(pltestsetenv, X).
+test(unsetenv, fail) :-
+	setenv(pltestsetenv, yes),
+	unsetenv(pltestsetenv),
+	getenv(pltestsetenv, _).
+
 :- end_tests(env).

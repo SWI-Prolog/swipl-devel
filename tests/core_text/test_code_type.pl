@@ -39,6 +39,7 @@
 :- use_module(library(aggregate)).
 :- use_module(library(debug)).
 :- use_module(library(ordsets)).
+:- use_module(library(lists), [subset/2]).
 :- use_module(library(varnumbers)).
 
 /** <module> Test Prolog text code_typeting primitives
@@ -61,6 +62,22 @@ test(code_type) :-
 	gen,
 	retractall(ct(_,_)).
 
+test(to_lower) :-
+	code_type(97, to_lower(97)),
+	code_type(97, to_lower(65)).
+test(lower) :-
+	findall(X, code_type(X, lower), Lower),
+	string_codes("abcdefghijklmnopqrstuvwxyz", AZ),
+	subset(AZ, Lower).
+test(digit_weight) :-
+	code_type(48, digit(0)).
+test(digit_enum, [nondet, X == 48]) :-
+	code_type(X, digit(0)).
+test(digit_weight_out, W == 0) :-
+	code_type(48, digit(W)).
+test(quote, fail) :-
+	code_type(0, quote).
+
 :- end_tests(code_type).
 
 /* The character classes are derived from the Unicode Character
@@ -72,6 +89,10 @@ test(code_type) :-
  */
 
 :- begin_tests(code_type_unicode).
+
+test(alnum) :-
+	char_code(X, 1080),
+	code_type(X, alnum).
 
 test(white_space, all(C == [0x09,0x0a,0x0b,0x0c,0x0d,0x20,0x85,0xa0,
 			    0x1680,0x2000,0x2001,0x2002,0x2003,0x2004,

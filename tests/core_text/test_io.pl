@@ -36,11 +36,11 @@
 :- module(test_io, [test_io/0]).
 :- use_module(library(plunit)).
 :- use_module(library(debug)).
+:- use_module(library(readutil)).
 
 /** <module> Test Prolog core I/O
 
-This module is a Unit test for   Prolog built-ins that process I/O. Most
-of these these are in pre-unit test format in the main test.pl
+This module is a Unit test for Prolog built-ins that process I/O.
 
 @author	Jan Wielemaker
 */
@@ -48,7 +48,8 @@ of these these are in pre-unit test format in the main test.pl
 test_io :-
 	run_tests([ io,
 		    stream_pair,
-		    line_position
+		    line_position,
+		    tell
 		  ]).
 
 :- begin_tests(io, [sto(rational_trees)]).
@@ -226,3 +227,42 @@ test(abort_on_length, [true(Pos > 0)]) :-	% never swallow the stream
 	lpos(( write('\e['), format('~s', [Codes]) ), Pos).
 
 :- end_tests(line_position).
+
+:- begin_tests(tell).
+
+test(switch, TX-TY == [a,c]-[b]) :-
+	tmp_file(test_x, X),
+	tmp_file(test_y, Y),
+	tell(X),
+	format('~q.~n', [a]),
+	tell(Y),
+	format('~q.~n', [b]),
+	tell(X),
+	format('~q.~n', [c]),
+	told,
+	tell(Y),
+	told,
+	read_file_to_terms(X, TX, []),
+	read_file_to_terms(Y, TY, []),
+	delete_file(X),
+	delete_file(Y),
+	\+ stream_property(_, file_name(X)),
+	\+ stream_property(_, file_name(Y)).
+test(restore, TY == [b]) :-
+	tmp_file(test_y, Y),
+	current_output(OrgOut),
+	open_null_stream(Out),
+	set_output(Out),
+	write(Out, x),
+	telling(Old), tell(Y),
+	format('~q.~n', [b]),
+	told, tell(Old),
+	write(Out, y),
+	flush_output(Out),
+	character_count(Out, 2),
+	close(Out),
+	set_output(OrgOut),
+	read_file_to_terms(Y, TY, []),
+	delete_file(Y).
+
+:- end_tests(tell).

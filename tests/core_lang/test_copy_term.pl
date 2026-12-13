@@ -43,7 +43,8 @@
 test_copy_term :-
     run_tests([ copy_term,
 		copy_term_4,
-                copy_term_nat_4
+                copy_term_nat_4,
+                copy_term_misc
 	      ]).
 
 /** <module> Test unit for copy_term/2 and friends
@@ -132,3 +133,81 @@ shared_subterms(T, Copy, Shared) :-
 
 factorize_term(Term, Skeleton, Substitution) :-
     '$factorize_term'(Term, Skeleton, Substitution).
+
+:- begin_tests(copy_term_misc).
+
+test(atom, X == a) :-
+    copy_term(a, X).
+test(var, true(X \== Y)) :-
+    copy_term(X, Y).
+test(ground, Y == f(a)) :-
+    copy_term(f(a), Y).
+test(fresh_var, true(X \== Z)) :-
+    copy_term(f(X), Y),
+    Y = f(Z).
+test(shared_var, A == B) :-
+    copy_term(f(X, X), Y),
+    Y = f(A,B).
+test(cyclic, [sto(rational_trees)]) :-
+    X = f(X),
+    copy_term(X, Y),
+    X = Y.
+test(numbervars) :-
+    T = (A=foo(bar(A), y:x(A, b, c))),
+    copy_term(T, B),
+    numbervars(B, 0, _),
+    \+ ground(T).
+test(attvar_1) :-                       % copy attributed variables
+    X = foo(V),
+    put_attr(V, ct_test, y),
+    copy_term(X, Y),
+    Y = foo(Arg),
+    get_attr(Arg, ct_test, A),
+    A == y,
+    put_attr(Arg, ct_test, z),
+    get_attr(V, ct_test, y).
+test(attvar_2, A == B) :-
+    X = foo(V,V),
+    put_attr(V, ct_test, y),
+    copy_term(X, Y),
+    Y = foo(A,B),
+    get_attr(A, ct_test, y).
+test(attvar_3, Y == Z) :-
+    put_attr(X, ct_test, f(X)),
+    copy_term(X, Y),
+    get_attr(Y, ct_test, A),
+    A = f(Z).
+test(attvar_4, D2 == true) :-
+    context_module(M),
+    G1 = true,
+    G2 = (Done = true),
+    freeze(X, G1),
+    freeze(X, G2),
+    copy_term(X, Y),
+    X = ok,
+    Done == true,
+    get_attr(Y, freeze, Att),
+    Att = '$and'(M:true, M:(D2=true)),
+    var(D2),
+    Y = ok.
+test(reset) :-                          % reset cycle resetting for shared
+    A = [a:b,c:d|_],                    % terms.
+    copy_term(A,_B),
+    A = [a:b,c:d|_].
+test(nat_shared) :-                     % shared variables
+    put_attr(X, foo, y),
+    T = x(X,X),
+    copy_term_nat(T, Y),
+    Y = x(A,B), A == B, var(A), \+ attvar(A),
+    T = x(C,D), C == D, var(C), get_attr(C, foo, y).
+test(nat_cyclic, [sto(rational_trees)]) :-
+    put_attr(X, foo, x),
+    T = t(T,X),
+    copy_term_nat(T, Y),
+    A = t(A,B),
+    Y = A,
+    var(B), \+ attvar(B),
+    arg(2, T, X2),
+    get_attr(X2, foo, x).
+
+:- end_tests(copy_term_misc).

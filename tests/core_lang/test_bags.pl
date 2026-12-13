@@ -39,12 +39,11 @@
 :- use_module(library(plunit)).
 
 test_bags :-
-	run_tests([ bags
+	run_tests([ bags,
+		    setof_bagof
 		  ]).
 
 /** <module> Test findall, bagof, etc.
-
-@tbd	Only tests new findnsols/4,5.  Other tests are in test.pl
 */
 
 :- begin_tests(bags).
@@ -94,3 +93,99 @@ gen_atom(A) :-
 	atom_concat(aaaa, X, A).
 
 :- end_tests(bags).
+
+:- begin_tests(setof_bagof).
+
+foo(1, a).
+foo(2, b).
+foo(3, c).
+foo(1, d).
+foo(2, e).
+foo(3, f).
+
+type(atom).
+type(S) :- atom_string(string, S).
+type(42).
+type(3.14).
+type([a, list]).
+type(compound(1)).
+type(compound(A, A)).
+type(compound(_A, _B)).
+
+set(X, 1) :- type(X).
+set(X, 2) :- type(X).
+
+test(nested, Result == [ 1 - [a,d], 2 - [b,e], 3 - [c,f] ]) :-
+	setof(A-Pairs, setof(B, foo(A,B), Pairs), Result0),
+	keysort(Result0, Result).
+test(types) :-
+	setof(X-Ys, setof(Y, set(X,Y), Ys), R0),
+	atom_string(string, S),
+	keysort(R0, R),
+	(   R =@= [3.14-[1, 2],
+		   42-[1, 2],
+		   S-[1, 2],
+		   atom-[1, 2],
+		   compound(1)-[1, 2],
+		   [a, list]-[1, 2],
+		   compound(_A0, _B0)-[1, 2], % order is not defined
+		   compound(A, A)-[1, 2]]
+	->  true
+	;   R =@= [3.14-[1, 2],
+		   42-[1, 2],
+		   S-[1, 2],
+		   atom-[1, 2],
+		   compound(1)-[1, 2],
+		   [a, list]-[1, 2],
+		   compound(A, A)-[1, 2],
+		   compound(_A1, _B1)-[1, 2]]
+	->  true
+	;   R =@= [3.14-[1, 2],
+		   42-[1, 2],
+		   S-[1, 2],
+		   atom-[1, 2],
+		   compound(1)-[1, 2],
+		   compound(A, A)-[1, 2],
+		   compound(_A1, _B1)-[1, 2],
+		   [a, list]-[1, 2]]		% using `.`
+	->  true
+	;   R =@= [3.14-[1, 2],
+		   42-[1, 2],
+		   S-[1, 2],
+		   atom-[1, 2],
+		   compound(1)-[1, 2],
+		   compound(_A1, _B1)-[1, 2],
+		   compound(A, A)-[1, 2],
+		   [a, list]-[1, 2]]
+	).
+test(free_variable_set, [G == m:hello(X,Y), V == v]) :-
+	'$free_variable_set'(X^(m:Y^hello(X,Y)), G, V).
+test(bagof_vars, Xs == List) :-
+	List = [_,_,_],
+	bagof(X, member(X, List), Xs).
+test(bagof_goal, Xs == [member(1, [1,2]), member(2, [1,2])]) :-
+	Goal = member(_, [1,2]),
+	bagof(Goal, Goal, Xs).
+test(setof_vars_unify) :-
+	List = [_,_,_],
+	setof(X, member(X, List), Xs),
+	Xs = List.
+test(setof_vars_sorted, Xs == LS) :-
+	List = [_,_,_],
+	setof(X, member(X, List), Xs),
+	sort(List, LS).
+test(setof_free_vars) :-
+	findall(f(X,Y,Z), setof(t,(X=Y;Y=Z;Z=X),_), Fs),
+	Fs = [_,_,_],
+	Ms = [f(X,X,_),f(_,Y,Y),f(X,_,X)],
+	\+ ( member(M, Ms), \+ ( member(F, Fs), F =@= M ) ).
+test(bagof_demoen) :-			% Bart Demoen's example
+	findall(f(X,Z,A,B,Out),
+		( Given = [f(X,1),f(2,Z)],
+		  bagof(A,member(f(A,B),Given),Out)
+		), Fs),
+	Fs = [_,_],
+	Ms = [f(X, Z, A, Z, [2]), f(X, Z, A, 1, [X])],
+	\+ ( member(M, Ms), \+ ( member(F, Fs), F =@= M ) ).
+
+:- end_tests(setof_bagof).

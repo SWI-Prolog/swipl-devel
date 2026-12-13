@@ -47,7 +47,8 @@ unification is wrong you won't get as far as running this test :-)
 test_attvar :-
     run_tests([ attvar,
 		freeze,
-		attvar_with_occurs_check
+		attvar_with_occurs_check,
+		attvar_basics
 	      ]).
 
 :- begin_tests(attvar).
@@ -107,3 +108,139 @@ test(occurs_check, fail) :-
     unify_with_occurs_check(P, Q).
 
 :- end_tests(attvar_with_occurs_check).
+
+:- begin_tests(attvar_basics).
+
+:- dynamic
+    woken/2,
+    mark/1,
+    avar_findall/1.
+
+avar_test:attr_unify_hook(_Att, _Val).
+avar_woken:attr_unify_hook(Att, Var) :-
+    assert(woken(Att, Var)).
+
+u_predarg(predarg).
+u_termarg(f(termarg)).
+u_nil([]).
+u_list([a]).
+u_args(X, X).
+
+u(predarg, X) :-
+    u_predarg(X).
+u(termarg, X) :-
+    u_termarg(f(X)).
+u(nil, X) :-
+    u_nil(X).
+u(list, X) :-
+    u_list(X).
+u(unify, X) :-
+    X = unify.
+u(arith, X) :-
+    X is 3.
+u(args, X) :-
+    u_args(X, args).
+u(functor, X) :-
+    functor(X, foo, 1).
+
+test_wakeup(How) :-
+    freeze(X, Y=ok),
+    u(How, X),
+    Y == ok.
+
+test(access, H == hello) :-             % very basic access
+    put_attr(X, avar_test, hello),
+    get_attr(X, avar_test, H).
+test(backtrack) :-                      % test backtracking
+    retractall(mark(_)),
+    put_attr(X, avar_test, hello),
+    (   put_attr(X, avar_test, world),
+        get_attr(X, avar_test, A),
+        A == world,
+        assert(mark(1)),                % point must be reached
+        fail
+    ;   get_attr(X, avar_test, A),
+        A == hello
+    ),
+    retract(mark(1)).
+test(record_shared, A == B) :-
+    put_attr(X, avar_test, hello),
+    recorda(x, x(X,X), Ref),
+    recorded(_, x(A,B), Ref),
+    erase(Ref).
+test(record_attr, A == hello) :-
+    put_attr(X, avar_test, hello),
+    recorda(x, X, Ref),
+    recorded(_, Y, Ref),
+    erase(Ref),
+    var(Y),
+    get_attr(Y, avar_test, A).
+test(wakeup_predarg) :-
+    test_wakeup(predarg).
+test(wakeup_termarg) :-
+    test_wakeup(termarg).
+test(wakeup_nil) :-
+    test_wakeup(nil).
+test(wakeup_unify) :-
+    test_wakeup(unify).
+test(wakeup_arith) :-
+    test_wakeup(arith).
+test(wakeup_args) :-
+    test_wakeup(args).
+test(wakeup_functor) :-
+    test_wakeup(functor).
+test(attvar) :-
+    put_attr(X, avar_test, a),
+    attvar(X).
+test(var) :-
+    put_attr(X, avar_test, a),
+    var(X).
+test(nonvar, fail) :-
+    put_attr(X, avar_test, a),
+    nonvar(X).
+test(ground, fail) :-
+    put_attr(X, avar_test, a),
+    ground(X).
+test(atomic, fail) :-
+    put_attr(X, avar_test, a),
+    atomic(X).
+test(term_hash, true(var(H))) :-
+    freeze(X, write(a)),
+    term_hash(X, H).
+test(findall, [L-X == [aap]-aap]) :-
+    retractall(avar_findall(_)),
+    findall(A, freeze(A, assert(avar_findall(A))), L),
+    L=[aap],
+    retract(avar_findall(X)).
+test(bagof) :-
+    CVars = [X1,X2],
+    put_attr(X1, avar_test, x),
+    put_attr(X2, avar_test, x),
+    bagof(CVar, member(CVar,CVars), All),
+    All = [C1, C2],
+    get_attr(C1, avar_test, x),
+    get_attr(C2, avar_test, x).
+test(variant_1) :-
+    freeze(X, write(x)), freeze(Y, write(x)), X =@= Y.
+test(variant_2) :-
+    freeze(X, write(x)), freeze(Y, write(y)), X \=@= Y.
+test(variant_3) :-
+    freeze(X, write(X)), freeze(Y, write(Y)), X =@= Y.
+test(variant_4) :-
+    freeze(X, write(X)), freeze(Y, write(_Z)), X \=@= Y.
+test(throw_1, Ex =@= T) :-              % should be ==
+    freeze(X, write(X)),
+    T = x(X),
+    catch(throw(T), Ex, true).
+test(throw_2, Ex =@= T) :-
+    freeze(X, write(X)),
+    freeze(Y, write(Y)),
+    T = x(X,_,Y),
+    catch(throw(T), Ex, true).
+test(nowake) :-
+    retractall(woken(_,_)),
+    put_attr(V, avar_woken, 10),
+    \+ (V-a = 10-b),
+    \+ woken(_,_).
+
+:- end_tests(attvar_basics).
