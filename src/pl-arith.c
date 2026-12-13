@@ -2037,44 +2037,38 @@ static double cr_##func(double in) \
   int roundMode = fegetround(); \
   if ( roundMode != FE_TONEAREST ) fesetround(FE_TONEAREST); \
   result = func(in); \
-  if ( isfinite(result) ) \
-  { switch( roundMode ) \
-    { case FE_UPWARD: \
-	result = (result <  1.0) ? nexttoward(result, INFINITY) :  1.0; \
-	break; \
-      case FE_DOWNWARD: \
-	result = (result > -1.0) ? nexttoward(result,-INFINITY) : -1.0; \
-	break; \
-      case FE_TOWARDZERO: \
-	result = nexttoward(result, 0); \
-	break; \
-    } \
+  if (isfinite(result)) switch( roundMode ) \
+  { case FE_UPWARD: \
+	  result = (result <  1.0) ? nexttoward(result, INFINITY) :  1.0; break; \
+    case FE_DOWNWARD: \
+	  result = (result > -1.0) ? nexttoward(result,-INFINITY) : -1.0; break; \
+    case FE_TOWARDZERO: \
+	  result = (fabs(result)) <= 1.0 ? nexttoward(result, 0) : copysign(1.0,result); break; \
   } \
   if ( roundMode != FE_TONEAREST ) fesetround(roundMode); \
   return result; \
 }
 
-// special case for unary function exp with lower limit of 0.0
-static double
-cr_exp(double in)
-{ double result;
-  int roundMode = fegetround();
-  if ( roundMode != FE_TONEAREST ) fesetround(FE_TONEAREST);
-  result = exp(in);
-  switch( roundMode )
-  { case FE_UPWARD:
-      if ( in != -INFINITY )
-	result = nexttoward(result, INFINITY);
-      break;
-    case FE_DOWNWARD:
-    case FE_TOWARDZERO:
-      if ( result != INFINITY )
-	result = nexttoward(result,0);
-      break;
-  }
-  if ( roundMode != FE_TONEAREST ) fesetround(roundMode);
-  return result;
+// #define unary function with result >= limit
+#define CR_FUNC_L(func,limit) \
+static double cr_##func(double in) \
+{ double result; \
+  int roundMode = fegetround(); \
+  if ( roundMode != FE_TONEAREST ) fesetround(FE_TONEAREST); \
+  result = func(in); \
+  if (isfinite(result)) switch( roundMode ) \
+  { case FE_UPWARD: \
+      result = nexttoward(result, INFINITY); break; \
+    case FE_DOWNWARD: \
+      result = (result > limit) ? nexttoward(result, -INFINITY) : limit; break;\
+    case FE_TOWARDZERO: \
+      result = (result > limit) ? nexttoward(result, 0) : limit; break; \
+   } \
+  if ( roundMode != FE_TONEAREST ) fesetround(roundMode); \
+  return result; \
 }
+
+CR_FUNC_L(exp,0.0)
 
 CR_FUNC(log)
 
@@ -2110,30 +2104,15 @@ cr_atan2(double y, double x)
 
 CR_FUNC(sinh)
 
-// special case for unary cosh with lower limit of 1.0
-static double
-cr_cosh(double in)
-{ double result;
-  int roundMode = fegetround();
-  if ( roundMode != FE_TONEAREST ) fesetround(FE_TONEAREST);
-  result = cosh(in);
-  if (fpclassify(result) != FP_NAN)
-  { switch( roundMode )
-    { case FE_UPWARD:
-	result = nexttoward(result, INFINITY);
-	break;
-      case FE_DOWNWARD:
-      case FE_TOWARDZERO:
-	if (result != INFINITY)
-	  result = (result > 1.0) ? nexttoward(result, 0) : 1.0;
-	break;
-    }
-  }
-  if ( roundMode != FE_TONEAREST ) fesetround(roundMode);
-  return result;
-}
+CR_FUNC_L(cosh,1.0)
 
 CR_FUNC_1(tanh)
+
+CR_FUNC(asinh)
+
+CR_FUNC_L(acosh,0.0)
+
+CR_FUNC(atanh)
 
 // special case for binary function pow with lower limit of 0.0
 static double
@@ -2142,53 +2121,36 @@ cr_pow(double base, double exp)
   int roundMode = fegetround();
   if (roundMode != FE_TONEAREST) fesetround(FE_TONEAREST);
   result = pow(base, exp);
-  if ( fpclassify(result) != FP_NAN )
-  { switch( roundMode )
-    { case FE_UPWARD:
-	result = (exp == -INFINITY) ? 0.0 : nexttoward(result, INFINITY);
-	break;
-      case FE_DOWNWARD:
-	result = (exp == -INFINITY) ? 0.0 : nexttoward(result,-INFINITY);
-	break;
-      case FE_TOWARDZERO:
-	if (result !=  INFINITY)
-	  result = nexttoward(result,0);
-	break;
-    }
+  if (isfinite(result)) switch( roundMode )
+  { case FE_UPWARD:
+      result = nexttoward(result, INFINITY); break;
+    case FE_DOWNWARD:   
+    case FE_TOWARDZERO: 
+      result = (result < 0.0) ? 0.0 : nexttoward(result,0); break;
   }
   if ( roundMode != FE_TONEAREST ) fesetround(roundMode);
   return result;
 }
 
-// special case for unary erf with bounded by +/- 1.0
-static double
-cr_erf(double in)
+CR_FUNC_1(erf)
+
+// special case for expression rather than function, custom bounds
+static double cr_erfc(double in)
 { double result;
   int roundMode = fegetround();
   if ( roundMode != FE_TONEAREST ) fesetround(FE_TONEAREST);
-  result = erf(in);  // abs(result) =< 1.0
-  if ( (fpclassify(result) != FP_NAN) &&
-       (fpclassify(in) != FP_INFINITE))
-  { switch( roundMode )
+  result =  1.0 - cr_erf(in);
+  switch( roundMode )
     { case FE_UPWARD:
-	result = (result <  1.0) ? nexttoward(result, INFINITY) : 1.0;
-	break;
+        result = (result >= 2.0 ? 2.0 : nexttoward(result,  INFINITY)); break;
       case FE_DOWNWARD:
-	result = (result > -1.0) ? nexttoward(result,-INFINITY) : -1.0;
-	break;
       case FE_TOWARDZERO:
-	if (fpclassify(in) != FP_INFINITE)
-	  result = nexttoward(result, 0);
-	break;
+        result = (result <= 0.0 ? 0.0 : nexttoward(result, -INFINITY)); break;
     }
-  }
   if ( roundMode != FE_TONEAREST ) fesetround(roundMode);
   return result;
 }
 
-static double cr_erfc(double in)
-{ return 1.0 - cr_erf(in);
-}
 #endif /*HAVE_CRMATH*/
 
 CR_FUNC(lgamma)  // for both cases (not in libcrmath, Windows issue?)
@@ -2206,6 +2168,9 @@ CR_FUNC(lgamma)  // for both cases (not in libcrmath, Windows issue?)
 #define sinh(x) cr_sinh(x)
 #define cosh(x) cr_cosh(x)
 #define tanh(x) cr_tanh(x)
+#define asinh(x) cr_asinh(x)
+#define acosh(x) cr_acosh(x)
+#define atanh(x) cr_atanh(x)
 #define pow(b,e) cr_pow(b,e)
 #define erf(x) cr_erf(x)
 #define erfc(x) cr_erfc(x)
