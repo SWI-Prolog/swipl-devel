@@ -595,6 +595,53 @@ test(ieee_rndto) :-
     assertion(rounding(float(-(Overflow+1)),r(-1.0Inf,-1.0Inf,-1.0Inf,-1.0Inf))),
     assertion(rounding(float(-(Overflow-1)),r(-1.0Inf,NMax,-1.0Inf,NMax))).
 
+% Test correct rounding of elementary functions for a few random values
+test(correct_rnding) :-
+    correct_rnd(exp(X),X,-5,5),
+    correct_rnd(log(X),X,0,50),
+    correct_rnd(log10(X),X,0,50),
+    correct_rnd(sin(X),X,-pi,pi),
+    correct_rnd(cos(X),X,-pi,pi),
+    correct_rnd(tan(X),X,-pi,pi),
+    correct_rnd(asin(X),X,-1,1),
+    correct_rnd(acos(X),X,-1,1),
+    correct_rnd(atan(X),X,-5,5),
+    correct_rnd(atan2(X,1.0),X,-5,5),
+    correct_rnd(atan2(1.0,X),X,-5,5),
+    correct_rnd(sinh(X),X,-5,5),
+    correct_rnd(cosh(X),X,-5,5),
+    correct_rnd(tanh(X),X,-5,5),
+    correct_rnd(asinh(X),X,-5,5),
+    correct_rnd(acosh(X),X,1,5),
+    correct_rnd(atanh(X),X,-1,1),
+    Pi is pi,                           % just some fixed value
+    correct_rnd(X**Pi,X,0,10),
+    correct_rnd(Pi**X,X,-5,5),
+    correct_rnd(X**3.0,X,-5,5),
+    correct_rnd(erf(X),X,-5,5),
+    correct_rnd(erfc(X),X,-5,5),
+    correct_rnd(lgamma(X),X,-5,5).
+
+test(pow_negative, true((Rn =< -15.625, -15.625 =< Rp, Rz < 0))) :-
+    roundto((-2.5)**3.0, r(_,Rp,Rn,Rz)).
+test(pow_zero, Rs == [0.0,0.0,0.0,0.0]) :-
+    roundto(2.0**(-1.0Inf), r(R1,R2,R3,R4)),
+    Rs = [R1,R2,R3,R4].
+test(pow_underflow, true((Rp > 0.0, Rn == 0.0, Rz == 0.0))) :-
+    roundto(0.5**2000.0, r(_,Rp,Rn,Rz)).
+
+test(erfc_large, true((Rn =< 1.5374597944280348e-12,
+                       1.5374597944280348e-12 =< Rp))) :-
+    roundto(erfc(5.0), r(_,Rp,Rn,_)).
+test(erfc_underflow, true((Rp >= 2.0e-45, Rn >= 0.0))) :-
+    roundto(erfc(10.0), r(_,Rp,Rn,_)).
+
+test(exact_at_inf, Rs == [ r(0.0,0.0,0.0,0.0),
+                          r(1.0,1.0,1.0,1.0),
+                          r(-1.0,-1.0,-1.0,-1.0)
+                        ]) :-
+    maplist(roundto, [exp(-1.0Inf), erf(1.0Inf), tanh(-1.0Inf)], Rs).
+
 test(bounded) :-
     assertion(bounded_number(0,10,1)),
     assertion(\+(bounded_number(0,1r2,1))),
@@ -649,6 +696,17 @@ rounding(Exp,r(Rc,Rp,Rn,Rz)) :-                 % for non-precise Exp
     set_prolog_flag(float_rounding,to_negative), Rn is Exp,
     set_prolog_flag(float_rounding,to_zero),     Rz is Exp,
     set_prolog_flag(float_rounding, Save).
+
+%!  correct_rnd(+Exp, -X, +Low, +High)
+%
+%   Test the rounding of Exp for 10 random values of X in [Low,High].
+%   On failure, assertion/1 prints Exp with the failing X.
+
+correct_rnd(Exp, X, L, H) :-
+    forall(( between(1, 10, _),
+             X is L+random_float*(H-L)
+           ),
+           assertion(test_roundto(Exp))).
 
 test_roundto(Exp) :-
     roundto(Exp, Rounded),
