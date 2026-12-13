@@ -372,6 +372,7 @@ setBuiltinPredicateProperties(void)
   LOOKUPPROC(strict_equal2);
   LOOKUPPROC(not_strict_equal2);
   LOOKUPPROC(arg3);
+  LOOKUPPROC(dmember4);
   LOOKUPPROC(print_message2);
   LOOKUPPROC(dcall1);
   LOOKUPPROC(dthread_init0);

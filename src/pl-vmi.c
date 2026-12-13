@@ -1709,6 +1709,73 @@ VMI(B_ARG_VF, VIF_BREAK, 3, (CA1_VAR,CA1_VAR,CA1_FVAR))
 }
 END_VMI
 
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+B_MEMBER implements '$member'(Var, Var, FirstVar, FirstVar), the basis of
+member/2 and memberchk/2.  It finds the first cell [H|T] of the list
+whose head may unify with the element and binds the two fresh variables
+to H and T.  Avoiding the foreign call  and the unification of H and T
+makes member/2 about as fast as a plain  Prolog loop if most elements
+unify.
+
+The fast route only handles  finding   a  cell  and reaching [].  All
+other cases (partial lists, errors,  stack   overflows,  signals and
+debug mode) call '$member'/4, which restarts  the scan from the start
+of the list.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+VMI(B_MEMBER, 0, 4, (CA1_VAR,CA1_VAR,CA1_FVAR,CA1_FVAR))
+{ Word mel, mlist, mhead, mtail;
+
+  ENSURE_GLOBAL_SPACE(4, (void)0);
+
+  mel   = varFrameP(FR, *PC++);
+  mlist = varFrameP(FR, *PC++);
+  mhead = varFrameP(FR, *PC++);
+  mtail = varFrameP(FR, *PC++);
+
+  if ( likely(truePrologFlag(PLFLAG_VMI_BUILTIN)) )
+  { member_scan_state ms = { .power = 1 };
+    Word e;
+
+    deRef2(mel, e);
+    deRef2(mlist, ms.cell);
+    for(;;)
+    { switch(member_scan(e, &ms))
+      { case MEMBER_FOUND:
+	  *mhead = linkValI(argTermP(*ms.cell, 0));
+	  *mtail = linkValI(argTermP(*ms.cell, 1));
+	  NEXT_INSTRUCTION;
+	case MEMBER_NIL:
+	  BODY_FAILED;
+	case MEMBER_SIGNAL:
+	  if ( !is_signalled() )
+	    continue;
+	  break;
+	default:
+	  break;
+      }
+      break;
+    }
+  }
+
+  if ( isVar(*mel) )   globaliseVar(mel);
+  if ( isVar(*mlist) ) globaliseVar(mlist);
+  globaliseFirstVar(mhead);
+  globaliseFirstVar(mtail);
+  ARGP = argFrameP(lTop, 0);
+  *ARGP++ = *mel;
+  *ARGP++ = *mlist;
+  *ARGP++ = *mhead;
+  *ARGP++ = *mtail;
+
+  NFR = lTop;
+  DEF = GD->procedures.dmember4->definition;
+  setNextFrameFlags(NFR, FR);
+  VMH_GOTO(normal_call);
+}
+END_VMI
+
 #endif /*O_COMPILE_IS*/
 
 

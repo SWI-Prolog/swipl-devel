@@ -131,12 +131,31 @@ test(nil, fail) :-
 	member(_, []).
 test(non_list, error(type_error(list, c))) :-
 	member(a, [b|c]).
+test(non_list, error(type_error(list, c))) :-
+	member(a, [a|c]),
+	fail.
 test(cyclic, error(type_error(list, _))) :-
 	L = [a,b,c|L],
 	member(d, L).
 test(cyclic, Xs == [b, b]) :-
 	L = [a,b,c|L],
 	findall(X, limit(2, (member(X, L), X == b)), Xs).
+test(shared, Xs =@= [3, _]) :-
+	findall(X, member(p(X,X), [p(1,2),p(3,3),p(a,b),p(Z,Z)]), Xs).
+test(shared, Xs == [4]) :-
+	findall(X, member(p(X,X,X), [p(1,_,2),p(_,4,4)]), Xs).
+test(shared, Xs == [g]) :-
+	findall(X, member(p(X,f(X)), [p(f(1),f(2)), p(g,f(g))]), Xs).
+test(shared, Xs =@= [Y-Y]) :-
+	findall(X-Y, member(p(X,Y), [p(Z,Z)]), Xs).
+test(shared, Xs == [f(1), 3]) :-
+	findall(X, member(X-X, [1-2, f(_)-f(1), 3-3]), Xs).
+test(shared, Xs == []) :-
+	findall(X, member(f(X,X,X,X,X,X,X,X,X,X), [f(1,1,1,1,1,1,1,1,1,2)]), Xs).
+test(shared, fail) :-
+	memberchk(p(X,X), [p(1,2)]).
+test(shared, H == p(3,3)) :-		% '$member'/4 must not skip-match p(1,2)
+	'$member'(p(X,X), [p(1,2),p(3,3)], H, _).
 
 :- end_tests(member).
 

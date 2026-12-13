@@ -2125,6 +2125,7 @@ Variable table operations.
 #define	compileBodyEQ(arg, ci)				LDFUNC(compileBodyEQ, arg, ci)
 #define	compileBodyNEQ(arg, ci)				LDFUNC(compileBodyNEQ, arg, ci)
 #define	compileBodyArg3(arg, ci)			LDFUNC(compileBodyArg3, arg, ci)
+#define	compileBodyMember4(arg, ci)			LDFUNC(compileBodyMember4, arg, ci)
 #define	compileBodyVar1(arg, ci)			LDFUNC(compileBodyVar1, arg, ci)
 #define	compileBodyNonVar1(arg, ci)			LDFUNC(compileBodyNonVar1, arg, ci)
 #define	compileBodyTypeTest(functor, arg, ci)		LDFUNC(compileBodyTypeTest, functor, arg, ci)
@@ -2152,6 +2153,7 @@ static boolex_t	compileBodyUnify(Word arg, compileInfo *ci);
 static boolex_t	compileBodyEQ(Word arg, compileInfo *ci);
 static boolex_t	compileBodyNEQ(Word arg, compileInfo *ci);
 static boolex_t	compileBodyArg3(Word arg, compileInfo *ci);
+static boolex_t	compileBodyMember4(Word arg, compileInfo *ci);
 #endif
 static boolex_t	compileBodyVar1(Word arg, compileInfo *ci);
 static boolex_t	compileBodyNonVar1(Word arg, compileInfo *ci);
@@ -4624,6 +4626,9 @@ A non-void variable. Create a I_CALL1 instruction for it.
       } else if ( functor == FUNCTOR_arg3 )
       { if ( (rc=compileBodyArg3(arg, ci)) != false )
 	  return rc;
+      } else if ( functor == FUNCTOR_dmember4 )
+      { if ( (rc=compileBodyMember4(arg, ci)) != false )
+	  return rc;
       }
     }
 #endif
@@ -5774,6 +5779,35 @@ compileBodyArg3(DECL_LD Word arg, compileInfo *ci)
   }
 
   return false;
+}
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Compile '$member'(Var, Var, FirstVar, FirstVar) to B_MEMBER
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+static boolex_t
+compileBodyMember4(DECL_LD Word arg, compileInfo *ci)
+{ Word av = argTermP(*arg, 0);
+  int v[4];
+
+  for(int i=0; i<4; i++)
+  { Word a;
+
+    deRef2(&av[i], a);
+    if ( (v[i]=isIndexedVarTerm(*a)) < 0 ||
+	 isFirstVar(ci->used_var, v[i]) != (i >= 2) )
+      return false;
+  }
+  if ( v[2] == v[3] )
+    return false;
+
+  isFirstVarSet(ci->used_var, v[2]);
+  isFirstVarSet(ci->used_var, v[3]);
+  Output_0(ci, B_MEMBER);
+  for(int i=0; i<4; i++)
+    Output_a(ci, VAROFFSET(v[i]));
+
+  return true;
 }
 
 
@@ -8036,6 +8070,14 @@ level_start:
 			    *ARGP++ = makeVarRef((int)*PC++);
 			  b_neq_vv_cont:
 			    BUILD_TERM(FUNCTOR_not_strict_equal2);
+			    pushed++;
+			    continue;
+      case B_MEMBER:
+			    *ARGP++ = makeVarRef((int)*PC++);
+			    *ARGP++ = makeVarRef((int)*PC++);
+			    *ARGP++ = makeVarRef((int)*PC++);
+			    *ARGP++ = makeVarRef((int)*PC++);
+			    BUILD_TERM(FUNCTOR_dmember4);
 			    pushed++;
 			    continue;
       case B_ARG_VF:

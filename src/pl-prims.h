@@ -40,6 +40,25 @@
 #ifndef _PL_PRIMS_H
 #define _PL_PRIMS_H
 
+typedef enum
+{ MEMBER_FOUND,				/* s->cell's head may unify */
+  MEMBER_NIL,				/* list ends in [] */
+  MEMBER_PARTIAL,			/* s->cell is an unbound tail */
+  MEMBER_NOT_LIST,			/* s->cell is a non-list tail */
+  MEMBER_CYCLIC,			/* cyclic list without a match */
+  MEMBER_OVERFLOW,			/* stack overflow, see s->rc */
+  MEMBER_SIGNAL				/* time to check for signals */
+} member_status;
+
+typedef struct member_scan_state
+{ Word		cell;			/* dereferenced current cell */
+  Word		check;			/* Brent cycle check cell or NULL */
+  size_t	power;			/* Brent's algorithm; init to 1 */
+  size_t	lam;
+  size_t	steps;
+  boolex_t	rc;			/* stack overflow code */
+} member_scan_state;
+
 		 /*******************************
 		 *    FUNCTION DECLARATIONS	*
 		 *******************************/
@@ -60,6 +79,7 @@
 #define	PL_same_term(t1, t2)		LDFUNC(PL_same_term, t1, t2)
 #define do_unify(t1, t2)		LDFUNC(do_unify, t1, t2)
 #define setarg(n, term, value, flags)   LDFUNC(setarg, n, term, value, flags)
+#define member_scan(e, s)		LDFUNC(member_scan, e, s)
 #endif /*USE_LD_MACROS*/
 
 #define LDFUNC_DECLARATIONS
@@ -95,6 +115,7 @@ COLD void		raiseInferenceLimitException(void);
 bool		PL_same_term(term_t t1, term_t t2);
 bool		setarg(size_t argn, term_t term, term_t value,
 		       unsigned int flags);
+member_status	member_scan(Word e, member_scan_state *s);
 
 #undef LDFUNC_DECLARATIONS
 

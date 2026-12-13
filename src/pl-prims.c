@@ -892,63 +892,105 @@ member_skip(word ew, Word h)
   return false;
 }
 
-static
-PRED_IMPL("$member", 4, member, 0)
-{ PRED_LD
-  term_t cursor = PL_new_term_refs(2);	/* current cell, Brent check cell */
-  term_t check  = cursor+1;
-  size_t steps = 0;
-  size_t power = 1, lam = 0;
-  Word e, l, c;
+/* member_unifies() is true if `h` certainly unifies with `ew`, which
+ * is a dereferenced non-variable that passed member_skip().  This
+ * avoids the trial unification for the common case where `ew` is a
+ * compound with variables, e.g., p(_,_).  It is true if each argument
+ * pair is identical, equal atomics, or holds a variable.  The pairs
+ * form a set of equations Var = Term, which is always solvable if the
+ * variables are distinct (we do not do the occurs check).
+ */
 
-  if ( !cursor )
-    return false;
-  PL_put_term(cursor, A2);
+#define MEMBER_MAX_VARS 8
 
-reload:
-  e = valTermRef(A1);
-  deRef(e);
-  l = valTermRef(cursor);
-  deRef(l);
-  c = valTermRef(check);
-  deRef(c);
-  if ( !isList(*c) )
-    c = NULL;
+static inline bool
+member_unifies(word ew, Word h)
+{ deRef(h);
+  word hw = *h;
+
+  if ( canBind(hw) || ew == hw )
+    return true;
+  if ( !isTerm(ew) )
+    return true;			/* atomic that passed member_skip() */
+
+  Functor fe = valueTerm(ew);
+  Functor fh = valueTerm(hw);
+  size_t arity = arityFunctor(fe->definition);
+  Word vars[MEMBER_MAX_VARS];
+  int nvars = 0;
+
+  for(size_t i=0; i<arity; i++)
+  { Word a = &fe->arguments[i];
+    Word b = &fh->arguments[i];
+    Word v;
+
+    deRef(a);
+    deRef(b);
+    if ( *a == *b )
+    { if ( canBind(*a) && a != b )
+	v = a;
+      else
+	continue;
+    } else if ( canBind(*a) )
+    { v = a;
+    } else if ( canBind(*b) )
+    { v = b;
+    } else if ( isTerm(*a) || isTerm(*b) )
+    { return false;
+    } else
+    { continue;				/* equal atomic (see member_skip()) */
+    }
+
+    if ( nvars == MEMBER_MAX_VARS )
+      return false;
+    for(int j=0; j<nvars; j++)
+    { if ( vars[j] == v )
+	return false;
+    }
+    vars[nvars++] = v;
+  }
+
+  return true;
+}
+
+/* member_scan() walks the list from s->cell to the first cell whose
+ * head unifies with `e`, which must be dereferenced.  It is shared by
+ * '$member'/4 and the VM instruction B_MEMBER.  It does not allocate
+ * and does not handle events: it returns, leaving the state in `s`
+ * such that the scan can be resumed after the caller dealt with the
+ * event.  On MEMBER_PARTIAL and MEMBER_NOT_LIST, s->cell is the tail.
+ */
+
+member_status
+member_scan(DECL_LD Word e, member_scan_state *s)
+{ Word l = s->cell;
+  Word c = s->check;
 
   for(;;)
   { if ( isList(*l) )
     { Word h = argTermP(*l, 0);
 
       if ( canBind(*e) || !member_skip(*e, h) )
-      { mark m;
-	boolex_t rc;
+      { boolex_t rc;
 
-	Mark(m);
-	rc = do_unify(e, h);
-	Undo(m);
-	DiscardMark(m);
+	if ( canBind(*e) || member_unifies(*e, h) )
+	{ rc = true;
+	} else
+	{ mark m;
 
-	if ( rc == true )
-	{ Word p;
-
-	  setHandle(cursor, *l);
-	  p = valTermRef(cursor);
-	  deRef(p);
-	  if ( !unify_ptrs(valTermRef(A3), argTermP(*p, 0),
-			   ALLOW_GC|ALLOW_SHIFT) )
-	    return false;
-	  p = valTermRef(cursor);
-	  deRef(p);
-	  return unify_ptrs(valTermRef(A4), argTermP(*p, 1),
-			    ALLOW_GC|ALLOW_SHIFT);
+	  Mark(m);
+	  rc = do_unify(e, h);
+	  Undo(m);
+	  DiscardMark(m);
 	}
-	if ( rc < 0 )			/* stack overflow */
-	{ setHandle(cursor, *l);
-	  if ( c )
-	    setHandle(check, *c);
-	  if ( !makeMoreStackSpace(rc, ALLOW_GC|ALLOW_SHIFT) )
-	    return false;
-	  goto reload;
+
+	if ( rc != false )
+	{ s->cell  = l;
+	  s->check = c;
+	  if ( rc == true )
+	    return MEMBER_FOUND;
+	  s->rc = rc;
+	  return MEMBER_OVERFLOW;
 	}
       }
 
@@ -959,39 +1001,99 @@ reload:
 
       if ( isList(*l) )
       { if ( *c == *l )			/* Brent's cycle detection */
-	  return ill_typed(ATOM_list, A2);
-	if ( ++lam == power )
+	  return MEMBER_CYCLIC;
+	if ( ++s->lam == s->power )
 	{ c = l;
-	  power *= 2;
-	  lam = 0;
+	  s->power *= 2;
+	  s->lam = 0;
 	}
-	if ( ++steps % MEMBER_SIGNAL_STEPS == 0 )
-	{ setHandle(cursor, *l);
-	  setHandle(check, *c);
-	  if ( PL_handle_signals() < 0 )
-	    return false;
-	  goto reload;
+	if ( ++s->steps % MEMBER_SIGNAL_STEPS == 0 )
+	{ s->cell  = l;
+	  s->check = c;
+	  return MEMBER_SIGNAL;
 	}
       }
     } else if ( isNil(*l) )
-    { return false;
-    } else if ( canBind(*l) )		/* partial list */
-    { term_t h = PL_new_term_refs(2);
-      term_t t = h+1;
-
-      if ( !h )
-	return false;
-      if ( onGlobalArea(l) )
-	setHandle(cursor, makeRefG(l));
-      else
-	cursor = A2;			/* the list itself is a local var */
-
-      return ( PL_unify_list(cursor, h, t) &&
-	       PL_unify(A3, h) &&
-	       PL_unify(A4, t) );
+    { return MEMBER_NIL;
     } else
-    { setHandle(cursor, *l);
-      return ill_typed(ATOM_list, cursor);
+    { s->cell = l;
+      return canBind(*l) ? MEMBER_PARTIAL : MEMBER_NOT_LIST;
+    }
+  }
+}
+
+static
+PRED_IMPL("$member", 4, member, 0)
+{ PRED_LD
+  term_t cursor = PL_new_term_refs(2);	/* current cell, Brent check cell */
+  term_t check  = cursor+1;
+  member_scan_state s = { .power = 1 };
+  Word e;
+
+  if ( !cursor )
+    return false;
+  PL_put_term(cursor, A2);
+
+  for(;;)
+  { e = valTermRef(A1);
+    deRef(e);
+    s.cell = valTermRef(cursor);
+    deRef(s.cell);
+    s.check = valTermRef(check);
+    deRef(s.check);
+    if ( !isList(*s.check) )
+      s.check = NULL;
+
+    switch( member_scan(e, &s) )
+    { case MEMBER_FOUND:
+      { Word p;
+
+	setHandle(cursor, *s.cell);
+	p = valTermRef(cursor);
+	deRef(p);
+	if ( !unify_ptrs(valTermRef(A3), argTermP(*p, 0),
+			 ALLOW_GC|ALLOW_SHIFT) )
+	  return false;
+	p = valTermRef(cursor);
+	deRef(p);
+	return unify_ptrs(valTermRef(A4), argTermP(*p, 1),
+			  ALLOW_GC|ALLOW_SHIFT);
+      }
+      case MEMBER_OVERFLOW:
+	setHandle(cursor, *s.cell);
+	if ( s.check )
+	  setHandle(check, *s.check);
+	if ( !makeMoreStackSpace(s.rc, ALLOW_GC|ALLOW_SHIFT) )
+	  return false;
+	continue;
+      case MEMBER_SIGNAL:
+	setHandle(cursor, *s.cell);
+	setHandle(check, *s.check);
+	if ( PL_handle_signals() < 0 )
+	  return false;
+	continue;
+      case MEMBER_NIL:
+	return false;
+      case MEMBER_CYCLIC:
+	return ill_typed(ATOM_list, A2);
+      case MEMBER_PARTIAL:
+      { term_t h = PL_new_term_refs(2);
+	term_t t = h+1;
+
+	if ( !h )
+	  return false;
+	if ( onGlobalArea(s.cell) )
+	  setHandle(cursor, makeRefG(s.cell));
+	else
+	  cursor = A2;			/* the list itself is a local var */
+
+	return ( PL_unify_list(cursor, h, t) &&
+		 PL_unify(A3, h) &&
+		 PL_unify(A4, t) );
+      }
+      case MEMBER_NOT_LIST:
+	setHandle(cursor, *s.cell);
+	return ill_typed(ATOM_list, cursor);
     }
   }
 }

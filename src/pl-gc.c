@@ -1468,6 +1468,10 @@ clearUninitialisedVarsFrame(LocalFrame fr, Code PC)
        case B_ARG_VF:
 	 clearVarSlot(fr, PC[3]);
 	 break;
+       case B_MEMBER:
+	 clearVarSlot(fr, PC[3]);
+	 clearVarSlot(fr, PC[4]);
+	 break;
       }
     }
   }
@@ -2207,6 +2211,12 @@ walk_and_mark(DECL_LD walk_state *state, Code PC, code end)
       case B_ARG_CF:
 	mark_frame_var(state, PC[1]);
 	clear_frame_var(state, PC[2], PC);
+	break;
+      case B_MEMBER:
+	mark_frame_var(state, PC[0]);
+	mark_frame_var(state, PC[1]);
+	clear_frame_var(state, PC[2], PC);
+	clear_frame_var(state, PC[3], PC);
 	break;
       case I_VAR:
       case I_NONVAR:
