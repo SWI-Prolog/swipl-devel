@@ -595,6 +595,32 @@ test(ieee_rndto) :-
     assertion(rounding(float(-(Overflow+1)),r(-1.0Inf,-1.0Inf,-1.0Inf,-1.0Inf))),
     assertion(rounding(float(-(Overflow-1)),r(-1.0Inf,NMax,-1.0Inf,NMax))).
 
+  % test correct rounding of elementary functions for small number of random values
+test(correct_rnding):-
+    assertion(correct_rnd(exp(X),X,-5,5)),
+    assertion(correct_rnd(log(X),X,0,50)),
+    assertion(correct_rnd(log10(X),X,0,50)),
+    assertion(correct_rnd(sin(X),X,-pi,pi)),
+    assertion(correct_rnd(cos(X),X,-pi,pi)),
+    assertion(correct_rnd(tan(X),X,-pi,pi)),
+    assertion(correct_rnd(asin(X),X,-1,1)),
+    assertion(correct_rnd(acos(X),X,-1,1)),
+    assertion(correct_rnd(atan(X),X,-5,5)),
+    assertion(correct_rnd(atan2(X,1.0),X,-5,5)),
+    assertion(correct_rnd(atan2(1.0,X),X,-5,5)),
+    assertion(correct_rnd(sinh(X),X,-5,5)),
+    assertion(correct_rnd(cosh(X),X,-5,5)),
+    assertion(correct_rnd(tanh(X),X,-5,5)),
+    assertion(correct_rnd(asinh(X),X,-5,5)),
+    assertion(correct_rnd(acosh(X),X,1,5)),
+    assertion(correct_rnd(atanh(X),X,-1,1)),
+	Pi is pi,  % just some fixed value
+    assertion(correct_rnd(X**Pi,X,0,10)),
+    assertion(correct_rnd(Pi**X,X,-5,5)),
+    assertion(correct_rnd(erf(X),X,-5,5)),
+    assertion(correct_rnd(erfc(X),X,-5,5)),
+    assertion(correct_rnd(lgamma(X),X,-5,5)).
+
 test(bounded) :-
     assertion(bounded_number(0,10,1)),
     assertion(\+(bounded_number(0,1r2,1))),
@@ -649,6 +675,11 @@ rounding(Exp,r(Rc,Rp,Rn,Rz)) :-                 % for non-precise Exp
     set_prolog_flag(float_rounding,to_negative), Rn is Exp,
     set_prolog_flag(float_rounding,to_zero),     Rz is Exp,
     set_prolog_flag(float_rounding, Save).
+
+correct_rnd(Exp,X,L,H) :-
+	between(1,10,_), X is L+random_float*(H-L),  % gen 10 random values in range
+	(\+test_roundto(Exp) -> !,fail).             % if a test failed, fail out
+correct_rnd(_,_,_,_).                            % all passed
 
 test_roundto(Exp) :-
     roundto(Exp, Rounded),
