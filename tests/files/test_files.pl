@@ -111,8 +111,7 @@ test(tmp_directory_halt,		% halt removes files before their dir
 			 set_prolog_flag(tmp_dir, D),\c
 			 tmp_file_stream(text, _, S), close(S)\c
 		       ))", [Parent]),
-	current_prolog_flag(executable, Exe),
-	process_create(Exe, ['-f', none, '-g', Goal, '-t', halt],
+	process_create(prolog(swipl), ['-f', none, '-g', Goal, '-t', halt],
 		       [process(PID)]),
 	process_wait(PID, exit(0)),
 	directory_files(Parent, Entries),
