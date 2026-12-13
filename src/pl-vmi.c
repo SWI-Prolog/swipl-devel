@@ -344,6 +344,12 @@ VMI(D_BREAK, 0, 0, ())
   { case I_ENTER:
       ARGP = argFrameP(lTop, 0);	/* enter body mode */
       break;
+    case B_UNIFY_EXIT:			/* ARGP may point into a term on */
+      if ( SLOW_UNIFY )			/* the global stack: move it to */
+      { ARGP = *--aTop;			/* the =/2 frame (unify_var_slow) */
+	ARGP = (Word)((intptr_t)ARGP&~uwrite);
+      }
+      break;
   }
 
   DEBUG(CHK_SECURE, checkStacks(NULL));
@@ -397,6 +403,10 @@ VMI(D_BREAK, 0, 0, ())
   { case B_UNIFY_VAR:			/* break on B_UNIFY_EXIT gets the */
     case B_UNIFY_FIRSTVAR:		/* unification as a call to =/2 */
       LD->slow_unify = true;		/* after updateAlerted() */
+      break;
+    case B_UNIFY_EXIT:			/* B_UNIFY_EXIT pops it */
+      if ( SLOW_UNIFY )
+	pushArgumentStack((Word)((intptr_t)ARGP|uwrite));
       break;
   }
 
@@ -1259,34 +1269,41 @@ unimportant because the compiler generates write (B_*) instructions.
 VMI(B_UNIFY_FIRSTVAR, VIF_BREAK, 1, (CA1_FVAR))
 { ARGP = varFrameP(FR, (int)*PC++);
   setVar(*ARGP);			/* needed for GC */
-  VMH_GOTO(unify_var_cont);
+  if ( unlikely((SLOW_UNIFY=LD->slow_unify)) )
+    VMH_GOTO(unify_var_slow);
+  UMODE = uread;			/* needed? */
+  NEXT_INSTRUCTION;
 }
 END_VMI
 
+
+/* The fast path is inline: an instruction that ends in VMH_GOTO() cannot
+   be the first of a fused chain (see FUSE()).
+*/
 
 VMI(B_UNIFY_VAR, VIF_BREAK, 1, (CA1_VAR))
 { ARGP = varFrameP(FR, (int)*PC++);
-  VMH_GOTO(unify_var_cont);
+  if ( unlikely((SLOW_UNIFY=LD->slow_unify)) )
+    VMH_GOTO(unify_var_slow);
+  UMODE = uread;
+  NEXT_INSTRUCTION;
 }
 END_VMI
 
-VMH(unify_var_cont, 0, (), ())
-{ if ( (SLOW_UNIFY=LD->slow_unify) )
-  { Word k = ARGP;
+VMH(unify_var_slow, 0, (), ())
+{ Word k = ARGP;
 
-    if ( isVar(*k) )
-    { ENSURE_GLOBAL_SPACE(1, k = ARGP);
-      globaliseVar(k);
-    }
-
-    ARGP = argFrameP(lTop, 0);
-    *ARGP++ = *k;
-    setVar(*ARGP);
-    UMODE = uwrite;			/* must write for GC to work */
-    NEXT_INSTRUCTION;
+  if ( isVar(*k) )
+  { ENSURE_GLOBAL_SPACE(1, k = ARGP);
+    globaliseVar(k);
   }
 
-  UMODE = uread;			/* needed? */
+  ARGP = argFrameP(lTop, 0);
+  *ARGP++ = *k;
+  setVar(*ARGP);
+					/* GC: finds the new arguments */
+  pushArgumentStack((Word)((intptr_t)(ARGP + 1)|uwrite));
+  UMODE = uwrite;			/* must write for GC to work */
   NEXT_INSTRUCTION;
 }
 END_VMH
@@ -1295,7 +1312,8 @@ END_VMH
 VMI(B_UNIFY_EXIT, 0, 0, ())
 { ARGP = argFrameP(lTop, 0);
   if ( SLOW_UNIFY )
-  { NFR = lTop;
+  { aTop--;				/* pushed by unify_var_slow */
+    NFR = lTop;
     DEF = GD->procedures.equals2->definition;
     setNextFrameFlags(NFR, FR);
     VMH_GOTO(normal_call);
@@ -8574,6 +8592,8 @@ END_VMH
  * as a group:
  *
  *   1: 20 pairs   2: 48 more pairs (-3.2%)   3: 49 more pairs (-0.9%)
+ *      (level 3 has B_UNIFY_VAR+H_RFUNCTOR/H_RLIST in place of H_POP+
+ *      B_UNIFY_EXIT, which the compiler no longer generates)
  *   4: 23 chains of three instructions (-0.8%)
  *   5: 5 pairs that start with H_ATOM or H_SMALLINT (time not
  *      measurable, -0.2% instructions together with inlining h_const)
@@ -8620,7 +8640,8 @@ FUSE(3, B_VAR2, B_FIRSTVAR)
 FUSE(3, B_RFUNCTOR, H_FIRSTVAR)
 FUSE(3, H_RFUNCTOR, H_VAR)
 FUSE(3, A_MUL, A_FIRSTVAR_IS)
-FUSE(3, H_POP, B_UNIFY_EXIT)
+FUSE(3, B_UNIFY_VAR, H_RFUNCTOR)
+FUSE(3, B_UNIFY_VAR, H_RLIST)
 FUSE(3, I_CUT, A_ADD_FC)
 FUSE(3, A_FIRSTVAR_IS, L_NOLCO)
 FUSE(3, A_INTEGER, A_VAR2)

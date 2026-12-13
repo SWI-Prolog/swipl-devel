@@ -5546,7 +5546,7 @@ compileBodyUnify(DECL_LD Word arg, compileInfo *ci)
     if ( is_portable_constant(*a2) )
     { Output_2(ci, first ? B_UNIFY_FC : B_UNIFY_VC, VAROFFSET(i1), word2code(*a2));
     } else
-    { int where = (first ? A_BODY : A_HEAD|A_ARG);
+    { int where = (first ? A_BODY : A_HEAD|A_ARG)|A_RIGHT;
       Output_1(ci, first ? B_UNIFY_FIRSTVAR : B_UNIFY_VAR, VAROFFSET(i1));
       if ( (rc=compileArgument(a2, where, ci)) < 0 )
 	return rc;
@@ -7911,6 +7911,7 @@ decompileBodyIter(DECL_LD decompileInfo *di, code end, Code until,
 		  segstack *stack)
 { int nested = 0;		/* nesting in FUNCTOR ... POP */
   int pushed = 0;		/* Subclauses pushed on the stack */
+  bool unify_rterm = false;	/* Var = f(...) opened by an R-functor */
   dc_frame frame;
   code op;
 
@@ -8156,6 +8157,11 @@ level_start:
 	    return rc;
 
 	  *ARGP++ = w;
+	  if ( !nested )		/* Var = f(...): B_UNIFY_EXIT pops */
+	  { pushArgumentStack(ARGP);
+	    nested++;
+	    unify_rterm = true;
+	  }
 	  ARGP= argTermP(w, 0);
 	}
 	continue;
@@ -8172,6 +8178,11 @@ level_start:
 #ifdef O_COMPILE_IS
       case B_UNIFY_EXIT:
 			  b_unify_exit:
+			    if ( unify_rterm )
+			    { ARGP = *--aTop;
+			      nested--;
+			      unify_rterm = false;
+			    }
 			    BUILD_TERM(FUNCTOR_equals2);
 			    pushed++;
 			    continue;

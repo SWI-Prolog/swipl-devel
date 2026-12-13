@@ -151,6 +151,11 @@ t_list([H|T], N) :- v(H), t_list(T, N0), N is N0+1.
 :- '$clausable'(t_unify/1).
 t_unify(A) :- v(A), A = [a].
 
+% B_UNIFY_VAR and H_RLIST are fused into one instruction.  A breakpoint
+% on the fused B_UNIFY_VAR makes the instruction take the slow path.
+:- '$clausable'(t_unify_fused/1).
+t_unify_fused(A) :- v(A), A = [a].
+
 % Arguments pushed for shared/2 must survive stack shifts in the hook.
 :- '$clausable'(t_shift/0).
 t_shift :- shared(A,A), c1.
@@ -233,6 +238,24 @@ test(unify_call, X == [a]) :-
 	    '$break_at'(Clause, PC, true),
 	    t_unify(X),
 	    '$break_at'(Clause, PC, false)).
+
+test(unify_fused, [X-Y-Hits == [a]-[a]-3]) :-
+	set_stress([], []),
+	retractall(hits(_)),
+	asserta(hits(0)),
+	clause(t_unify_fused(_), _, Clause),
+	'$break_pc'(Clause, PC, _),
+	'$fetch_vm'(Clause, PC, _, b_unify_var(_)),
+	!,
+	t_unify_fused(_),			% fuse the clause
+	setup_call_cleanup(
+	    '$break_at'(Clause, PC, true),
+	    ( t_unify_fused(X),
+	      t_unify_fused(Y),
+	      \+ t_unify_fused(b)
+	    ),
+	    '$break_at'(Clause, PC, false)),
+	retract(hits(Hits)).
 
 test(shift_in_hook) :-
 	set_stress([], []),
@@ -357,6 +380,13 @@ run(Head) :-
 prolog:break_hook(Clause, _PC, _FR, _BFR, call(Goal), _Debug, call(Goal)) :-
 	clause(t_unify(_), _, Clause),
 	!.
+prolog:break_hook(Clause, _PC, _FR, _BFR, call(Goal), _Debug, call(Goal)) :-
+	clause(t_unify_fused(_), _, Clause),
+	!,
+	retract(hits(N)),
+	N1 is N+1,
+	asserta(hits(N1)),
+	garbage_collect.
 prolog:break_hook(Clause, _PC, _FR, _BFR, _What, _Debug, continue) :-
 	clause(t_shift, _, Clause),
 	!,

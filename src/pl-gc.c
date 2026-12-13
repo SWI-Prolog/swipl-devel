@@ -3928,7 +3928,9 @@ setStartOfVMI(vm_state *state)
 	    state->argp0 = NULL;
 	  break;
 	case B_UNIFY_EXIT:
-	  assert(state->adepth == 0);
+	  assert(state->adepth == 0 || state->adepth == NO_ADEPTH);
+	  state->adepth = 0;
+	  state->argp0 = NULL;
 	  break;
 	case I_ENTER:
 	case I_SSU_COMMIT:
