@@ -355,13 +355,13 @@ slice_pairs([H|T0], [P|PL], Pairs) :-
 %   Keys. When converting from  dict  to   row,  OnEmpty  is used to
 %   compute missing values. The functor for the compound is the same
 %   as the tag of the pair. When converting from dict to row and the
-%   dict has no tag, the functor `row` is used. For example:
+%   dict has no tag or the tag `#`, the functor `row` is used. For example:
 %
 %     ==
-%     ?- Dicts = [_{x:1}, _{x:2, y:3}],
+%     ?- Dicts = [#{x:1}, #{x:2, y:3}],
 %        dicts_to_compounds(Dicts, [x], dict_fill(null), Compounds).
 %     Compounds = [row(1), row(2)].
-%     ?- Dicts = [_{x:1}, _{x:2, y:3}],
+%     ?- Dicts = [#{x:1}, #{x:2, y:3}],
 %        dicts_to_compounds(Dicts, [x,y], dict_fill(null), Compounds).
 %     Compounds = [row(1, null), row(2, 3)].
 %     ?- Compounds = [point(1,1), point(2,4)],
@@ -387,7 +387,7 @@ dict_to_compound(Keys, _, Dict, Row) :-
     pairs_keys_values(Pairs, Keys, Values),
     dict_pairs(Dict, Tag, Pairs).
 
-default_tag(Tag0, _, Tag), atom(Tag0) =>
+default_tag(Tag0, _, Tag), atom(Tag0), Tag0 \== # =>
     Tag = Tag0.
 default_tag(_, Default, Tag) =>
     Tag = Default.
