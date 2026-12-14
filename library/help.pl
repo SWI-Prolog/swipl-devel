@@ -39,14 +39,15 @@
 	    apropos/1,                  % +Search
 	    apropos/2,                  % +Search, +Options
             help_apropos/4,
-	    help_text/2                 % :PI, -Text:string
+	    help_text/2,                % :PI, -Text:string
+	    help_text/3                 % :PI, -Text:string, +Options
 	  ]).
 :- use_module(library(pldoc), []).
 :- use_module(library(isub), [isub/4]).
 :- autoload(library(apply), [maplist/3]).
 :- autoload(library(error), [must_be/2]).
 :- autoload(library(lists), [append/3, sum_list/2, select/3]).
-:- autoload(library(option), [option/3]).
+:- autoload(library(option), [option/3, merge_options/3]).
 :- autoload(library(pairs), [pairs_values/2]).
 :- autoload(library(porter_stem), [tokenize_atom/2]).
 :- autoload(library(process),
@@ -688,19 +689,38 @@ object_class(_M:_Name/_Arity, library_predicate).
 object_class(_Name//_Arity, dcg).
 object_class(_M:_Name//_Arity, dcg).
 
-%! help_text(+Predicate:term, -HelpText:string) is semidet.
+%!  help_text(+Object, -HelpText:string) is semidet.
+%!  help_text(+Object, -HelpText:string, +Options) is semidet.
 %
-%  When  Predicate  is  a  term  of  the  form  `Name/Arity`  for  which
-%  documentation exists, HelpText is the documentation in textual format
-%  (parsed from the HTML help).
+%   HelpText is the documentation for  Object   in  textual format,
+%   rendered from the HTML help. Object is  one of the notations of
+%   help/1 that does not need fuzzy matching, e.g., `Name/Arity`,
+%   `Name//Arity` or a section name such as `tabling`. Fails if there
+%   is no documentation for Object.
+%
+%   This text is intended for programs, e.g., tools that provide
+%   documentation to language models.  Options are passed to
+%   html_text/2.  Defaults are `width(80)` and `text_align(left)`,
+%   which avoids the extra spaces of justified text.
 
 help_text(Pred, HelpText) :-
+    help_text(Pred, HelpText, []).
+
+help_text(Pred, HelpText, Options) :-
     help_objects(Pred, exact, Matches), !,
     catch(help_html(Matches, exact-exact, HtmlDoc), _, fail),
     setup_call_cleanup(open_string(HtmlDoc, In),
-                       load_html(stream(In), Dom, []),
+                       load_html(stream(In), Dom0, []),
                        close(In)),
-    with_output_to(string(HelpText), html_text(Dom, [])).
+    mapsubterms(text_element, Dom0, Dom),
+    merge_options(Options, [width(80), text_align(left)], TextOptions),
+    with_output_to(string(HelpText), html_text(Dom, TextOptions)).
+
+%   The terminal layout puts the  "Availability:"  line at the right
+%   margin.  Programs are better served with it at the left.
+
+text_element(element(div, Attrs0, Content), element(div, Attrs, Content)) :-
+    select(class=synopsis, Attrs0, Attrs).
 
 
                 /*******************************
