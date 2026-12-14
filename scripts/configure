@@ -271,7 +271,10 @@ function confirm ()
 
   while true; do
     echo -n "$1 "
-    read answer
+    if ! read answer; then
+      echo
+      return 1			# end of input: answer no
+    fi
     case "$answer" in
           y*)   return 0
                 ;;
