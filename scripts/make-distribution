@@ -209,23 +209,25 @@ reset_nox()
 # to retry.
 build_PPA()
 { distro=$1
+  orig_branch=$(git branch --show-current)
 
   git checkout ppa
-  git rebase master
+  git rebase $orig_branch
   ubuntu ./scripts/make-ppa --distro=$distro --push
-  git checkout master
+  git checkout $orig_branch
   git submodule update debian
 }
 
 # Build all PPAs
 build_PPAs()
-{ reset_nox
+{ orig_branch=$(git branch --show-current)
+  reset_nox
   git branch -D ppa || true
   git checkout -b ppa
   for distro in $(./scripts/make-ppa --list-distros); do
     ubuntu ./scripts/make-ppa --distro=$distro --push
   done
-  git checkout master
+  git checkout $orig_branch
   git submodule update debian
 }
 

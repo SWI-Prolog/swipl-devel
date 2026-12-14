@@ -1,14 +1,32 @@
 #!/bin/bash
+#
+# Print the release series: "stable" or "devel".  By default this is
+# derived from VERSION: an even minor version (e.g., 11.0.x) is a stable
+# release and an odd one (e.g., 11.1.x) a development release.  This
+# does not depend on git remotes or branches, so it works in any
+# checkout.  The environment variable SWIPL_SERIES overrules this.
 
-case "$(git remote get-url origin)" in
-  */swipl.git)
+if [ -n "$SWIPL_SERIES" ]; then
+  echo "$SWIPL_SERIES"
+  exit 0
+fi
+
+if [ ! -f VERSION ]; then
+  echo "ERROR: get-series: no VERSION file (run from the project root)" >&2
+  exit 1
+fi
+
+minor=$(sed -n 's/^[0-9]*\.\([0-9]*\)\..*/\1/p' VERSION)
+
+case "$minor" in
+  *[02468])
     echo stable
     ;;
-  */swipl-devel.git)
+  *[13579])
     echo devel
     ;;
   *)
-    "ERROR: get-series: unknown origin"
+    echo "ERROR: get-series: cannot parse VERSION ($(cat VERSION))" >&2
     exit 1
     ;;
 esac
