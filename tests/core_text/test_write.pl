@@ -193,6 +193,22 @@ test(nul, T == f(A, Str)) :-
     string_codes(Str, [0, 0'1]),
     with_output_to(string(S), writeq(f(A, Str))),
     term_string(T, S).
+test(invisible, S == "c('\\u200E')") :-	% swipl#37: format character (Cf)
+    with_output_to(string(S),
+		   write_term(c('‎'),
+			      [ character_escapes(true),
+				quoted(true),
+				character_escapes_unicode(true)
+			      ])).
+test(invisible, S == "'a\\u00A0b\\u2028c\\u00ADd'") :- % Zs, Zl, soft hyphen
+    with_output_to(string(S),
+		   write_term('a b c­d',
+			      [ quoted(true),
+				character_escapes_unicode(true)
+			      ])).
+test(visible, S == "'a‍b́'") :- % ZWJ and combining marks: no escape
+    with_output_to(string(S),
+		   write_term('a‍b́', [quoted(true)])).
 
 :- end_tests(write_quoted).
 

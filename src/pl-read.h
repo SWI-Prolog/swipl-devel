@@ -67,6 +67,7 @@ int		f_quote_open(int c);
 int		is_eol_char(int c);
 int		decimal_weight(int code);
 int		unicode_separator(int c);
+bool		unicode_quoted_escape(int c);
 int		atom_is_named_var(atom_t name);
 int		var_prefix_code(atom_t a);
 bool		get_var_prefix_ex(term_t t, int *code);
