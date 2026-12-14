@@ -39,7 +39,8 @@
 :- use_module(library(dicts)).
 
 test_dicts :-
-    run_tests([ mapdict
+    run_tests([ mapdict,
+                dicts_to_same_keys
               ]).
 
 :- begin_tests(mapdict).
@@ -70,3 +71,16 @@ test(incompatible, error(domain_error(incompatible_dict, _))) :-
     mapdict(double, #{x:1}, #{y:_}).
 
 :- end_tests(mapdict).
+
+:- begin_tests(dicts_to_same_keys).
+
+test(fill, L == [#{a:1, b:0}, #{a:0, b:2}]) :-
+    dicts_to_same_keys([#{a:1}, #{b:2}], dict_fill(0), L).
+test(steadfast) :-
+    dicts_to_same_keys([#{a:1}, #{b:2}], dict_fill(0),
+                       [#{a:1, b:0}, #{a:0, b:2}]).
+test(merge, C == #{a:1, b:2}) :-
+    dicts_to_same_keys([#{a:1}, #{b:2}], dict_fill(_), [C,C]).
+
+:- end_tests(dicts_to_same_keys).
+
