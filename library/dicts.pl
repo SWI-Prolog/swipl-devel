@@ -179,6 +179,8 @@ copy_dict_tag_([H|T], Tag) :-
 %!  dicts_same_tag(+List, -Tag) is semidet.
 %
 %   True when List is a list of dicts that all have the tag Tag.
+%   Unbound tags of dicts in List are unified with Tag.  Fails if an
+%   element of List is not a dict.
 
 dicts_same_tag(List, Tag) :-
     maplist(keys_tag(Tag), List).
@@ -215,13 +217,14 @@ dicts_same_keys(List, Keys) :-
 keys_dict(Keys, Dict) :-
     dict_keys(Dict, Keys).
 
-%!  dicts_to_same_keys(+DictsIn, :OnEmpty, -DictsOut)
+%!  dicts_to_same_keys(+DictsIn, :OnEmpty, -DictsOut) is det.
 %
 %   DictsOut is a copy of DictsIn, where each dict contains all keys
 %   appearing in all dicts of  DictsIn.   Values  for  keys that are
 %   added to a dict are produced by   calling  OnEmpty as below. The
 %   predicate dict_fill/4 provides an implementation  that fills all
-%   new cells with a predefined value.
+%   new cells with a predefined value.  If all dicts already have the
+%   same keys, DictsOut is DictsIn.
 %
 %     ==
 %     call(:OnEmpty, +Key, +Dict, -Value)
@@ -264,7 +267,7 @@ key_value_pair(Dict, OnEmpty, Key, Key-Value) :-
 %     ?- dicts_to_same_keys([r{x:1}, r{y:2}], dict_fill(null), L).
 %     L = [r{x:1, y:null}, r{x:null, y:2}].
 %     ?- dicts_to_same_keys([r{x:1}, r{y:2}], dict_fill(_), L).
-%     L = [r{x:1, y:_G2005}, r{x:_G2036, y:2}].
+%     L = [r{x:1, y:_}, r{x:_, y:2}].
 %     ==
 %
 %   Use dict_no_fill/3 to raise an error if a dict is missing a key.
@@ -272,10 +275,12 @@ key_value_pair(Dict, OnEmpty, Key, Key-Value) :-
 dict_fill(ValueIn, _, _, Value) :-
     copy_term(ValueIn, Value).
 
-%!  dict_no_fill is det.
+%!  dict_no_fill(+Key, +Dict, -Value) is det.
 %
 %   Can be used instead of dict_fill/4 to raise an exception if some
 %   dict is missing a key.
+%
+%   @error existence_error(key, Key, Dict) if Dict does not have Key.
 
 dict_no_fill(Key, Dict, Value) :-
     Value = Dict.Key.
@@ -290,8 +295,8 @@ dict_no_fill(Key, Dict, Value) :-
 %   L = [r{x:1, y:2, z:3}, r{x:2, y:4}].
 %   ==
 %
-%   @error  existence_error(key, Key, Dict) if a dict in Dicts1
-%           or Dicts2 does not contain Key.
+%   @error  existence_error(key, Key, Dict) if a dict in DictsIn
+%           does not contain Key.
 
 dicts_join(Join, Dicts0, Dicts) :-
     sort(Join, @=<, Dicts0, Dicts1),
@@ -387,6 +392,9 @@ join_one([D2|T2], D1, [D|Joined], Tail) :-
 %!  dicts_slice(+Keys, +DictsIn, -DictsOut) is det.
 %
 %   DictsOut is a list of Dicts only containing values for Keys.
+%   Keys that do not appear in a dict are ignored, so the dicts in
+%   DictsOut may have different keys.  Use dicts_to_same_keys/3 to
+%   add the missing keys.
 
 dicts_slice(Keys, DictsIn, DictsOut) :-
     sort(Keys, SortedKeys),
@@ -417,8 +425,10 @@ slice_pairs([H|T0], [P|PL], Pairs) :-
 %   represent the values associated with   the corresponding keys in
 %   Keys. When converting from  dict  to   row,  OnEmpty  is used to
 %   compute missing values. The functor for the compound is the same
-%   as the tag of the pair. When converting from dict to row and the
-%   dict has no tag or the tag `#`, the functor `row` is used. For example:
+%   as the tag of the dict. When converting from dict to row and the
+%   dict has no tag or the tag `#`, the functor `row` is used.  When
+%   converting from compounds to dicts, the functor becomes the tag,
+%   so `row(...)` terms produce dicts tagged `row`. For example:
 %
 %     ==
 %     ?- Dicts = [#{x:1}, #{x:2, y:3}],
@@ -433,7 +443,8 @@ slice_pairs([H|T0], [P|PL], Pairs) :-
 %     ==
 %
 %   When converting from Dicts to  Compounds   Keys  may be computed by
-%   dicts_same_keys/2.
+%   dicts_same_keys/2 if all dicts have the same keys.  Otherwise, use
+%   dicts_to_same_keys/3 first.
 
 dicts_to_compounds(Dicts, Keys, OnEmpty, Compounds) :-
     maplist(dict_to_compound(Keys, OnEmpty), Dicts, Compounds).
