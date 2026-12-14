@@ -78,7 +78,8 @@ of dicts.
 %
 %   True when all dicts have the same   set  of keys and call(Goal, Key,
 %   V1, ...) is true for all keys  in   the  dicts.  At least one of the
-%   dicts must be instantiated.
+%   dicts must be instantiated.  Dicts that are unbound are created with
+%   the tag of the first instantiated dict if this tag is bound.
 %
 %   @error instantiation_error if no dict is bound
 %   @error type_error(dict, Culprit) if one of the dict arguments is not
@@ -98,8 +99,10 @@ mapdict_(I, Goal, D1) :-
     ).
 
 mapdict(Goal, Dict1, Dict2) :-
+    new_dicts([Dict1,Dict2], New, Old),
     (   dict_same_keys(Dict1, Dict2)
-    ->  mapdict_(1, Goal, Dict1, Dict2)
+    ->  copy_dict_tag(Old, New),
+        mapdict_(1, Goal, Dict1, Dict2)
     ;   domain_error(incompatible_dict, Dict2)
     ).
 
@@ -113,6 +116,7 @@ mapdict_(I, Goal, D1, D2) :-
 
 
 mapdict(Goal, Dict1, Dict2, Dict3) :-
+    new_dicts([Dict1,Dict2,Dict3], New, Old),
     (   nonvar(Dict1)
     ->  dict_same_keys(Dict1, Dict2),
         dict_same_keys(Dict1, Dict3)
@@ -123,6 +127,7 @@ mapdict(Goal, Dict1, Dict2, Dict3) :-
         dict_same_keys(Dict3, Dict1)
     ),
     !,
+    copy_dict_tag(Old, New),
     mapdict_(1, Goal, Dict1, Dict2, Dict3).
 mapdict(_Goal, Dict1, Dict2, Dict3) :-
     (   nonvar(Dict3)
@@ -139,6 +144,36 @@ mapdict_(I, Goal, D1, D2, D3) :-
         mapdict_(I2, Goal, D1, D2, D3)
     ;   true
     ).
+
+%   new_dicts(+Dicts, -New, -Old)
+%
+%   New are the unbound elements of Dicts, Old the others.
+
+new_dicts([], [], []).
+new_dicts([H|T], New, Old) :-
+    (   var(H)
+    ->  New = [H|New1],
+        new_dicts(T, New1, Old)
+    ;   Old = [H|Old1],
+        new_dicts(T, New, Old1)
+    ).
+
+%   copy_dict_tag(+Old, +New)
+%
+%   Give the dicts we created the tag of the first given dict, unless
+%   this tag is a variable.
+
+copy_dict_tag([Dict|_], New) :-
+    is_dict(Dict, Tag),
+    nonvar(Tag),
+    !,
+    copy_dict_tag_(New, Tag).
+copy_dict_tag(_, _).
+
+copy_dict_tag_([], _).
+copy_dict_tag_([H|T], Tag) :-
+    is_dict(H, Tag),
+    copy_dict_tag_(T, Tag).
 
 
 %!  dicts_same_tag(+List, -Tag) is semidet.
