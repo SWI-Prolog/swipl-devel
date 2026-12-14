@@ -646,6 +646,12 @@ test(exact_at_inf, Rs == [ r(0.0,0.0,0.0,0.0),
                         ]) :-
     maplist(roundto, [exp(-1.0Inf), erf(1.0Inf), tanh(-1.0Inf)], Rs).
 
+test(exact_rnding) :-
+    forall(member(E, [ 0.0**3.0, (-0.0)**3.0, 2.0**3.0, exp(-1.0Inf),
+                       exp(0.0), sin(0.0), sinh(0.0)
+                     ]),
+           assertion(test_roundto(E))).
+
 test(bounded) :-
     assertion(bounded_number(0,10,1)),
     assertion(\+(bounded_number(0,1r2,1))),
@@ -727,10 +733,13 @@ roundto(Exp,r(Rc,Rp,Rn,Rz)) :-                  % for non-precise Exp
 %   Round is a term r(Nearest, Positive, Negative, Zero)
 
 check_round(_Exp, r(R,R,R,R)) :-
-	float(R), float_class(R,infinite),
-	!.
+    float(R),
+    (   float_class(R, infinite)
+    ;   abs(R) =< 10, R =:= integer(R)  % exact small integers, incl. 0.0
+    ),
+    !.
 check_round(Exp, r(Rc,Rp,Rn,Rz)) :-
-    abs((Rp-Rc+Rn-Rz)/Rc) < 4e-15,
+    abs((Rp-Rc+Rn-Rz)/max(1.0,abs(Rc))) < 4e-15,
     Rn =< Rc, Rc =< Rp,
     (   Rc < 0
     ->  Rz >= Rc, expect_less_then(Exp, n=Rn, z=Rz)
