@@ -119,6 +119,7 @@ safe_call(Goal0) :-
 
 safe_goal(M:Goal) :-
     empty_assoc(Safe0),
+    b_setval('$sandbox_module', M),
     catch(safe(Goal, M, [], Safe0, _), E, true),
     !,
     nb_delete(sandbox_last_error),
@@ -146,6 +147,14 @@ safe(V, _, Parents, _, _) :-
     Error = error(instantiation_error, sandbox(V, Parents)),
     nb_setval(sandbox_last_error, Error),
     throw(Error).
+safe(G0, M0, Parents, _, _) :-
+    strip_module(M0:G0, M, G),
+    atom(M),
+    callable(G),
+    never_safe(G, M),
+    !,
+    throw(error(permission_error(call, sandboxed, G),
+                sandbox(M:G, Parents))).
 safe(M:G, _, Parents, Safe0, Safe) :-
     !,
     must_be(atom, M),
@@ -208,13 +217,14 @@ safe(G, M, Parents, Safe0, Safe) :-
     !,
     safe_list(Called, M, Parents, Safe0, Safe).
 safe(G, M, Parents, Safe0, Safe) :-
+    safe_meta_args(G, M, Parents, Safe0, Safe1),
     goal_id(M:G, Id, Gen),
-    (   get_assoc(Id, Safe0, _)
-    ->  Safe = Safe0
-    ;   put_assoc(Id, Safe0, true, Safe1),
+    (   get_assoc(Id, Safe1, _)
+    ->  Safe = Safe1
+    ;   put_assoc(Id, Safe1, true, Safe2),
         (   Gen == M:G
-        ->  safe_clauses(Gen, M, [Id|Parents], Safe1, Safe)
-        ;   catch(safe_clauses(Gen, M, [Id|Parents], Safe1, Safe),
+        ->  safe_clauses(Gen, M, [Id|Parents], Safe2, Safe)
+        ;   catch(safe_clauses(Gen, M, [Id|Parents], Safe2, Safe),
                   error(instantiation_error, Ctx),
                   unsafe(Parents, Ctx))
         )
@@ -224,6 +234,80 @@ safe(G, M, Parents, _, _) :-
     debug(sandbox(fail),
           'safe/1 failed for ~p (parents:~p)', [M:G, Parents]),
     fail.
+
+%!  never_safe(+Goal, +Module) is semidet.
+%
+%   True when Goal, called in Module, is never safe, regardless of
+%   its arguments.  This covers
+%
+%     - Predicates that register a goal in a global hook.  The goal
+%       is not called by the sandboxed query, but later by another
+%       thread or when the process halts, outside the sandbox.  Even
+%       a goal that is safe by itself can be used to observe other
+%       users or to block the process.
+%     - Database updates outside the module of the sandboxed goal,
+%       or in a system or library module.
+%       safe_assert/1 only accepts unqualified facts, but while
+%       walking the clauses of a library predicate, an unqualified
+%       fact refers to the module of that library.
+
+never_safe(G, M) :-
+    db_update(G),
+    !,
+    \+ ( b_getval('$sandbox_module', M),
+         sandbox_module(M)
+       ).
+never_safe(G, M) :-
+    predicate_property(M:G, implementation_module(IM)),
+    global_hook(IM:G).
+
+%   A query can be qualified by its own module, e.g. lists:assert(x),
+%   which makes this the module of the goal. Therefore we also demand
+%   that the module is not a system or library module.
+
+sandbox_module(M) :-
+    module_property(M, class(Class)),
+    \+ protected_module_class(Class).
+
+protected_module_class(system).
+protected_module_class(library).
+
+db_update(asserta(_)).
+db_update(assertz(_)).
+db_update(assert(_)).
+db_update(retract(_)).
+db_update(retractall(_)).
+
+global_hook(system:at_halt(_)).
+global_hook(system:cancel_halt(_)).
+global_hook(system:'$at_halt'(_,_)).
+global_hook(backward_compatibility:thread_at_exit(_)).
+global_hook('$toplevel':initialization(_)).
+global_hook(system:initialization(_,_)).
+global_hook(system:prolog_listen(_,_)).
+global_hook(system:prolog_listen(_,_,_)).
+global_hook(system:prolog_unlisten(_,_)).
+global_hook(broadcast:listen(_,_)).
+global_hook(broadcast:listen(_,_,_)).
+global_hook(broadcast:unlisten(_)).
+global_hook(broadcast:unlisten(_,_)).
+global_hook(broadcast:unlisten(_,_,_)).
+global_hook(broadcast:listening(_,_,_)).
+
+%!  safe_meta_args(+Goal, +Module, +Parents, +Safe0, -Safe) is det.
+%
+%   If Goal is a meta-predicate, verify  the goals passed to it. We
+%   cannot rely on walking the  clauses  of   Goal  as  these may
+%   store the goal rather than calling it.
+
+safe_meta_args(G, M, Parents, Safe0, Safe) :-
+    compound(G),
+    predicate_property(M:G, meta_predicate(Spec)),
+    called(Spec, G, Called),
+    Called \== [],
+    !,
+    safe_list(Called, M, Parents, Safe0, Safe).
+safe_meta_args(_, _, _, Safe, Safe).
 
 unsafe(Parents, Var) :-
     var(Var),
