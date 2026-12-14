@@ -157,6 +157,32 @@ is_eol_char(int c)
   }
 }
 
+/* True if `c` must be written as an escape sequence inside a quoted
+ * atom or string.  These are the code points that are not printable
+ * (wcwidth() < 0), layout other than the space and the remaining
+ * "other" code points that have no visible glyph: format characters
+ * (Cf, e.g., U+200E LEFT-TO-RIGHT MARK), non-ASCII spaces (Zs, e.g.,
+ * U+00A0) and unassigned code points.  Combining marks and ZWJ/ZWNJ
+ * are identifier continuation characters and are not escaped.
+ */
+
+bool
+unicode_quoted_escape(int c)
+{ if ( c == ' ' )
+    return false;
+  if ( PL_wcwidth(c) < 0 )
+    return true;
+
+  switch(PlCatW(c))
+  { case U_CAT_LAYOUT:
+      return true;
+    case U_CAT_OTHER:
+      return !(uctypeFlagsW(c) & UC_GRAPH);
+    default:
+      return false;
+  }
+}
+
 int
 f_is_prolog_var_start(int c)
 { return (PlUpperW(c) || c == '_');

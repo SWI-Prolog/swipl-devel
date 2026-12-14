@@ -887,15 +887,6 @@ PutCloseBrace(IOSTREAM *s)
 { return Putc(')', s);
 }
 
-/**
- * @return true if `c` must be escaped as part of a quoted string
- */
-
-static bool
-unicode_quoted_escape(int c)
-{ return PL_wcwidth(c) < 0;
-}
-
 /* Write `c` as part of a quoted atom or string.  Returns the number of
    characters written or -1 if the stream raised an error.
 */
