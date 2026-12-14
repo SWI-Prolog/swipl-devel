@@ -210,7 +210,8 @@ extend_dict(Keys, OnEmpty, Dict0, Dict) :-
     ->  Dict = Dict0
     ;   maplist(key_value_pair(Dict0, OnEmpty), Missing, NewPairs),
         append(NewPairs, Pairs, AllPairs),
-        dict_pairs(Dict, Tag, AllPairs)
+        dict_pairs(Dict1, Tag, AllPairs),
+        Dict = Dict1
     ).
 
 key_value_pair(Dict, OnEmpty, Key, Key-Value) :-
