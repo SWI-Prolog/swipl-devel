@@ -1715,7 +1715,10 @@ class Prolog
 
 	  prolog.get_arg(1, term, a);
 	  if ( !prolog.is_variable(a) )
-	    result['$tag'] = toJSON(prolog, a, options);
+	  { const tag = toJSON(prolog, a, options);
+	    if ( tag !== "#" )		/* # is the anonymous dict */
+	      result['$tag'] = tag;
+	  }
 	  for(var i=2; ; i+=2)
 	  { if ( prolog.get_arg(i+1, term, a) )
 	    { let key = toJSON(prolog, a, options);
@@ -1863,11 +1866,7 @@ class Prolog
 		const len   = keys.length;
 		const av    = prolog.new_term_ref(len);
 		const atoms = _malloc(4*len);
-		let   tag   = 0;
-
-		const class_name = data.constructor.name;
-		if ( class_name != "Object" )
-		  tag = prolog.new_atom(class_name);
+		const tag   = prolog.new_atom("#");
 
 		rc = true;
 		for(var i=0; i<len && rc; i++)

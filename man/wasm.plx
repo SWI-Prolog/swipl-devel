@@ -502,10 +502,11 @@ the tail of the list.
 May be created using \exam{new Prolog.List(array, tail)}.
     \end{description}
     \definition{Object of class \const{Object}}
-Plain JavaScript objects are translated into a Prolog \const{dict}.
-Note that JavaScript object keys are always strings and (thus) all
-dict keys are atoms.  This, \{1:"one"\} is translated into
-\verb$_{'1': one}$.
+Plain JavaScript objects are translated into a Prolog \const{dict}
+with the tag \const{\#}.  Note that JavaScript object keys are always
+strings and (thus) all dict keys are atoms.  This, \{1:"one"\} is
+translated into
+\verb$#{'1': one}$.
     \definition{ArrayBuffer}
 Instances of \ctype{ArrayBuffer} are translated into a Prolog
 string that consists of characters in the range $0\ldots{}255$.
@@ -552,7 +553,8 @@ otherwise create a JavaScript \ctype{Prolog.List} instance.
 Create a JavaScript \ctype{Prolog.Compound} instance.
     \definition{Dict}
 Create a plain JavaScript \ctype{Object} with the same keys.  If the
-dict has a non-var \jargon{tag}, add a \const{\$tag} property.
+dict has a \jargon{tag} other than a variable or \const{\#}, add a
+\const{\$tag} property.
 \end{description}
 
 \section{Accessing JavaScript from Prolog}
