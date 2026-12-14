@@ -630,9 +630,13 @@ test(pow_zero, Rs == [0.0,0.0,0.0,0.0]) :-
 test(pow_underflow, true((Rp > 0.0, Rn == 0.0, Rz == 0.0))) :-
     roundto(0.5**2000.0, r(_,Rp,Rn,Rz)).
 
-test(erfc_large, true((Rn =< 1.5374597944280348e-12,
-                       1.5374597944280348e-12 =< Rp))) :-
-    roundto(erfc(5.0), r(_,Rp,Rn,_)).
+% erfc(5.0) computed as 1-erf(5.0) has a relative error of 1.5e-5.  We
+% do not demand the bounds to include the true value, as some libm
+% implementations are a few ulp off (MinGW: 1.4 ulp, see #1663).
+test(erfc_large, true(Error < 1.0e-15)) :-
+    T = 1.5374597944280348e-12,         % true value, rounded to nearest
+    roundto(erfc(5.0), r(_,Rp,Rn,_)),
+    Error is max(abs(Rp-T), abs(Rn-T))/T.
 test(erfc_underflow, true((Rp >= 2.0e-45, Rn >= 0.0))) :-
     roundto(erfc(10.0), r(_,Rp,Rn,_)).
 
