@@ -2281,7 +2281,7 @@ public_list_nc(Path, Source, Module, [], Export, [], _Options) :-
     is_qlf_file(Path),
     !,
     '$qlf_module'(Path, Info),
-    _{module:Module, exports:Export, file:Source} :< Info.
+    #{module:Module, exports:Export, file:Source} :< Info.
 public_list_nc(Path, Path, Module, Meta, Export, Public, Options) :-
     (   is_stream(Path)
     ;   exists_file(Path)
@@ -2293,7 +2293,7 @@ public_list_nc(Path, Path, Module, [], Export, [], _Options) :-
     \+ is_stream(Path),
     qlf_pl_file(QlfFile, Path),
     '$qlf_module'(QlfFile, Info),
-    _{module:Module, exports:Export} :< Info.
+    #{module:Module, exports:Export} :< Info.
 
 public_list([(:- module(Module, Export0))|Decls], Path,
             Module, Meta, MT, Export, Rest, Public, PT) :-

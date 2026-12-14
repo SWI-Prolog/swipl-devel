@@ -527,7 +527,7 @@ th_class_len(Thread, ClassLen) :-
     write_size(Thread.get(class,''), ClassLen, _Height, [quoted(true)]).
 
 thread_list_header(Thread, NW, CW) -->
-    { _{id:_, status:_, time:_, stacks:_} :< Thread,
+    { #{id:_, status:_, time:_, stacks:_} :< Thread,
       !,
       HrWidth is NW+CW+6+10+10+13
     },
@@ -535,7 +535,7 @@ thread_list_header(Thread, NW, CW) -->
       [NW,CW], nl ],
     [ '~|~`\u2015t~*+'-[HrWidth], nl ].
 thread_list_header(Thread, NW, _CW) -->
-    { _{id:_, status:_} :< Thread,
+    { #{id:_, status:_} :< Thread,
       !,
       HrWidth is NW+7
     },
@@ -543,7 +543,7 @@ thread_list_header(Thread, NW, _CW) -->
     [ '~|~`-t~*+'-[HrWidth], nl ].
 
 thread_info(NW, CW, Thread) -->
-    { _{id:Id, status:Status, time:Time, stacks:Stacks} :< Thread,
+    { #{id:Id, status:Status, time:Time, stacks:Stacks} :< Thread,
       Class = Thread.get(class, -),
       debug_flag(Thread, Flag)
     },
@@ -553,7 +553,7 @@ thread_info(NW, CW, Thread) -->
       ]
     ].
 thread_info(NW, _CW, Thread) -->
-    { _{id:Id, status:Status} :< Thread },
+    { #{id:Id, status:Status} :< Thread },
     !,
     [ '~|~t~q~*+ ~w'-
       [ Id, NW, Status

@@ -531,7 +531,7 @@ file_auto_import(File, Options) :-
         copy_file_ext(Path, Old)
     ;   true
     ),
-    Edit = _{import:Directives, done:_},
+    Edit = #{import:Directives, done:_},
     (   has_import(Path)
     ->  edit_file(Old, Path, Edit.put(replace,true))
     ;   edit_file(Old, Path, Edit.put(new,true))

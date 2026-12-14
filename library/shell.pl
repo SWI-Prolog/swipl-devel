@@ -463,7 +463,7 @@ link_file_extension(Ext) :-
 %   Compute the number of columns, rows and the column width to create a
 %   tabular layout for Items.
 
-table_layout(Atoms, Width, _{cols:Cols, rows:Rows, col_width:ColWidth}) :-
+table_layout(Atoms, Width, #{cols:Cols, rows:Rows, col_width:ColWidth}) :-
     length(Atoms, L),
     longest(Atoms, Longest),
     Cols is max(1, Width // (Longest + 3)),

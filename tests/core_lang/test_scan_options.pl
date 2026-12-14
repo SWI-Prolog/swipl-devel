@@ -77,10 +77,10 @@ test(instantiation, error(type_error(list,1))) :-
 :- begin_tests(dict_option, []).
 
 test(process, End == 1) :-
-	numbervars(x(_,X,X), 0, End, _{singletons:true}).
+	numbervars(x(_,X,X), 0, End, #{singletons:true}).
 test(bad_value_type, error(type_error(bool, 42))) :-
-	numbervars(x(_,X,X), 0, _, _{singletons:42}).
+	numbervars(x(_,X,X), 0, _, #{singletons:42}).
 test(no_option, End == 2) :-
-	numbervars(x(_,X,X), 0, End, _{unlikely:true}).
+	numbervars(x(_,X,X), 0, End, #{unlikely:true}).
 
 :- end_tests(dict_option).

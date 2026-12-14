@@ -277,7 +277,7 @@ is_object(Term, Class), var(Class) =>
 On[Setter] := Value, atom(Setter) =>
     call_chain(On, TargetChain),
     call_chain(Value, ValueChain),
-    '$js_call'(_{ setter:Setter,
+    '$js_call'(#{ setter:Setter,
                   target:TargetChain,
                   value:ValueChain
                 }, _Result).
@@ -310,13 +310,13 @@ call1(Call, One), is_func(Call) =>
 
 call_first(#Value0, One) =>
     unwrap_hash(Value0, Value),
-    One = _{v:Value}.
+    One = #{v:Value}.
 call_first(Getter, One), atom(Getter) =>
     One = Getter.
 call_first(First, One), is_func(First) =>
     call_func(First, One).
 call_first(Obj, One) =>
-    One = _{v:Obj}.
+    One = #{v:Obj}.
 
 is_func(Term) :-
     compound(Term),
@@ -326,7 +326,7 @@ is_func(Term) :-
 call_func(Call, One) :-
     compound_name_arguments(Call, Pred, Args),
     maplist(call_chain, Args, Chains),
-    One = _{f:Pred, args:Chains}.
+    One = #{f:Pred, args:Chains}.
 
 unwrap_hash(#V0, V), acyclic_term(V0) =>
     unwrap_hash(V0, V).
@@ -538,7 +538,7 @@ url_properties(URL, Properties) :-
 %   `html`, `blob`.
 
 fetch(URL, As, Data) :-
-    Promise := prolog.fetch(#URL, _{cache: 'no-cache'}, #As),
+    Promise := prolog.fetch(#URL, #{cache: 'no-cache'}, #As),
     await(Promise, Data0),
     (   As == blob
     ->  P2 := Data0.arrayBuffer(),
@@ -584,14 +584,14 @@ prolog:error_message(js_eval_error(Msg, Chain)) -->
 
 msg_call1(Dict) -->
     { is_dict(Dict),
-      _{f:Name, args:Args} :< Dict,
+      #{f:Name, args:Args} :< Dict,
       !,
       compound_name_arguments(Term, Name, Args)
     },
     [ '~p'-[Term] ].
 msg_call1(Dict) -->
     { is_dict(Dict),
-      _{v:Value} :< Dict,
+      #{v:Value} :< Dict,
       !
     },
     [ '~p'-[Value] ].

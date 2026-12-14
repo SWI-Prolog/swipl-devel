@@ -526,14 +526,14 @@ deduplicate_clauses(File, Set, Set) :-
     no_included_file(File),
     !.
 deduplicate_clauses(_File, SetIn, SetOut) :-
-    _{clauses:AC, uncovered:UC, failed:FC, succeeded:FS} :< SetIn,
+    #{clauses:AC, uncovered:UC, failed:FC, succeeded:FS} :< SetIn,
     clause_duplicates(AC, AC1),
     clause_duplicates(UC, UC1),
     clause_duplicates(FC, FC1),
     clause_duplicates(FS, FS1),
     exclude(covered_in_some_file(AC1, FC, FS), UC1, UC2),
     exclude(succeeded_in_some_file(AC1, FS), FC1, FC2),
-    SetOut = SetIn.put(_{clauses:AC1, uncovered:UC2, failed:FC2, succeeded:FS1}).
+    SetOut = SetIn.put(#{clauses:AC1, uncovered:UC2, failed:FC2, succeeded:FS1}).
 
 no_included_file(File) :-
     source_file(File).

@@ -1293,7 +1293,7 @@ absolute_file_name(Spec, Path, Options) :-
 	;   '$option'(access(none), Options, none)
 	)
     ->  Options2 = Options1
-    ;   '$merge_options'(_{file_type:regular}, Options1, Options2)
+    ;   '$merge_options'(#{file_type:regular}, Options1, Options2)
     ),
 		    % Det or nondet?
     (   '$select_option'(solutions(Sols), Options2, Options3)

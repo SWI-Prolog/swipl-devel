@@ -126,7 +126,7 @@ print_index(PredColW, PI0, Dict, N, N1) :-
     head_pi(Head, PI),                  % Create DCG PI
     N1 is N+1,
     jiti_index_columns(Dict, Columns),
-    _{index:ArgsS, buckets:Buckets, speedup:Speedup,
+    #{index:ArgsS, buckets:Buckets, speedup:Speedup,
       collisions:Collisions, flags:Flags, realised:R} :< Columns,
     predicate_property(Head, number_of_clauses(CCount)),
     istyle(R, Style),
@@ -160,7 +160,7 @@ print_index(PredColW, PI0, Dict, N, N1) :-
 
 :- det(jiti_index_columns/2).
 jiti_index_columns(Dict, Columns) :-
-    _{arguments:Args, position:Pos,
+    #{arguments:Args, position:Pos,
       buckets:Buckets, speedup:Speedup, list:List, realised:R,
       collisions:Collisions0} :< Dict,
     phrase(iarg_spec(Pos, Args), ArgsCodes),
@@ -168,7 +168,7 @@ jiti_index_columns(Dict, Columns) :-
     string_codes(ArgsS, ArgsCodes),
     string_codes(Flags, FlagCodes),
     icoll(R, List, Collisions0, Collisions),
-    Columns = _{index:ArgsS, buckets:Buckets, speedup:Speedup,
+    Columns = #{index:ArgsS, buckets:Buckets, speedup:Speedup,
                 collisions:Collisions, flags:Flags, realised:R}.
 
 format_pi(PI) :-
@@ -300,10 +300,10 @@ suggest_mode((M:Head)-Indexes, (:- mode(M:GenHead))) :-
     make_mode(Args, GenHead).
 
 not_realised_index_arg(Index, Arg) :-
-    _{ arguments:[Arg], position:[], realised:false } :< Index.
+    #{ arguments:[Arg], position:[], realised:false } :< Index.
 
 realised_index_arg(Index, Args) :-
-    _{ arguments:Args, position:[], realised:true } :< Index.
+    #{ arguments:Args, position:[], realised:true } :< Index.
 
 make_mode([], GenHead) =>
     functor(GenHead, _, Arity),

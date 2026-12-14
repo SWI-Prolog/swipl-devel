@@ -1113,7 +1113,7 @@ select_version([Pack-PackOptions|More], Versions, Options) -->
       pack_satisfies(Pack, Version, Info, Info2, PackOptions),
       all_downloads(PackVersions, Downloads)
     },
-    add_to_plan(Info2.put(_{version: Version, all_downloads:Downloads}),
+    add_to_plan(Info2.put(#{version: Version, all_downloads:Downloads}),
                 Versions, Options),
     select_version(More, Versions, Options).
 select_version([Pack-_PackOptions|_More], _Versions, _Options) -->
@@ -1145,7 +1145,7 @@ add_requirements([H|T], Versions, Options) -->
       satisfies_req(Provides, H),
       all_downloads(PackVersions, Downloads)
     },
-    add_to_plan(Info.put(_{version: Version, all_downloads:Downloads}),
+    add_to_plan(Info.put(#{version: Version, all_downloads:Downloads}),
                 Versions, Options),
     add_requirements(T, Versions, Options).
 
@@ -1537,23 +1537,23 @@ download_from_info(Options, Info0, Info), option(dryrun(true), Options) =>
 download_from_info(_Options, Info0, Info), installed(Info0) =>
     Info = Info0.
 download_from_info(_Options, Info0, Info),
-    _{upgrade:OldInfo, git:true} :< Info0,
+    #{upgrade:OldInfo, git:true} :< Info0,
     is_git_directory(OldInfo.installed) =>
     PackDir = OldInfo.installed,
     git_checkout_version(PackDir, [commit(Info0.hash)]),
     reload_info(PackDir, Info0, Info).
 download_from_info(Options, Info0, Info),
-    _{upgrade:OldInfo} :< Info0 =>
+    #{upgrade:OldInfo} :< Info0 =>
     PackDir = OldInfo.installed,
     detach_pack(OldInfo.pack, PackDir),
     delete_directory_and_contents(PackDir),
     del_dict(upgrade, Info0, _, Info1),
     download_from_info(Options, Info1, Info).
 download_from_info(Options, Info0, Info),
-    _{url:URL, git:true} :< Info0, \+ have_git =>
+    #{url:URL, git:true} :< Info0, \+ have_git =>
     git_archive_url(URL, Archive, Options),
     download_from_info([git_url(URL)|Options],
-                       Info0.put(_{ url:Archive,
+                       Info0.put(#{ url:Archive,
                                     git:false,
                                     git_url:URL
                                   }),
@@ -1565,7 +1565,7 @@ download_from_info(Options, Info0, Info),
     ;   Info = Info1
     ).
 download_from_info(Options, Info0, Info),
-    _{url:URL} :< Info0 =>
+    #{url:URL} :< Info0 =>
     select_option(pack_directory(Dir), Options, Options1),
     select_option(version(_), Options1, Options2, _),
     download_info_extra(Info0, InstallOptions, Options2),
@@ -2425,7 +2425,7 @@ foreign_file('conanfile.py',   conan).
 post_install_autoload(List), is_list(List) =>
     maplist(post_install_autoload, List).
 post_install_autoload(Info),
-    _{installed:PackDir, autoload:true} :< Info =>
+    #{installed:PackDir, autoload:true} :< Info =>
     directory_file_path(PackDir, prolog, PrologLibDir),
     make_library_index(PrologLibDir).
 post_install_autoload(Info) =>
@@ -3116,7 +3116,7 @@ download_data(Info, Data),
     URL = Info.get(downloaded),
     pack_git_info(Info.installed, Hash, Metadata).
 download_data(Info, Data),
-    _{git_url:URL,hash:Hash} :< Info, Hash \== (-) =>
+    #{git_url:URL,hash:Hash} :< Info, Hash \== (-) =>
     Data = download(URL, Hash, Metadata),   % Git downloaded as zip
     dir_metadata(Info.installed, Metadata).
 download_data(Info, Data) =>                % Archive download.

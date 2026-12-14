@@ -221,7 +221,7 @@ test(isolate_retract2b, [cleanup(cleanup)]) :-
 test_transaction(M:List) :-
     must_be(list, List),
     anon_threads(Initial),
-    test(List, 1, _{module:M}, State),
+    test(List, 1, #{module:M}, State),
     cleanup(State),
     assertion(no_more_threads(Initial)).
 
@@ -341,7 +341,7 @@ in_transaction(Module, Actions) :-
           in_transaction(Module, Rest)).
 
 tr_actions(M, Actions) :-
-    test(Actions, 1000, _{module:M}, State),
+    test(Actions, 1000, #{module:M}, State),
     cleanup(State).
 
 
@@ -371,7 +371,7 @@ actions(M, Msg0) :-
     ->  true
     ;   Msg = from(Main, Actions),
         (   catch(( must_be(list, Actions),
-                    test(Actions, 1000, _{module:M}, State),
+                    test(Actions, 1000, #{module:M}, State),
                     cleanup(State)
                   ),
                   Error, true)

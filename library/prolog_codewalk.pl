@@ -1186,7 +1186,7 @@ translate_location(clause_term_position(ClauseRef, TermPos), Dict),
     clause_property(ClauseRef, file(File)) =>
     arg(1, TermPos, CharCount),
     filepos_line(File, CharCount, Line, LinePos),
-    Dict = _{ clause: ClauseRef,
+    Dict = #{ clause: ClauseRef,
               file: File,
               character_count: CharCount,
               line_count: Line,
@@ -1195,23 +1195,23 @@ translate_location(clause_term_position(ClauseRef, TermPos), Dict),
 translate_location(clause(ClauseRef), Dict),
     clause_property(ClauseRef, file(File)),
     clause_property(ClauseRef, line_count(Line)) =>
-    Dict = _{ clause: ClauseRef,
+    Dict = #{ clause: ClauseRef,
               file: File,
               line_count: Line
             }.
 translate_location(clause(ClauseRef), Dict) =>
-    Dict = _{ clause: ClauseRef
+    Dict = #{ clause: ClauseRef
             }.
 translate_location(file_term_position(Path, TermPos), Dict) =>
     arg(1, TermPos, CharCount),
     filepos_line(Path, CharCount, Line, LinePos),
-    Dict = _{ file: Path,
+    Dict = #{ file: Path,
               character_count: CharCount,
               line_count: Line,
               line_position: LinePos
             }.
 translate_location(file(Path, Line, -1, _), Dict) =>
-    Dict = _{ file: Path,
+    Dict = #{ file: Path,
               line_count: Line
             }.
 translate_location(Var, Dict), var(Var) =>

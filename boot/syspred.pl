@@ -1572,7 +1572,7 @@ term_string(Term, String, Options) :-
 term_string(Term, String, Options) :-
     (   '$option'(quoted(_), Options)
     ->  Options1 = Options
-    ;   '$merge_options'(_{quoted:true}, Options, Options1)
+    ;   '$merge_options'(#{quoted:true}, Options, Options1)
     ),
     format(string(String), '~W', [Term, Options1]).
 

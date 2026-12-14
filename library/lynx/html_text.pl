@@ -113,7 +113,7 @@ fmt_option(width,        between(10,1000), 72).
 default_state(State) :-
     findall(Key-Value, fmt_option(Key, _, Value), Pairs),
     dict_pairs(Dict, _, Pairs),
-    State = Dict.put(_{ style:[], list:[]}).
+    State = Dict.put(#{ style:[], list:[]}).
 
 %!  format_dom(+DOM, +State) is det.
 %
@@ -470,10 +470,10 @@ style_overrides(bg(C),            [bg(C)], [bg(_), hbg(_)]).
 style_overrides(underline(false), [],      [underline]).
 
 margins(Left, Right, State0, State) :-
-    _{ margin_left:ML0, margin_right:MR0 } >:< State0,
+    #{ margin_left:ML0, margin_right:MR0 } >:< State0,
     ML is ML0 + Left,
     MR is MR0 + Right,
-    State = State0.put(_{margin_left:ML, margin_right:MR}).
+    State = State0.put(#{margin_left:ML, margin_right:MR}).
 
 open_list(Type, State0, State) :-
     get_dict(list, State0, Lists, State, [Type|Lists]).
@@ -496,7 +496,7 @@ state_par_properties(State, Props) :-
                width(W),
                pad(Pad)
              ],
-    _{margin_left:LM, margin_right:RM, text_align:TA, width:W,
+    #{margin_left:LM, margin_right:RM, text_align:TA, width:W,
       pad:Pad} >:< State,
     filled_par_props(Props0, Props).
 
@@ -688,7 +688,7 @@ table_cell_state(Attrs, State, CellState) :-
     ),
     option(padding_left(PL), CSS, 1),
     option(padding_right(PR), CSS, 1),
-    CellState = State.put(_{margin_left:PL, margin_right:PR}).
+    CellState = State.put(#{margin_left:PL, margin_right:PR}).
 
 
 %!  rows(+Content, -Rows) is det.
@@ -791,7 +791,7 @@ format_cells(CWidths, [HW|TW], Column, Row, State, [HC|TC]) :-
     nth1(Column, Columns, Cell),
     cell_colspan(Cell, CWidths, HW, TW0),
     cell_align(Cell, Align),
-    format_cell_to_string(Cell, HW, State.put(_{pad:' ', text_align:Align}), String),
+    format_cell_to_string(Cell, HW, State.put(#{pad:' ', text_align:Align}), String),
     split_string(String, "\n", "", HC),
     Column1 is Column+1,
     format_cells(TW0, TW, Column1, Row, State, TC).

@@ -912,7 +912,7 @@ library_info_from_file(QlfFile, PlFile, Module, Exports) :-
     file_name_extension(_, qlf, QlfFile),
     !,
     '$qlf_module'(QlfFile, Info),
-    _{module:Module, exports:Exports, file:PlFile} :< Info.
+    #{module:Module, exports:Exports, file:PlFile} :< Info.
 library_info_from_file(PlFile, PlFile, Module, Exports) :-
     setup_call_cleanup(
         '$set_source_module'(OldModule, system),
