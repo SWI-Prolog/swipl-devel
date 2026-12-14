@@ -319,8 +319,10 @@ join_same(DL, _, _, D, D, DL).
 %   Join two lists of dicts (Dicts1 and   Dicts2)  on Key. Each pair
 %   D1-D2 from Dicts1 and Dicts2 that have   the same (==) value for
 %   Key creates a new dict D with the  union of the keys from D1 and
-%   D2, provided D1 and D2 to not   have conflicting values for some
-%   key.  For example:
+%   D2, provided D1 and D2 do not have conflicting values for some
+%   key.  Dicts for which there is no dict with the same value for
+%   Key in the other list are copied to Dicts.  Dicts is sorted on
+%   Key.  For example:
 %
 %     ==
 %     ?- DL1 = [r{x:1,y:1},r{x:2,y:4}],
@@ -337,24 +339,49 @@ dicts_join(Join, Dicts1, Dicts2, Dicts) :-
     sort(Join, @=<, Dicts2, Dicts21),
     join(Dicts11, Dicts21, Join, Dicts).
 
-join([], [], _, []) :- !.
-join([D1|T1], [D2|T2], Join, [DNew|MoreDicts]) :-
-    !,
+join([], Dicts, _, Dicts) :- !.
+join(Dicts, [], _, Dicts) :- !.
+join([D1|T1], [D2|T2], Join, Dicts) :-
     get_dict(Join, D1, K1),
     get_dict(Join, D2, K2),
     compare(Diff, K1, K2),
     (   Diff == (=)
-    ->  D1 >:< D2,
-        put_dict(D1, D2, DNew),
-        join(T1, T2, Join, MoreDicts)
+    ->  same_key_value(T1, Join, K1, G1, R1),
+        same_key_value(T2, Join, K2, G2, R2),
+        join_groups([D1|G1], [D2|G2], Dicts, Tail),
+        join(R1, R2, Join, Tail)
     ;   Diff == (<)
-    ->  DNew = D1,
-        join(T1, [D2|T2], Join, MoreDicts)
-    ;   DNew = D2,
-        join([D1|T1], T2, Join, MoreDicts)
+    ->  Dicts = [D1|Tail],
+        join(T1, [D2|T2], Join, Tail)
+    ;   Dicts = [D2|Tail],
+        join([D1|T1], T2, Join, Tail)
     ).
-join([], Dicts, _, Dicts) :- !.
-join(Dicts, [], _, Dicts).
+
+%   same_key_value(+Dicts, +Key, +Value, -Same, -Rest)
+%
+%   Same is the prefix of the sorted list Dicts whose Key is Value.
+
+same_key_value([H|T], Key, V, [H|Same], Rest) :-
+    get_dict(Key, H, VH),
+    VH == V,
+    !,
+    same_key_value(T, Key, V, Same, Rest).
+same_key_value(Rest, _, _, [], Rest).
+
+%   join_groups(+Dicts1, +Dicts2, -Joined, ?Tail)
+%
+%   Join each dict of Dicts1 with each dict of Dicts2.
+
+join_groups([], _, Tail, Tail).
+join_groups([D1|T1], Dicts2, Joined, Tail) :-
+    join_one(Dicts2, D1, Joined, Tail1),
+    join_groups(T1, Dicts2, Tail1, Tail).
+
+join_one([], _, Tail, Tail).
+join_one([D2|T2], D1, [D|Joined], Tail) :-
+    D1 >:< D2,
+    put_dict(D1, D2, D),
+    join_one(T2, D1, Joined, Tail).
 
 
 %!  dicts_slice(+Keys, +DictsIn, -DictsOut) is det.

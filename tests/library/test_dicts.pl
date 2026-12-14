@@ -40,7 +40,8 @@
 
 test_dicts :-
     run_tests([ mapdict,
-                dicts_to_same_keys
+                dicts_to_same_keys,
+                dicts_join
               ]).
 
 :- begin_tests(mapdict).
@@ -84,3 +85,24 @@ test(merge, C == #{a:1, b:2}) :-
 
 :- end_tests(dicts_to_same_keys).
 
+:- begin_tests(dicts_join).
+
+test(join3, L == [r{x:1, y:2, z:3}, r{x:2, y:4}]) :-
+    dicts_join(x, [r{x:1, y:2}, r{x:1, z:3}, r{x:2, y:4}], L).
+test(join4, DL == [r{x:1, y:1, z:2}, r{x:2, y:4}, r{x:3, z:4}]) :-
+    dicts_join(x, [r{x:1,y:1},r{x:2,y:4}],
+                  [r{x:1,z:2},r{x:3,z:4}], DL).
+test(one_to_many, DL == [#{msg:a, name:ann, uid:1},
+                         #{msg:b, name:ann, uid:1}]) :-
+    dicts_join(uid, [#{uid:1, name:ann}],
+                    [#{uid:1, msg:a}, #{uid:1, msg:b}], DL).
+test(many_to_many, Len == 4) :-
+    dicts_join(k, [#{k:1, a:1}, #{k:1, a:2}],
+                  [#{k:1, b:1}, #{k:1, b:2}], DL),
+    length(DL, Len).
+test(unmatched, DL == [#{k:1, a:x}, #{k:2, b:y}]) :-
+    dicts_join(k, [#{k:1, a:x}], [#{k:2, b:y}], DL).
+test(conflict, fail) :-
+    dicts_join(k, [#{k:1, a:x}], [#{k:1, a:y}], _).
+
+:- end_tests(dicts_join).
