@@ -280,7 +280,7 @@ update_state([H|T], M, In) :-
 update_state((:- Directive), M, In) :-
     nonvar(Directive),
     !,
-    catch(update_directive(Directive, M, In), _, true).
+    catch(update_directive(Directive, M, In), error(_,_), true).
 update_state((?- Directive), M, In) :-
     !,
     update_state((:- Directive), M, In).
@@ -327,14 +327,14 @@ update_directive(style_check(Style), _, _) :-
     !.
 update_directive(use_module(Spec), SM, _) :-
     ground(Spec),
-    catch(module_decl(Spec, Path, Public), _, fail),
+    catch(module_decl(Spec, Path, Public), error(_,_), fail),
     is_list(Public),
     !,
     maplist(import_syntax(Path, SM, _), Public).
 update_directive(use_module(Spec, Imports), SM, _) :-
     ground(Spec),
     is_list(Imports),
-    catch(module_decl(Spec, Path, Public), _, fail),
+    catch(module_decl(Spec, Path, Public), error(_,_), fail),
     is_list(Public),
     !,
     maplist(import_syntax(Path, SM, Imports), Public).
