@@ -41,7 +41,8 @@
 :- use_module(library(prolog_versions)).
 
 test_versions :-
-    run_tests([ cmp_versions
+    run_tests([ cmp_versions,
+                require_version
               ]).
 
 :- begin_tests(cmp_versions).
@@ -65,3 +66,19 @@ test(lt) :-
 
 :- end_tests(cmp_versions).
 
+:- begin_tests(require_version).
+
+test(and) :-
+    require_version(test, '11.0.3', (>=('11.0.0'),<('11.1.0'))).
+test(and, error(version_error(test, '11.1.1', _))) :-
+    require_version(test, '11.1.1', (>=('11.0.0'),<('11.1.0'))).
+test(or) :-
+    require_version(test, '11.1.1', (<('11.0.0');>=('11.1.0'))).
+test(or, error(version_error(test, '11.0.3', _))) :-
+    require_version(test, '11.0.3', (<('11.0.0');>=('11.1.0'))).
+test(not, error(version_error(test, '9.1.2', _))) :-
+    require_version(test, '9.1.2', (>=('9'), \+(=('9.1.2')))).
+test(not) :-
+    require_version(test, '9.1.3', (>=('9'), \+(=('9.1.2')))).
+
+:- end_tests(require_version).
