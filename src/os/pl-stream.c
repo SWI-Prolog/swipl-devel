@@ -79,6 +79,7 @@ locking is required.
 #include "pl-utf8.h"
 #include "../pl-mutex.h"
 #include "../pl-prims.h"
+#include "pl-cstack.h"
 #include "SWI-Prolog.h"
 #include <sys/types.h>
 #ifdef HAVE_SYS_TIME_H
@@ -2245,8 +2246,11 @@ unallocStream(IOSTREAM *s)
   }
 #endif
 
-  if ( s->context )
-    Sdprintf("WARNING: unallocStream(): stream has context??\n");
+  if ( s->context )			/* see getStreamContext() */
+  { Sdprintf("WARNING: unallocStream(): stream %p has context??\n", s);
+    save_backtrace("unallocStream");
+    print_backtrace_named("unallocStream");
+  }
 
   if ( s->exception )
   { PL_erase(s->exception);

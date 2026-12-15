@@ -67,6 +67,7 @@ handling times must be cleaned, but that not only holds for this module.
 #include "../pl-proc.h"
 #include "../pl-prims.h"
 #include "../pl-trace.h"
+#include "pl-cstack.h"
 #include <errno.h>
 
 #if defined(HAVE_POLL)
@@ -185,8 +186,19 @@ getStreamContext(IOSTREAM *s)
 
     DEBUG(1, Sdprintf("Created ctx=%p for stream %p\n", ctx, s));
 
-    if ( s->erased )
-      Sdprintf("WARNING: created stream context for erased stream\n");
+    /* After Sclose() ran freeStream(), a new context is never removed.
+       This leads to "unallocStream(): stream has context??" and a
+       stale entry in streamContext that is found when a new stream
+       gets the same address.  See #1051.
+    */
+    if ( s->magic != SIO_MAGIC || s->erased )
+    { Sdprintf("WARNING: created stream context for closed stream %p.  "
+	       "Please report at:\n"
+	       "WARNING:   https://github.com/SWI-Prolog/swipl-devel/issues\n",
+	       s);
+      save_backtrace("getStreamContext");
+      print_backtrace_named("getStreamContext");
+    }
 
     ctx->alias_head = ctx->alias_tail = NULL;
     ctx->filename = NULL_ATOM;
