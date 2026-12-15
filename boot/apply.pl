@@ -45,8 +45,8 @@
 
 %!  forall(+Condition, +Action)
 %
-%   True if Action if true for all variable bindings for which Condition
-%   if true.
+%   True if Action is true for all variable bindings for which Condition
+%   is true.
 
 forall(Cond, Action) :-
     \+ (Cond, \+ Action).

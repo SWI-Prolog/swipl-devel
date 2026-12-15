@@ -10424,13 +10424,13 @@ foo(c, c, g).
 true.
 
 3 ?- bagof(C, foo(A, B, C), Cs).
-A = a, B = b, C = G308, Cs = [c, d] ;
-A = b, B = c, C = G308, Cs = [e, f] ;
-A = c, B = c, C = G308, Cs = [g].
+A = a, B = b, Cs = [c, d] ;
+A = b, B = c, Cs = [e, f] ;
+A = B, B = c, Cs = [g].
 
 4 ?- bagof(C, A^foo(A, B, C), Cs).
-A = G324, B = b, C = G326, Cs = [c, d] ;
-A = G324, B = c, C = G326, Cs = [e, f, g].
+B = b, Cs = [c, d] ;
+B = c, Cs = [e, f, g].
 
 5 ?-
 \end{code}
@@ -10455,7 +10455,7 @@ are correct. It does not say which is wrong if one proves wrong.
 
 The predicate forall/2 is implemented as \verb$\+ ( Cond, \+ Action)$,
 i.e., \textit{There is no instantiation of \arg{Cond} for which
-\arg{Action} is false.}. The use of double negation implies that
+\arg{Action} is false.} The use of double negation implies that
 forall/2 \emph{does not change any variable bindings}. It proves a
 relation. The forall/2 control structure can be used for its
 side-effects. E.g., the following asserts relations in a list into the
