@@ -79,7 +79,7 @@ smallest_country(Name, Area) :-
 ```
 
 There  are  four  aggregation    predicates  (aggregate/3,  aggregate/4,
-aggregate_all/3 and aggregate/4), distinguished on two properties.
+aggregate_all/3 and aggregate_all/4), distinguished on two properties.
 
     - aggregate vs. aggregate_all <br>
       The aggregate predicates use setof/3 (aggregate/4) or bagof/3
@@ -152,7 +152,17 @@ _|The development of this library was sponsored by SecuritEase,
 %!  aggregate(+Template, :Goal, -Result) is nondet.
 %
 %   Aggregate bindings in Goal according to Template.  The aggregate/3
-%   version performs bagof/3 on Goal.
+%   version performs bagof/3 on Goal.  As bagof/3, it fails if Goal
+%   has no solutions and, on backtracking, produces a Result for each
+%   binding of the free variables of Goal that do not appear in
+%   Template.  Use `Var^Goal` to avoid this grouping on `Var` or use
+%   aggregate_all/3.  For example, using `age(Person, Age)` facts:
+%
+%   ```
+%   ?- aggregate(count, P^age(P, Age), Count).
+%   ```
+%
+%   counts the people for each Age.
 
 aggregate(Template, Goal0, Result) :-
     template_to_pattern(bag, Template, Pattern, Goal0, Goal, Aggregate),
@@ -567,7 +577,7 @@ state1(_,   X, X, _).
 %   to realise aggregate_all(sum(X), between(1,10,X), Sum).
 %
 %       ?- foldall(plus(X), between(1,10,X), 0, Sum).
-%       Sum = 55
+%       Sum = 55.
 %
 %   The implementation uses  nb_setarg/3   for  non-backtrackable  state
 %   updates.
@@ -620,7 +630,7 @@ foldall(Op, Goal, V0, V) :-
 %   backtrackable data structure is in   library(hashtable).  If we care
 %   only about the side effects  (I/O,   dynamic  database, etc.) or the
 %   truth value of Goal,  forall/2 is  a faster and simpler alternative.
-%   If Goal instantiates its arguments it  is   will  often  fail as the
+%   If Goal instantiates its arguments it  will  often  fail as the
 %   argument cannot be instantiated to multiple   values. It is possible
 %   to incrementally _grow_ an argument:
 %
