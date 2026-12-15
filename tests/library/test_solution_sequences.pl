@@ -77,4 +77,31 @@ test(ad, all(A-B-C ==
 test(group_by, all(A-Bag == [1-[a,a,b],2-[a,b,b]])) :-
 	group_by(A, B, data(A,B,_), Bag).
 
+% Reduced
+
+test(reduced, all(X == [a,b,c])) :-
+	reduced(X, member(X, [a,b,a,c,b,a]), []).
+test(reduced_size, all(X == [a,b,c])) :-
+	reduced(X, member(X, [a,b,c,a,b,c]), [size_limit(3)]).
+test(reduced_size, all(X == [a,b,c,a,b,c])) :-
+	reduced(X, member(X, [a,b,c,a,b,c]), [size_limit(2)]).
+test(reduced_consecutive, all(X == [a,b,a])) :-
+	reduced(X, member(X, [a,a,b,b,a]), [size_limit(1)]).
+test(reduced_nodes, all(X == [a,b,a])) :-
+	reduced(X, member(X, [a,b,a]), [node_limit(4)]).
+test(reduced_nodes, all(X == [a,b])) :-
+	reduced(X, member(X, [a,b,a]), [node_limit(100)]).
+test(reduced_nodes, all(X == [f(a,b),f(c,d)])) :-
+	reduced(X, member(X, [f(a,b),f(c,d),f(a,b),f(c,d)]),
+		[node_limit(8)]).
+test(reduced_nodes, all(X == [f(a,b),f(c,d),f(a,b),f(c,d)])) :-
+	reduced(X, member(X, [f(a,b),f(c,d),f(a,b),f(c,d)]),
+		[node_limit(7)]).
+test(reduced_goal, all(X-Y == [a-1,b-1])) :-
+	reduced(member(X-Y, [a-1,b-1,a-1])).
+test(reduced_error, error(type_error(positive_integer, 0))) :-
+	reduced(X, member(X, [a]), [size_limit(0)]).
+test(reduced_error, error(type_error(positive_integer, foo))) :-
+	reduced(X, member(X, [a]), [node_limit(foo)]).
+
 :- end_tests(test_solution_sequences).

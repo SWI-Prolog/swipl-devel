@@ -188,26 +188,36 @@ attrs(Var, Atts) :-
 %   return for using a limited  amount   of  memory. Both distinct/1 and
 %   reduced/1  create  a  table  that    block  duplicate  results.  For
 %   distinct/1,  this  table  may  get  arbitrary  large.  In  contrast,
-%   reduced/1 discards the table and starts a  new one if the table size
-%   exceeds a specified limit. This filter   is  useful for reducing the
-%   number of answers when  processing  large   or  infinite  long  tail
-%   distributions. Options:
+%   reduced/1 discards the table if it exceeds   a limit and starts a
+%   new table that holds only the  last   answer.  This filter is useful
+%   for reducing the number of answers  when   processing  large or
+%   infinite long tail distributions. Options:
 %
-%     - size_limit(+Integer)
+%     - size_limit(+Count)
+%     Max number of answers kept in the table.  Default is 10,000.
+%     Using size_limit(1), reduced/3 only removes consecutive
+%     duplicates.
+%     - node_limit(+Count)
 %     Max number of nodes in the table.  The table is a trie (see
-%     trie_new/1).  Each distinct Witness adds at least one node, plus
-%     a node for each part of its term that it does not share with an
-%     earlier Witness.  Default is 10,000.
+%     trie_new/1).  Each answer adds at least one node, plus a node for
+%     each part of its Witness that it does not share with an earlier
+%     answer.  Use this to limit the memory used by large witnesses.
+%     There is no default.
 
 reduced(Goal) :-
     reduced(Goal, Goal, []).
 reduced(Witness, Goal, Options) :-
     option(size_limit(SizeLimit), Options, 10_000),
+    must_be(positive_integer, SizeLimit),
+    (   option(node_limit(NodeLimit), Options)
+    ->  must_be(positive_integer, NodeLimit)
+    ;   NodeLimit = infinite
+    ),
     term_variables(Witness, Vars),
     Witness1 =.. [v|Vars],
     setup_call_cleanup(
         reduced_init(State),
-        reduced_next(State, Goal, Witness1, SizeLimit),
+        reduced_next(State, Goal, Witness1, SizeLimit, NodeLimit),
         reduced_exit(State)).
 
 reduced_init(State) :-
@@ -217,18 +227,27 @@ reduced_init(State) :-
 reduced_exit(state(Trie)) :-
     trie_destroy(Trie).
 
-reduced_next(State, Goal, Witness, SizeLimit) :-
+reduced_next(State, Goal, Witness, SizeLimit, NodeLimit) :-
     call(Goal),
     arg(1, State, Set),
     trieable(Witness, ForTrie),
     trie_insert(Set, ForTrie),
-    trie_property(Set, node_count(Size)),
-    (   Size > SizeLimit
+    (   table_full(Set, SizeLimit, NodeLimit)
     ->  trie_destroy(Set),
         trie_new(New),
+        trie_insert(New, ForTrie),
         nb_setarg(1, State, New)
     ;   true
     ).
+
+table_full(Set, SizeLimit, _) :-
+    trie_property(Set, value_count(Count)),
+    Count > SizeLimit,
+    !.
+table_full(Set, _, NodeLimit) :-
+    NodeLimit \== infinite,
+    trie_property(Set, node_count(Nodes)),
+    Nodes > NodeLimit.
 
 
 %!  limit(+Count, :Goal)
