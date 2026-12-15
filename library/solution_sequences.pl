@@ -188,13 +188,16 @@ attrs(Var, Atts) :-
 %   return for using a limited  amount   of  memory. Both distinct/1 and
 %   reduced/1  create  a  table  that    block  duplicate  results.  For
 %   distinct/1,  this  table  may  get  arbitrary  large.  In  contrast,
-%   reduced/1 discards the table and starts a  new one of the table size
+%   reduced/1 discards the table and starts a  new one if the table size
 %   exceeds a specified limit. This filter   is  useful for reducing the
 %   number of answers when  processing  large   or  infinite  long  tail
 %   distributions. Options:
 %
 %     - size_limit(+Integer)
-%     Max number of elements kept in the table.  Default is 10,000.
+%     Max number of nodes in the table.  The table is a trie (see
+%     trie_new/1).  Each distinct Witness adds at least one node, plus
+%     a node for each part of its term that it does not share with an
+%     earlier Witness.  Default is 10,000.
 
 reduced(Goal) :-
     reduced(Goal, Goal, []).
@@ -316,8 +319,10 @@ call_nth(_Goal, Bad) :-
 %     - desc(Term)
 %     Order solution according to descending Term
 %
-%   This predicate is based on findall/3 and (thus) variables in answers
-%   are _copied_.
+%   This predicate is based on findall/3.  It computes all solutions of
+%   Goal before returning the first and copies them.  Each answer is
+%   unified with the variables of Goal, so these variables keep their
+%   identity and constraints.
 
 order_by(Spec, Goal) :-
     must_be(list, Spec),
