@@ -143,47 +143,19 @@ test(inherit_capture, Len =:= 5*Lines) :-
 	length(Parts, Len0),
 	Len is Len0-1.
 
-% Closing the parent's capture stream must not let the child materialize
-% a handle to the erased stream.
+% Closing the parent's capture stream must not let current_output/1 in
+% the child succeed with a handle to the erased stream.
 test(erased_inherited_output) :-
-	erased_output_result(Result, JoinStatus),
-	assertion(JoinStatus == true),
-	assertion(valid_erased_output_result(Result)).
-
-erased_output_result(Result, JoinStatus) :-
 	message_queue_create(Queue),
 	with_output_to(string(_),
-		       thread_create(report_erased_output(Queue), Thread, [])),
+		       thread_create((thread_get_message(Queue, go),
+				      current_output(_)),
+				     Thread, [])),
 	thread_send_message(Queue, go),
-	thread_join(Thread, JoinStatus),
-	thread_get_message(Queue, result(Result)),
-	message_queue_destroy(Queue).
-
-report_erased_output(Queue) :-
-	thread_get_message(Queue, go),
-	catch(probe_current_output(Result),
-	      Error,
-	      Result = uncaught(Error)),
-	thread_send_message(Queue, result(Result)).
-
-probe_current_output(Result) :-
-	(   catch(current_output(S), Error, true)
-	->  (   var(Error)
-	    ->  (   catch(stream_property(S, mode(_)),
-			  error(existence_error(stream, _), _),
-			  fail)
-		->  Result = valid_stream
-		;   Result = invalid_stream
-		)
-	    ;   Result = error(Error)
-	    )
-	;   Result = failure
-	).
-
-valid_erased_output_result(failure).
-valid_erased_output_result(valid_stream).
-valid_erased_output_result(error(Error)) :-
-	Error = error(existence_error(stream, _), _).
+	thread_join(Thread, Status),
+	message_queue_destroy(Queue),
+	assertion(Status = exception(Error)),
+	assertion(Error = error(existence_error(stream, _), _)).
 
 :- end_tests(thread_output).
 

@@ -269,9 +269,11 @@ typedef struct io_stream
   uintptr_t		tty_size;	/* Size of terminal (2 shorts) */
   unsigned char		unicode_atoms;	/* Sunicode_atoms_t: per-stream atom-
 					   content policy.  Claims 1 byte of
-					   what was reserved[0]; the compiler
-					   inserts (sizeof(intptr_t)-1) bytes
-					   of padding to align the next field. */
+					   what was reserved[0]. */
+  unsigned char		context_closed;	/* Prolog stream context is closed.  Claims
+					   another byte of what was reserved[0]; the
+					   compiler pads the rest of this word to align
+					   the next field. */
   intptr_t		reserved[1];	/* reserved for extension */
 } IOSTREAM;
 
