@@ -118,12 +118,12 @@ b(X)) and the ones using this library side-by-side.
        distinct/1,
        distinct/2,
        reduced/1,
-       reduced/2,
+       reduced/3,
        limit/2,
        offset/2,
        call_nth/2,
        order_by/2,
-       group_by/3)).
+       group_by/4)).
 
 
 %!  distinct(:Goal).
