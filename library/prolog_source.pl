@@ -898,25 +898,35 @@ skip_hashbang(Fd) :-
 
 prolog_close_source(In) :-
     call_cleanup(
-        restore_source_context(In, Hooked, Src),
-        close_source(Hooked, Src, In)).
+        expand_end_of_file(In),
+        close_source(In)).
 
-close_source(stream, _Src, _Stream) :-
-    !,
-    '$pop_input_context'.
-close_source(hooked, Src, In) :-
-    catch(prolog:xref_close_source(Src, In), _, false),
-    !,
-    '$pop_input_context'.
-close_source(_, _Src, In) :-  % If hook fails we must do normal close
-    close(In, [force(true)]),
-    '$pop_input_context'.
+%   Allow expansion modules to clean up.  Errors are ignored; other
+%   exceptions (e.g., time limits) are propagated after closing.
 
-restore_source_context(In, Hooked, Src) :-
+expand_end_of_file(In) :-
     (   at_end_of_stream(In)
     ->  true
-    ;   ignore(catch(expand(end_of_file, _, In, _), _, true))
-    ),
+    ;   catch(expand(end_of_file, _, In, _), error(_,_), true)
+    ->  true
+    ;   true
+    ).
+
+close_source(In) :-
+    restore_source_context(In, Hooked, Src),
+    call_cleanup(
+        close_source(Hooked, Src, In),
+        '$pop_input_context').
+
+close_source(stream, _Src, _Stream) :-
+    !.
+close_source(hooked, Src, In) :-
+    catch(prolog:xref_close_source(Src, In), error(_,_), fail),
+    !.
+close_source(_, _Src, In) :-  % If hook fails we must do normal close
+    close(In, [force(true)]).
+
+restore_source_context(In, Hooked, Src) :-
     pop_operators,
     retractall(mode(In, _)),
     retractall(syntax_option(In, _)),
@@ -1149,7 +1159,7 @@ src_files([H|T], Dir, Options) -->
       dir_file_path(Dir, H, SubDir),
       exists_directory(SubDir),
       !,
-      catch(directory_files(SubDir, Files), _, fail)
+      catch(directory_files(SubDir, Files), error(_,_), fail)
     },
     !,
     src_files(Files, SubDir, Options),
