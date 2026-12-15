@@ -1,9 +1,9 @@
 /*  Part of SWI-Prolog
 
     Author:        Jan Wielemaker
-    E-mail:        J.Wielemaker@vu.nl
+    E-mail:        jan@swi-prolog.org
     WWW:           http://www.swi-prolog.org
-    Copyright (c)  2008-2024, University of Amsterdam
+    Copyright (c)  2008-2026, University of Amsterdam
                               VU University Amsterdam
                               CWI Amsterdam
                               SWI-Prolog Solutions b.v.
@@ -44,13 +44,15 @@
             foreach/2,                  % :Generator, :Goal
             free_variables/4            % :Generator, :Template, +Vars0, -Vars
           ]).
-:- autoload(library(apply),[maplist/4,maplist/5]).
+:- autoload(library(apply),
+	    [maplist/2,maplist/3,maplist/4,maplist/5,foldl/4]).
 :- autoload(library(error),
 	    [instantiation_error/1,type_error/2,domain_error/2]).
 :- autoload(library(lists),
 	    [append/3,member/2,sum_list/2,max_list/2,min_list/2]).
-:- autoload(library(ordsets),[ord_intersection/3]).
+:- autoload(library(ordsets),[ord_intersection/3,ord_subtract/3]).
 :- autoload(library(pairs),[pairs_values/2]).
+:- use_module(library(apply_macros)).
 :- autoload(library(prolog_code), [mkconj/3]).
 
 :- set_prolog_flag(generate_debug_info, false).
@@ -611,11 +613,13 @@ foldall(Op, Goal, V0, V) :-
 %       maplist(call, Goals).
 %   ```
 %
-%   The actual implementation uses findall/3 on  a template created from
-%   the variables _shared_ between Generator  and Goal. Subsequently, it
-%   uses every instance of this template  to instantiate Goal, call Goal
-%   and undo _only_ the instantiation of   the  template and _not_ other
-%   instantiations created by running Goal.  Here is an example:
+%   The actual implementation does not copy Goal.  It uses findall/3 to
+%   collect the values of the variables _shared_ between Generator and
+%   Goal. For each solution it creates an instance of Goal that replaces
+%   the shared variables by their values. Only the subterms of Goal that
+%   contain a shared variable are rebuilt; all other parts of Goal,
+%   including its other variables, are the same in all instances. Here
+%   is an example:
 %
 %   ```
 %   ?- foreach(between(1,4,X), dif(X,Y)), Y = 5.
@@ -624,49 +628,147 @@ foldall(Op, Goal, V0, V) :-
 %   false.
 %   ```
 %
+%   Variables of Generator that do not appear in Goal are not copied by
+%   findall/3 either.  If a solution refers to such a variable, the
+%   instance of Goal refers to the original variable.  This makes it
+%   possible to constrain the elements of a list:
+%
+%   ```
+%   ?- length(L, 3), foreach(nth1(I, L, E), E #= I*I).
+%   L = [1, 4, 9].
+%   ```
+%
 %   The  predicate  foreach/2  is   mostly    used   if   Goal  performs
 %   backtrackable destructive assignment on  terms. Attributed variables
 %   (underlying constraints) are  an  example.   Another  example  of  a
 %   backtrackable data structure is in   library(hashtable).  If we care
 %   only about the side effects  (I/O,   dynamic  database, etc.) or the
 %   truth value of Goal,  forall/2 is  a faster and simpler alternative.
-%   If Goal instantiates its arguments it  will  often  fail as the
-%   argument cannot be instantiated to multiple   values. It is possible
-%   to incrementally _grow_ an argument:
+%
+%   Variables that appear only in Goal are shared by all instances. If
+%   Goal instantiates them it will often fail as a variable cannot be
+%   instantiated to multiple values. It is possible to incrementally
+%   _grow_ an argument:
 %
 %   ```
 %   ?- foreach(between(1,4,X), member(X, L)).
 %   L = [1,2,3,4|_].
 %   ```
 %
-%   Note that SWI-Prolog up to  version   8.3.4  created  copies of Goal
-%   using  copy_term/2  for  each  iteration,  this  makes  the  current
-%   implementation unable to properly handle   compound terms (in Goal's
-%   arguments) that share variables with the  Generator. As a workaround
-%   you can define a goal that does not use compound terms, like in this
-%   example:
-%
-%   ```
-%   mem(E,L) :-  % mem/2 hides the compound argument from foreach/2
-%      member(r(E),L).
-%
-%   ?- foreach(  between(1,5,N), mem(N,L)).
-%   ```
+%   Note that SWI-Prolog up to version 8.3.4 created copies of Goal
+%   using copy_term/2 for each iteration.  Up to version 11.1.1 it did
+%   not copy Goal, but bound and unbound the shared variables, which
+%   gave wrong answers if Goal unified a variable with a term holding a
+%   shared variable, and the copies made by findall/3 disconnected the
+%   variables of Generator.
 
 foreach(Generator, Goal) :-
     term_variables(Generator, GenVars0), sort(GenVars0, GenVars),
     term_variables(Goal, GoalVars0), sort(GoalVars0, GoalVars),
     ord_intersection(GenVars, GoalVars, SharedVars),
+    ord_subtract(GenVars, SharedVars, DataVars),
     Templ =.. [v|SharedVars],
-    findall(Templ, Generator, List),
-    prove_list(List, Templ, Goal).
+    goal_mask(Templ, Goal, Mask),
+    (   DataVars == []
+    ->  findall(Templ, Generator, List)
+    ;   DataTempl =.. [d|DataVars],
+        foldl(mark_data_var, DataVars, 1, _),
+        findall(Marked,
+                ( call(Generator),
+                  mark_data(Templ, Marked)
+                ),
+                MarkedList),
+        maplist(unmark_data_var, DataVars),
+        maplist(unmark_data(DataTempl), MarkedList, List)
+    ),
+    maplist(prove_instance(Mask, Goal), List).
 
-prove_list([], _, _).
-prove_list([H|T], Templ, Goal) :-
-    Templ = H,
-    call(Goal),
-    '$unbind_template'(Templ),
-    prove_list(T, Templ, Goal).
+prove_instance(Mask, Goal, Values) :-
+    goal_instance(Values, Mask, Goal, Instance),
+    call(Instance).
+
+%!  goal_mask(+Templ, +Term, -Mask) is det.
+%
+%   Mask describes where Term holds  variables   of  Templ: `keep` if it
+%   holds none, var(I) if Term  is  the   I-th  argument  of  Templ, and
+%   args(Masks) otherwise.  goal_instance/4  uses  Mask   to  create  an
+%   instance  of  Term,  rebuilding  only    the  subterms  with  shared
+%   variables.
+
+goal_mask(Templ, Var, Mask) :-
+    var(Var),
+    !,
+    (   arg(I, Templ, V),
+        V == Var
+    ->  Mask = var(I)
+    ;   Mask = keep
+    ).
+goal_mask(Templ, Term, Mask) :-
+    compound(Term),
+    \+ ground(Term),
+    !,
+    compound_name_arguments(Term, _, Args),
+    maplist(goal_mask(Templ), Args, Masks),
+    (   maplist(==(keep), Masks)
+    ->  Mask = keep
+    ;   Mask = args(Masks)
+    ).
+goal_mask(_, _, keep).
+
+goal_instance(_, keep, Term, Term).
+goal_instance(Values, var(I), _, Value) :-
+    arg(I, Values, Value).
+goal_instance(Values, args(Masks), Term, Instance) :-
+    compound_name_arguments(Term, Name, Args),
+    maplist(goal_instance(Values), Masks, Args, IArgs),
+    compound_name_arguments(Instance, Name, IArgs).
+
+%!  mark_data_var(+V, +I, -I1) is det.
+%!  unmark_data_var(V) is det.
+
+%   Variables of Generator that are not in Goal are marked with an
+%   attribute holding their index.  We cannot use their standard order
+%   as Generator may alias them to other variables, which changes the
+%   order.  mark_data/2 replaces them by '$foreach_data'(I) before
+%   findall/3 copies a solution, so neither they nor their attributes
+%   are copied.  unmark_data/3 puts back the original variables.  On
+%   failure or an exception, backtracking removes the attributes.
+
+mark_data_var(V, I, I1) :-
+    put_attr(V, aggregate, I),
+    I1 is I+1.
+
+unmark_data_var(V) :-
+    del_attr(V, aggregate).
+
+attr_unify_hook(_, _).                  % Generator binds a data variable
+
+mark_data(Var, Marked) :-
+    var(Var),
+    !,
+    (   get_attr(Var, aggregate, I)
+    ->  Marked = '$foreach_data'(I)
+    ;   Marked = Var
+    ).
+mark_data(Term, Marked) :-
+    compound(Term),
+    \+ ground(Term),
+    !,
+    compound_name_arguments(Term, Name, Args),
+    maplist(mark_data, Args, MArgs),
+    compound_name_arguments(Marked, Name, MArgs).
+mark_data(Term, Term).
+
+unmark_data(DataTempl, Marked, Term) :-
+    (   Marked = '$foreach_data'(I),
+        integer(I)
+    ->  arg(I, DataTempl, Term)
+    ;   compound(Marked)
+    ->  compound_name_arguments(Marked, Name, MArgs),
+        maplist(unmark_data(DataTempl), MArgs, Args),
+        compound_name_arguments(Term, Name, Args)
+    ;   Term = Marked
+    ).
 
 
 %!  free_variables(:Generator, +Template, +VarList0, -VarList) is det.

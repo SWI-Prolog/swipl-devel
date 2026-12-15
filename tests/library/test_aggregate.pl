@@ -38,6 +38,7 @@
 :- use_module(library(plunit)).
 :- use_module(library(aggregate)).
 :- use_module(library(dif)).
+:- use_module(library(clpfd)).
 :- use_module(library(hashtable)).
 :- use_module(library(lists)).
 :- use_module(library(debug)).
@@ -65,6 +66,62 @@ test(ht, Pairs == [1-1,2-2,3-3,4-4,5-5]) :-
     foreach(between(1,5,X),
             ht_put(HT,X,X)),
     ht_pairs(HT, Pairs).
+test(compound, L =@= [f(1),f(2)|_]) :-
+    foreach(member(X, [1,2]), member(f(X), L)),
+    !.
+test(compound, fail) :-
+    foreach(member(X, [1,2]), Z = g(X)),
+    var(Z).
+test(compound, Z == g(1)) :-
+    foreach(member(X, [1,1]), Z = g(X)).
+test(pairs, L =@= [1-a,2-b|_]) :-
+    foreach(member(X-Y, [1-a,2-b]), member(X-Y, L)),
+    !.
+test(dict, Ds =@= [#{a:1},#{a:2}|_]) :-
+    D = #{a:X},
+    foreach(member(X, [1,2]), member(D, Ds)),
+    !.
+test(local, fail) :-                    % Y is shared by all instances
+    foreach(member(X, [1,2]), Y = X),
+    var(Y).
+test(data_dif, fail) :-
+    foreach(member(X, [A,_B]), dif(X, c)),
+    A = c.
+test(data_bind, L == [1,1]) :-
+    L = [_,_],
+    foreach(member(X, L), X = 1).
+test(data_clpfd, fail) :-
+    Vs = [A,_,_],
+    foreach(member(X, Vs), X #> 0),
+    A = 0.
+test(data_clpfd, Vs == [1,4,9]) :-
+    length(Vs, 3),
+    foreach(nth1(I, Vs, E), E #= I*I).
+test(data_alias, L == [2,1,1]) :-   % nth1/3 aliases E to the elements
+    length(L, 3),
+    foreach(nth1(I, L, E), dif(E, I)),
+    \+ L = [_,2,_],
+    L = [2,1,1].
+test(data_bound, true) :-               % Generator binds a data variable
+    foreach(member(X-a, [1-A, 2-B]), integer(X)),
+    var(A), var(B).
+test(data_unmarked, true) :-
+    L = [_,_],
+    foreach(member(X, L), dif(X, a)),
+    \+ ( member(V, L), get_attr(V, aggregate, _) ).
+test(data_unmarked_error, throws(stop)) :-
+    L = [_,_],
+    catch(foreach(member(X, L), throw(stop(X))), stop(_), E = stop),
+    \+ ( member(V, L), get_attr(V, aggregate, _) ),
+    throw(E).
+test(constrained_shared, D == 1..5) :-
+    X in 1..5,
+    foreach(member(X, [1,2]), true),
+    fd_dom(X, D).
+test(nested, L =@= [1-a,1-b,2-a,2-b|_]) :-
+    foreach(member(X, [1,2]),
+            foreach(member(Y, [a,b]), member(X-Y, L))),
+    !.
 
 :- end_tests(foreach).
 
