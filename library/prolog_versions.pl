@@ -132,9 +132,8 @@ require_version_(AvlNumbers, AvlGit, (V1;V2)) =>
     ;   require_version_(AvlNumbers, AvlGit, V2)
     ).
 require_version_(AvlNumbers, AvlGit, (V1,V2)) =>
-    (   require_version_(AvlNumbers, AvlGit, V1)
-    ;   require_version_(AvlNumbers, AvlGit, V2)
-    ).
+    require_version_(AvlNumbers, AvlGit, V1),
+    require_version_(AvlNumbers, AvlGit, V2).
 require_version_(AvlNumbers, AvlGit, \+V1) =>
     \+ require_version_(AvlNumbers, AvlGit, V1).
 require_version_(AvlNumbers, AvlGit, Required) =>
