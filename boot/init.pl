@@ -3133,20 +3133,35 @@ load_files(Module:Files, Options) :-
     '$print_message'(error, E),
     fail.
 
-%   '$reload_tables_start'(+File, -State) and '$reload_tables_end'(+State)
-%   abolish tables affected by reloading File.  See boot/tabling.pl.
+%!  '$reload_tables'(+File, :Goal)
+%
+%   Run Goal, which loads File (`-`  for  a  batch  of  files  such as
+%   make/0), such that tables affected by  reloading files are abolished
+%   once, when the outermost load completes.  See '$tbl_reload_start'/2
+%   in boot/tabling.pl.
+
+:- meta_predicate
+    '$reload_tables'(+, 0).
+
+'$reload_tables'(File, Goal) :-
+    '$reload_tables_start'(File, State),
+    (   State == (-)
+    ->  call(Goal)
+    ;   call_cleanup(Goal, Catcher, '$reload_tables_cleanup'(Catcher, State)),
+	'$tabling':'$tbl_reload_end'(State)
+    ).
 
 '$reload_tables_start'(File, State) :-
     '$compilation_mode'(database),
-    current_predicate('$tabling':'$reload_tables_start'/2),
+    current_predicate('$tabling':'$tbl_reload_start'/2),
     !,
-    '$tabling':'$reload_tables_start'(File, State).
+    '$tabling':'$tbl_reload_start'(File, State).
 '$reload_tables_start'(_, -).
 
-'$reload_tables_end'(-) :-
+'$reload_tables_cleanup'(exit, _) :-
     !.
-'$reload_tables_end'(State) :-
-    '$tabling':'$reload_tables_end'(State).
+'$reload_tables_cleanup'(_, State) :-
+    '$tabling':'$tbl_reload_reset'(State).
 
 %!  '$consult_file'(+Path, +Module, -Action, -LoadedIn, +Options)
 %
@@ -3171,13 +3186,12 @@ load_files(Module:Files, Options) :-
     '$compile_type'(What),
     '$save_lex_state'(LexState, Options),
     '$set_dialect'(Options),
-    '$reload_tables_start'(Absolute, TableState),
-    setup_call_cleanup(
-	'$start_consult'(Id, Modified),
-	'$load_file'(Absolute, Id, LM, Options),
-	'$end_consult'(Id, LexState, OldModule)),
-    '$reload_tables_end'(TableState).
-
+    '$reload_tables'(
+	Absolute,
+	setup_call_cleanup(
+	    '$start_consult'(Id, Modified),
+	    '$load_file'(Absolute, Id, LM, Options),
+	    '$end_consult'(Id, LexState, OldModule))).
 
 '$end_consult'(Id, LexState, OldModule) :-
     '$end_consult'(Id),

@@ -118,8 +118,6 @@ goal_expansion(tdebug(Goal), Expansion) :-
 :- if(current_prolog_flag(prolog_debug, true)).
 :- set_prolog_flag(optimise_debug, false).
 :- autoload(library(debug), [debug/3, debugging/1]).
-:- autoload(library(prolog_table_reload),
-            [table_reload_snapshot/2, table_reload_abolish/1]).
 
 wl_goal(tnot(WorkList), ~(Goal), Skeleton) :-
     !,
@@ -296,25 +294,54 @@ untable(Head, M) :-
 untable(TableSpec, _) :-
     '$type_error'(table_declaration, TableSpec).
 
-%!  '$reload_tables_start'(+File, -State) is det.
-%!  '$reload_tables_end'(+State) is det.
+%!  '$tbl_reload_start'(+File, -State) is det.
+%!  '$tbl_reload_end'(+State) is det.
+%!  '$tbl_reload_reset'(+State) is det.
 %
-%   Called by the compiler around loading  File.   If  File is reloaded
-%   while there are tables, abolish the  tables that may depend on the
-%   predicates changed by the reload.  See library(prolog_table_reload).
+%   Called through '$reload_tables'/2 in boot/init.pl around loading
+%   File, or a batch of files if File  is `-`.  If there are tables, the
+%   outermost load of a thread records the global generation in State.
+%   Nested loads only note whether they  reload  a file.  If any file
+%   was reloaded, '$tbl_reload_end'/1 abolishes  the tables that may
+%   depend on a predicate modified since. See library(prolog_table_reload).
+%
+%   The names differ from those in  boot/init.pl because '$tabling'
+%   inherits from `system`: current_predicate/1 would find the caller.
 
-'$reload_tables_start'(File, Snapshot) :-
-    atom(File),
-    source_file(File),
+'$tbl_reload_start'(File, State) :-
+    nb_current('$tbl_reload', Gen),
+    Gen \== [],
+    !,
+    tbl_reload_note(File),
+    State = (-).
+'$tbl_reload_start'(File, Gen) :-
     \+ \+ current_table(_:_, _),
     !,
-    table_reload_snapshot(File, Snapshot).
-'$reload_tables_start'(_, -).
+    '$global_generation'(Gen),
+    nb_setval('$tbl_reload', Gen),
+    nb_setval('$tbl_reloaded', false),
+    tbl_reload_note(File).
+'$tbl_reload_start'(_, -).
 
-'$reload_tables_end'(-) :-
-    !.
-'$reload_tables_end'(Snapshot) :-
-    table_reload_abolish(Snapshot).
+tbl_reload_note(File) :-
+    atom(File),
+    source_file(File),
+    !,
+    nb_setval('$tbl_reloaded', true).
+tbl_reload_note(_).
+
+'$tbl_reload_end'(Gen) :-
+    nb_getval('$tbl_reloaded', Reloaded),
+    '$tbl_reload_reset'(Gen),
+    (   Reloaded == true
+    ->  use_module(library(prolog_table_reload), [table_reload_abolish/1]),
+        table_reload_abolish(Gen)
+    ;   true
+    ).
+
+'$tbl_reload_reset'(_) :-
+    nb_setval('$tbl_reload', []),
+    nb_setval('$tbl_reloaded', false).
 
 untable_reconsult(PI) :-
     print_message(informational, untable(PI)),

@@ -34,17 +34,17 @@
 
 
 :- module(prolog_table_reload,
-          [ table_reload_snapshot/2,    % +File, -Snapshot
-            table_reload_abolish/1      % +Snapshot
+          [ table_reload_abolish/1      % +Generation
           ]).
-:- autoload(library(lists), [member/2, append/3]).
-:- autoload(library(apply), [maplist/2]).
-:- autoload(library(ordsets), [ord_subtract/3]).
-:- autoload(library(pairs), [pairs_keys/2, group_pairs_by_key/2]).
+:- autoload(library(lists), [append/3]).
+:- autoload(library(apply), [maplist/2, include/3]).
+:- autoload(library(pairs), [group_pairs_by_key/2]).
 :- autoload(library(assoc),
-            [empty_assoc/1, get_assoc/3, put_assoc/4, list_to_assoc/2]).
+            [ empty_assoc/1, get_assoc/3, put_assoc/4, list_to_assoc/2,
+              assoc_to_keys/2
+            ]).
 
-/** <module> Abolish tables affected by reloading a file
+/** <module> Abolish tables affected by reloading files
 
 When a file is reloaded, tables  of   tabled  predicates  may hold answers
 that depend on the old definition  of   the  predicates  in the file. This
@@ -52,8 +52,11 @@ library finds the tabled predicates with live   tables that may depend on
 a predicate whose definition was changed by  the reload and abolishes the
 tables of these predicates.
 
-The system loads this library  on  demand   when  a  file  is reloaded
-while there are tables.
+The system loads this library on demand when the outermost load of a
+thread, or make/0, completes after reloading a file while there are
+tables.  A predicate is considered changed if it is not dynamic and was
+modified after the load started.  This includes predicates the load
+defined for the first time.
 
 The dependencies are found by walking  the   clauses  of the predicates
 reachable from tabled predicates. This  analysis   is  conservative: a
@@ -66,53 +69,20 @@ unbound, is considered affected.  Its limitations are:
     tracked.
 */
 
-%!  table_reload_snapshot(+File, -Snapshot) is det.
+%!  table_reload_abolish(+Generation) is det.
 %
-%   Snapshot records the modification generation  of the predicates
-%   defined in File before it is reloaded.
+%   Abolish the tables of tabled  predicates   that  may  depend on a
+%   predicate that was modified after Generation.
 
-table_reload_snapshot(File, snapshot(File, Gens)) :-
-    findall(PI-Gen, file_predicate_generation(File, PI, Gen), Pairs),
-    sort(Pairs, Gens).
-
-file_predicate_generation(File, M:Name/Arity, Gen) :-
-    source_file(M:Head, File),
-    \+ predicate_property(M:Head, imported_from(_)),
-    functor(Head, Name, Arity),
-    predicate_property(M:Head, last_modified_generation(Gen)).
-
-%!  table_reload_abolish(+Snapshot) is det.
-%
-%   Abolish the tables of tabled predicates that  may depend on a
-%   predicate of the file that was modified since Snapshot was taken.
-
-table_reload_abolish(snapshot(File, Gens0)) :-
-    table_reload_snapshot(File, snapshot(File, Gens1)),
-    changed_predicates(Gens0, Gens1, Changed),
-    (   Changed == []
+table_reload_abolish(Gen0) :-
+    findall(PI, live_tabled_predicate(PI), PIs0),
+    sort(PIs0, Tabled),
+    affected(Tabled, Gen0, Affected),
+    maplist(abolish_pi_tables, Affected),
+    (   Affected == []
     ->  true
-    ;   findall(PI, live_tabled_predicate(PI), PIs0),
-        sort(PIs0, Tabled),
-        affected(Tabled, Changed, Affected),
-        maplist(abolish_pi_tables, Affected),
-        (   Affected == []
-        ->  true
-        ;   print_message(silent, table_reload(File, Affected))
-        )
+    ;   print_message(silent, table_reload(Affected))
     ).
-
-%!  changed_predicates(+Before, +After, -Changed) is det.
-%
-%   Changed is an ordered set of predicates  that  were added, removed or
-%   modified.
-
-changed_predicates(Before, After, Changed) :-
-    ord_subtract(Before, After, Old),
-    ord_subtract(After, Before, New),
-    pairs_keys(Old, OldPIs),
-    pairs_keys(New, NewPIs),
-    append(OldPIs, NewPIs, PIs),
-    sort(PIs, Changed).
 
 live_tabled_predicate(M:Name/Arity) :-
     current_table(M:Variant, _),
@@ -135,37 +105,49 @@ abolish_pi_tables(M:Name/Arity) :-
     functor(Head, Name, Arity),
     abolish_table_subgoals(M:Head).
 
-%!  affected(+Tabled, +Changed, -Affected) is det.
+%!  affected(+Tabled, +Generation, -Affected) is det.
 %
-%   Affected is the subset of Tabled  that   can  call  a predicate in
-%   Changed or an unknown goal.  We first   build  the call graph of all
-%   predicates reachable from Tabled and  then   walk  it backwards from
-%   Changed and `unknown`.
+%   Affected is the subset of Tabled  that   can  call  a predicate
+%   modified after Generation or, if  some   predicate  was modified, an
+%   unknown goal.  We first build the call graph of all predicates
+%   reachable from Tabled and then walk it backwards from the modified
+%   predicates and `unknown`.
 
-affected(Tabled, Changed, Affected) :-
-    empty_assoc(Seen),
-    call_graph(Tabled, Seen, [], Edges),
-    keysort(Edges, Sorted),
-    group_pairs_by_key(Sorted, Grouped),
-    list_to_assoc(Grouped, Callers),
-    empty_assoc(Reached0),
-    backward([unknown|Changed], Callers, Reached0, Reached),
-    include_reached(Tabled, Reached, Affected).
+affected(Tabled, Gen0, Affected) :-
+    empty_assoc(Seen0),
+    call_graph(Tabled, Seen0, Seen, [], Edges),
+    assoc_to_keys(Seen, Reachable),
+    include(modified_since(Gen0), Reachable, Changed),
+    (   Changed == []
+    ->  Affected = []
+    ;   keysort(Edges, Sorted),
+        group_pairs_by_key(Sorted, Grouped),
+        list_to_assoc(Grouped, Callers),
+        empty_assoc(Reached0),
+        backward([unknown|Changed], Callers, Reached0, Reached),
+        include_reached(Tabled, Reached, Affected)
+    ).
 
-%   call_graph(+Agenda, +Seen, +Edges0, -Edges)
+modified_since(Gen0, M:Name/Arity) :-
+    functor(Head, Name, Arity),
+    \+ predicate_property(M:Head, dynamic),
+    predicate_property(M:Head, last_modified_generation(Gen)),
+    Gen > Gen0.
+
+%   call_graph(+Agenda, +Seen0, -Seen, +Edges0, -Edges)
 %
 %   Edges is a list Callee-Caller for all predicates reachable from
-%   Agenda.
+%   Agenda.  Seen holds these predicates.
 
-call_graph([], _, Edges, Edges).
-call_graph([PI|T], Seen, Edges0, Edges) :-
-    (   get_assoc(PI, Seen, _)
-    ->  call_graph(T, Seen, Edges0, Edges)
-    ;   put_assoc(PI, Seen, true, Seen1),
+call_graph([], Seen, Seen, Edges, Edges).
+call_graph([PI|T], Seen0, Seen, Edges0, Edges) :-
+    (   get_assoc(PI, Seen0, _)
+    ->  call_graph(T, Seen0, Seen, Edges0, Edges)
+    ;   put_assoc(PI, Seen0, true, Seen1),
         findall(Callee, pi_callee(PI, Callee), Callees0),
         sort(Callees0, Callees),
         callee_edges(Callees, PI, Edges0, Edges1, Agenda, T),
-        call_graph(Agenda, Seen1, Edges1, Edges)
+        call_graph(Agenda, Seen1, Seen, Edges1, Edges)
     ).
 
 %   callee_edges(+Callees, +Caller, +Edges0, -Edges, -Agenda, +Tail)
@@ -312,5 +294,5 @@ extend_goal(Goal, Extra, Extended) :-
 
 :- multifile prolog:message//1.
 
-prolog:message(table_reload(File, Affected)) -->
-    [ 'Reloading ~w: abolished tables of ~p'-[File, Affected] ].
+prolog:message(table_reload(Affected)) -->
+    [ 'Reload: abolished tables of ~p'-[Affected] ].

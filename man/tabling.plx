@@ -1603,7 +1603,9 @@ abolish_module_tables/1.
 Reloading a source file, e.g., using make/0, abolishes the tables of
 tabled predicates that may call a predicate whose definition was
 changed by the reload, also if these predicates are defined in other
-files.  This uses a conservative analysis of the clauses of the
+files.  This happens once, when the outermost load or make/0 completes.
+Goals executed by directives during the load may still use the old
+tables.  This uses a conservative analysis of the clauses of the
 predicates reachable from the tabled predicates: a predicate that may
 call an unknown goal is considered affected.  Predicates of system and
 library modules are not tracked.  Only the private tables of the

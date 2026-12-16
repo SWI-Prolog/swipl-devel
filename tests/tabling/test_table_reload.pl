@@ -84,4 +84,90 @@ test(reload, [Before, After, Kept] == [[1], [2], true]) :-
     findall(X, trl_q(X), After),
     delete_file(File).
 
+%   A reload nested in another load and a batch of reloads, as run by
+%   make/0, abolish the affected tables once, when the outermost load
+%   completes.
+
+:- dynamic abolish_count/1.
+
+count_abolish :-
+    retract(abolish_count(N0)),
+    N is N0+1,
+    assertz(abolish_count(N)).
+
+:- multifile user:message_hook/3.
+user:message_hook(table_reload(_), silent, _) :-
+    abolish_count(_),
+    count_abolish,
+    fail.
+
+start_count :-
+    retractall(abolish_count(_)),
+    assertz(abolish_count(0)).
+
+stop_count(N) :-
+    retract(abolish_count(N)).
+
+tmp_pl(File) :-
+    tmp_file(reload, Tmp),
+    file_name_extension(Tmp, pl, File).
+
+outer(Inner, Fact, Program) :-
+    format(string(Program),
+           ":- load_files(~q, [if(true), silent(true)]).~n\c
+            :- table trl_o/1.~n\c
+            trl_o(X) :- trl_of(X).~n\c
+            trl_of(~w).~n", [Inner, Fact]).
+
+nested_program(Fact, Program) :-
+    format(string(Program),
+           ":- table trl_n/1.~n\c
+            trl_n(X) :- trl_nf(X).~n\c
+            trl_nf(~w).~n", [Fact]).
+
+test(nested, [Before, After, Count] == [[1-a], [2-b], 1]) :-
+    tmp_pl(Inner),
+    tmp_pl(Outer),
+    nested_program(1, P1),
+    write_file(Inner, P1),
+    outer(Inner, a, O1),
+    reload(Outer, O1),
+    findall(X-Y, (trl_n(X), trl_o(Y)), Before),
+    nested_program(2, P2),
+    write_file(Inner, P2),
+    outer(Inner, b, O2),
+    setup_call_cleanup(
+        start_count,
+        reload(Outer, O2),
+        stop_count(Count)),
+    findall(X-Y, (trl_n(X), trl_o(Y)), After),
+    delete_file(Inner),
+    delete_file(Outer).
+
+batch_program(Id, Fact, Program) :-
+    format(string(Program),
+           ":- table trl_b~w/1.~n\c
+            trl_b~w(X) :- trl_bf~w(X).~n\c
+            trl_bf~w(~w).~n", [Id, Id, Id, Id, Fact]).
+
+test(batch, [Before, After, Count] == [[1-1], [2-2], 1]) :-
+    tmp_pl(F1),
+    tmp_pl(F2),
+    batch_program(1, 1, P11),
+    batch_program(2, 1, P21),
+    reload(F1, P11),
+    reload(F2, P21),
+    findall(X-Y, (trl_b1(X), trl_b2(Y)), Before),
+    batch_program(1, 2, P12),
+    batch_program(2, 2, P22),
+    setup_call_cleanup(
+        start_count,
+        '$reload_tables'(-, ( reload(F1, P12),
+                              reload(F2, P22)
+                            )),
+        stop_count(Count)),
+    findall(X-Y, (trl_b1(X), trl_b2(Y)), After),
+    delete_file(F1),
+    delete_file(F2).
+
 :- end_tests(table_reload).

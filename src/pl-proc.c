@@ -5944,6 +5944,20 @@ get_predicate_attribute(DECL_LD Module module, Procedure proc,
 }
 
 
+/** '$global_generation'(-Generation)
+ *
+ * Unify Generation with the current global generation.  Predicates
+ * modified after this have a last_modified_generation above it.
+ */
+
+static
+PRED_IMPL("$global_generation", 1, current_global_generation, 0)
+{ PRED_LD
+
+  return PL_unify_int64(A1, global_generation());
+}
+
+
 /* '$get_predicate_attribute'(:Head, +Key, -Value) is used by the
    autoloader, the error handling of undefined predicates and
    predicate_property/2, so we do not pin the module or, if the module
@@ -6805,6 +6819,7 @@ BeginPredDefs(proc)
   PRED_DEF("retractall", 1, retractall, PL_FA_NONDETERMINISTIC|PL_FA_ISO)
   PRED_DEF("$set_predicate_attribute", 3, set_predicate_attribute,
 	   PL_FA_TRANSPARENT)
+  PRED_DEF("$global_generation", 1, current_global_generation, 0)
   PRED_DEF("$get_predicate_attribute", 3, get_predicate_attribute,
 	   PL_FA_TRANSPARENT)
   PRED_DEF("$default_predicate", 2, default_predicate, PL_FA_TRANSPARENT)
