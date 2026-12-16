@@ -82,4 +82,31 @@ test(max, Max == 206) :-
     L1 = [1,2,3,5,98,3,103,4,4,21],
     test1(L1, L1, Max).
 
+%   Relaxation on a 5x5 grid: an interior cell is the average of its
+%   neighbours.  Updating answers creates deleted answers, and pruning
+%   these can leave an empty answer cluster.  Completion used to stop
+%   there, leaving cells below the fixpoint.
+
+:- table grid(_,_,max).
+grid(I, J, X) :-
+    ( I =:= 1 ; I =:= 5 ; J =:= 1 ; J =:= 5 ),
+    !,
+    X is (I+J)*100.
+grid(I, J, X) :-
+    grid_neighbours(I, J, A, B, C, D),
+    X is (A+B+C+D)//4.
+grid(_, _, 0).
+
+grid_neighbours(I, J, A, B, C, D) :-
+    I0 is I-1, I1 is I+1, J0 is J-1, J1 is J+1,
+    grid(I0, J, A), grid(I1, J, B), grid(I, J0, C), grid(I, J1, D).
+
+test(grid_fixpoint, Below == []) :-
+    grid(2, 2, _),
+    findall(I-J, ( between(2, 4, I), between(2, 4, J),
+                   grid(I, J, X),
+                   grid_neighbours(I, J, A, B, C, D),
+                   (A+B+C+D)//4 > X
+                 ), Below).
+
 :- end_tests(answer_subsumption).
