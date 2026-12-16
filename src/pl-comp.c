@@ -2632,7 +2632,10 @@ fuseClauseCodes(Code PC, Code end)
 
 void
 fuseDefinition(Definition def)
-{ GET_LD
+{
+#if O_PLMT
+  GET_LD
+#endif
 
   if ( ison(def, P_FUSED|P_FOREIGN|P_THREAD_LOCAL) )
     return;
