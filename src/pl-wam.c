@@ -609,6 +609,7 @@ vmi_fopen(DECL_LD LocalFrame fr, Definition def)
   DEBUG(CHK_SECURE, assert(def->functor->arity < 100));
 
   push_fli_frame(ffr);
+  DEBUG(0, assert(hasLocalSpace(10*sizeof(word)))); /* foreign contract */
 }
 
 
