@@ -489,7 +489,7 @@ file_modes(File-PIs, Pairs, Tail) :-
     (   xref_current_source(File)
     ->  file_modes_(File, PIs, Pairs, Tail)
     ;   setup_call_cleanup(
-            catch(xref_source(File, [comments(store), silent(true)]), _, fail),
+            catch(xref_source(File, [comments(collect), silent(true)]), _, fail),
             file_modes_(File, PIs, Pairs, Tail),
             xref_clean(File))
     ->  true
