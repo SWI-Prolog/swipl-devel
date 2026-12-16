@@ -69,6 +69,25 @@ expected([ 1-a, 2-f(1,2,3,4,5), 3-b, 4-g(_), 5-h(1,2,3,4,5,6,7) ]).
 deep(P, L) :-
     findall(N-X, (call(P, N, X), garbage_collect), L).
 
+% mark_bar/1: catch/3 raises LD->mark_bar.  Deep backtracking into the
+% clause choicepoint of mb/1 must reset it.  If not, the choicepoint of
+% (true;true) saves a mark bar that points into the string and GC
+% crashes with "relocation_cells = N; relocated_cells = N-1".
+mb(1).
+mb(2).
+mb(3).
+
+mark_bar(Len) :-
+    forall(( mb(N),
+             (   N == 1
+             ->  numlist(1, Len, _), catch(true, _, true), fail
+             ;   format(string(S), "~`xt~4000|", []),
+                 ( true ; true ),
+                 garbage_collect,
+                 string_length(S, 4000)
+             )
+           ), true).
+
 :- begin_tests(retry).
 
 test(deep, L =@= E) :-
@@ -82,6 +101,8 @@ test(deep_debug, L =@= E) :-
     setup_call_cleanup(debug, deep(rv, L), nodebug).
 test(dynamic, L == [1-a, 2-f(1,2), 3-b]) :-
     deep(dv, L).
+test(mark_bar) :-
+    forall(between(1, 100, Len), mark_bar(Len)).
 test(nested, L == [1-1, 1-3, 3-1, 3-3]) :-
     findall(N-M, ( rv(N, X), atom(X),
                    rv(M, Y), atom(Y)

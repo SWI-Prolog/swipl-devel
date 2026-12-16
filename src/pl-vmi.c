@@ -7963,6 +7963,9 @@ END_VMH
 VMH(retry_clause_choice, 0, (), ())
 { Choice ch = BFR;
 
+  if ( LD->mark_bar != NO_MARK_BAR )	/* as DiscardMark()+Mark() */
+    LD->mark_bar = gTop;
+
   if ( ch->type == CHP_CLAUSE_ARGS )
   { restoreArgsFrame(FR);
     ch->type = CHP_CLAUSE;
