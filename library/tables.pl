@@ -67,7 +67,8 @@
 This module provides an  XSB  compatible   library  to  access tables as
 created by tabling (see table/1). The aim   of  this library is first of
 all compatibility with XSB.  This library contains some old and internal
-XSB predicates that are marked deprecated.
+XSB predicates that are marked deprecated.  The XSB tabled negation
+`'t not'/1` is provided as a deprecated synonym for tnot/1.
 */
 
 :- meta_predicate
