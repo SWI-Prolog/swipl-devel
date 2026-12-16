@@ -1272,7 +1272,7 @@ current_table_lookup(M:Variant, Trie) :-
 current_table_lookup(M:Variant, Trie) :-
     M:'$table_mode'(Variant, NonModed, _Moded),
     '$tbl_global_variant_table'(VariantTrie),
-    trie_lookup(VariantTrie, NonModed, Trie),
+    trie_lookup(VariantTrie, M:NonModed, Trie),
     \+ '$tbl_table_status'(Trie, fresh).
 
 ct_generate(M:Variant) :-

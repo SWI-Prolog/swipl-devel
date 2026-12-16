@@ -50,7 +50,8 @@ test_shared_units :-
     run_tests([ shared_reeval,
                 shared_moded,
                 shared_space,
-                shared_subsumptive
+                shared_subsumptive,
+                shared_lookup
               ]).
 
 :- begin_tests(shared_reeval,
@@ -125,6 +126,30 @@ test(shared_space_used, [true(Shared > 1000), true(Private == 0)]) :-
     Private is P1-P0.
 
 :- end_tests(shared_space).
+
+:- begin_tests(shared_lookup,
+               [ condition(current_prolog_flag(threads, true)),
+                 cleanup(abolish_all_tables)
+               ]).
+
+%   current_table/2 finds a shared table by a variant lookup as well
+%   as by enumeration.
+
+:- table shared_lookup/1 as shared.
+
+shared_lookup(X) :- member(X, [a,b]).
+
+test(variant, Count == 2) :-
+    abolish_all_tables,
+    forall(shared_lookup(_), true),
+    current_table(shared_lookup(_), Trie),
+    aggregate_all(count, trie_gen(Trie, _), Count).
+test(enumerate, true) :-
+    abolish_all_tables,
+    forall(shared_lookup(_), true),
+    current_table(_:shared_lookup(_), _).
+
+:- end_tests(shared_lookup).
 
 :- begin_tests(shared_subsumptive,
                [ condition(current_prolog_flag(threads, true)),
