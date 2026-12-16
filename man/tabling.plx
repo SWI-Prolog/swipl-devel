@@ -1600,6 +1600,15 @@ destroying a subset of the tables: abolish_private_tables/0,
 abolish_shared_tables/0, abolish_table_subgoals/1 and
 abolish_module_tables/1.
 
+Reloading a source file, e.g., using make/0, abolishes the tables of
+tabled predicates that may call a predicate whose definition was
+changed by the reload, also if these predicates are defined in other
+files.  This uses a conservative analysis of the clauses of the
+predicates reachable from the tabled predicates: a predicate that may
+call an unknown goal is considered affected.  Predicates of system and
+library modules are not tracked.  Only the private tables of the
+thread that reloads the file and shared tables are abolished.
+
     \predicate{abolish_private_tables}{0}{}
 Abolish all tables that are private to this thread.
 

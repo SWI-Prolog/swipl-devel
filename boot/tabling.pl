@@ -118,6 +118,8 @@ goal_expansion(tdebug(Goal), Expansion) :-
 :- if(current_prolog_flag(prolog_debug, true)).
 :- set_prolog_flag(optimise_debug, false).
 :- autoload(library(debug), [debug/3, debugging/1]).
+:- autoload(library(prolog_table_reload),
+            [table_reload_snapshot/2, table_reload_abolish/1]).
 
 wl_goal(tnot(WorkList), ~(Goal), Skeleton) :-
     !,
@@ -293,6 +295,26 @@ untable(Head, M) :-
     untable(Name/Arity, M).
 untable(TableSpec, _) :-
     '$type_error'(table_declaration, TableSpec).
+
+%!  '$reload_tables_start'(+File, -State) is det.
+%!  '$reload_tables_end'(+State) is det.
+%
+%   Called by the compiler around loading  File.   If  File is reloaded
+%   while there are tables, abolish the  tables that may depend on the
+%   predicates changed by the reload.  See library(prolog_table_reload).
+
+'$reload_tables_start'(File, Snapshot) :-
+    atom(File),
+    source_file(File),
+    \+ \+ current_table(_:_, _),
+    !,
+    table_reload_snapshot(File, Snapshot).
+'$reload_tables_start'(_, -).
+
+'$reload_tables_end'(-) :-
+    !.
+'$reload_tables_end'(Snapshot) :-
+    table_reload_abolish(Snapshot).
 
 untable_reconsult(PI) :-
     print_message(informational, untable(PI)),

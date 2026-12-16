@@ -3133,6 +3133,21 @@ load_files(Module:Files, Options) :-
     '$print_message'(error, E),
     fail.
 
+%   '$reload_tables_start'(+File, -State) and '$reload_tables_end'(+State)
+%   abolish tables affected by reloading File.  See boot/tabling.pl.
+
+'$reload_tables_start'(File, State) :-
+    '$compilation_mode'(database),
+    current_predicate('$tabling':'$reload_tables_start'/2),
+    !,
+    '$tabling':'$reload_tables_start'(File, State).
+'$reload_tables_start'(_, -).
+
+'$reload_tables_end'(-) :-
+    !.
+'$reload_tables_end'(State) :-
+    '$tabling':'$reload_tables_end'(State).
+
 %!  '$consult_file'(+Path, +Module, -Action, -LoadedIn, +Options)
 %
 %   Called  from  '$do_load_file'/4  using  the   goal  returned  by
@@ -3156,10 +3171,13 @@ load_files(Module:Files, Options) :-
     '$compile_type'(What),
     '$save_lex_state'(LexState, Options),
     '$set_dialect'(Options),
+    '$reload_tables_start'(Absolute, TableState),
     setup_call_cleanup(
 	'$start_consult'(Id, Modified),
 	'$load_file'(Absolute, Id, LM, Options),
-	'$end_consult'(Id, LexState, OldModule)).
+	'$end_consult'(Id, LexState, OldModule)),
+    '$reload_tables_end'(TableState).
+
 
 '$end_consult'(Id, LexState, OldModule) :-
     '$end_consult'(Id),
