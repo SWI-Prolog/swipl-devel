@@ -322,7 +322,9 @@ is garbage collected the behaviour depends on the Prolog flag
 thread-local blob (see \const{PL_BLOB_LOCAL} in \secref{blobtype}):
 the thread that creates it reclaims it as soon as it is no longer
 referenced.  If closing is needed, this is left to the atom garbage
-collector.
+collector.  If \arg{t} is a variable and the stream is already closed,
+PL_unify_stream() raises \exam{existence_error(stream, ...)} instead of
+creating a new Prolog registration.
 \end{description}
 
 
