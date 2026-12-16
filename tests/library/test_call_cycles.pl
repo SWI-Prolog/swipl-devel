@@ -246,12 +246,12 @@ test(dcg_left, Left == [branch/1, c/1, celse/1, late/1, lr/2, opt/2,
 test(dcg_args, Args == [subterm, pass]) :-
     self_edge(ws/2, Edge),
     Args = Edge.args.
-test(computed, [Args, Dec] == [[computed], false]) :-
+test(computed, [Args, Dec, Steps] == [[computed], false, [1-down]]) :-
     self_edge(count/1, Edge),
-    Args = Edge.args, Dec = Edge.decreasing.
-test(succ, Args == [computed]) :-
+    Args = Edge.args, Dec = Edge.decreasing, Steps = Edge.steps.
+test(succ, [Args, Steps] == [[computed], [1-up]]) :-
     self_edge(up/1, Edge),
-    Args = Edge.args.
+    Args = Edge.args, Steps = Edge.steps.
 test(arg, [Args, Dec] == [[pass, subterm], true]) :-
     self_edge(sub/2, Edge),
     Args = Edge.args, Dec = Edge.decreasing.

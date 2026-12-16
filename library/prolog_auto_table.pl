@@ -86,6 +86,13 @@ built from data, notably accumulators, create many.  Left recursion
 recursive call) is always reported, as it is guaranteed to loop under
 Prolog's SLD resolution.
 
+Direct recursion that moves the same argument in the same direction
+using arithmetic in each recursive call, e.g., `N1 is N-1` or
+succ(N1, N), is not tabled: it never calls the same goal twice, so
+tabling does not help.  Direct recursion on a proper subterm of an
+argument is not tabled if a mode declaration says the argument is
+input or if the option structural(true) is given.
+
 Like XSB, a predicate is also tabled if it is called through tnot/1.
 
 A tabled goal that waits for an incomplete table suspends by capturing
@@ -286,7 +293,9 @@ analyse_scc(Options, TNot, ModeDB, SCC, Result) :-
     partition(progress_edge, BarrierEdges, TermBarriers, Barriers),
     include(relevant_edge(Cycles, Untabled), PlainEdges, Edges0),
     option(structural(Structural), Options, false),
-    partition(terminating_edge(Structural, ModeDB), Edges0, TermEdges, Edges1),
+    stepping_predicates(SCC.members, SCC.edges, Stepping),
+    partition(terminating_edge(Structural, ModeDB, Stepping),
+              Edges0, TermEdges, Edges1),
     (   Barriers == []
     ->  Edges = Edges1
     ;   Edges = []                      % tabling would raise an error
@@ -357,21 +366,48 @@ relevant_edge(Cycles, Untabled, Edge) :-
     ;   true
     ).
 
-%!  terminating_edge(+Structural, +ModeDB, +Edge) is semidet.
+%!  terminating_edge(+Structural, +ModeDB, +Stepping, +Edge) is semidet.
 %
 %   True if Edge is a directly recursive call that decreases an
 %   argument that is declared as input (`+` or `++`) by a mode
 %   declaration (see mode_db/3).  If Structural is `true`, any
 %   directly recursive call that decreases an argument is considered
-%   terminating.
+%   terminating.  A directly recursive call of a predicate in Stepping
+%   (see stepping_predicates/3) cannot call a variant of its caller,
+%   so tabling does not help.
 
-terminating_edge(Structural, ModeDB, Edge) :-
+terminating_edge(_, _, Stepping, Edge) :-
+    Edge.from == Edge.to,
+    memberchk(Edge.from, Stepping),
+    !.
+terminating_edge(Structural, ModeDB, _, Edge) :-
     Edge.from == Edge.to,
     Edge.decreasing == true,
     (   Structural == true
     ->  true
     ;   mode_terminating(ModeDB, Edge)
     ).
+
+%!  stepping_predicates(+Members, +Edges, -Stepping) is det.
+%
+%   Stepping is the list of predicates whose directly recursive calls
+%   all move the same argument in the same direction using arithmetic,
+%   e.g., all pass `N-1` for argument N.  A sequence of such calls
+%   never calls the same goal twice.
+
+stepping_predicates(Members, Edges, Stepping) :-
+    include(stepping(Edges), Members, Stepping).
+
+stepping(Edges, PI) :-
+    findall(Steps,
+            ( member(E, Edges),
+              E.from == PI,
+              E.to == PI,
+              Steps = E.steps
+            ), [Steps0|StepsList]),
+    member(Step, Steps0),
+    forall(member(Steps, StepsList), memberchk(Step, Steps)),
+    !.
 
 %!  mode_terminating(+ModeDB, +Edge) is semidet.
 %

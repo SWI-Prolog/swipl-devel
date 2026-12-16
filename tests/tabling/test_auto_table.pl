@@ -118,11 +118,11 @@ test(xsb_example, Tabled == [acc_a/2, ap/3, ap1/3, conn/2, f/1, mem/2, p/1,
 test(left_recursion, Ys == [1,2,3]) :-
     findall(Y, xsb_example:conn(1, Y), Ys0),
     sort(Ys0, Ys).
-test(all_cycles, PIs == [left/2, len/2, path/2]) :-
+test(all_cycles, PIs == [left/2, len/2, path/2, updown/1]) :-
     selected([], PIs).
 test(left_cycles, PIs == [left/2]) :-
     selected([cycles(left)], PIs).
-test(structural, PIs == [left/2, path/2]) :-
+test(structural, PIs == [left/2, path/2, updown/1]) :-
     selected([structural(true)], PIs).
 test(left_report, Members == [auto_table_analysis_data:left/2]) :-
     auto_table_analysis(module(auto_table_analysis_data), A, []),

@@ -573,6 +573,11 @@ existence_error(Type, Obj) :-
 %       - decreasing
 %         `true` if this is a call to the same predicate and some
 %         argument is a proper subterm of the same argument in the head.
+%       - steps
+%         If this is a call to the same predicate, a list of I-Dir
+%         for each argument I that is the result of an arithmetic step
+%         on argument I of the head, such as `N-1`.  Dir is `down`
+%         or `up`.
 %       - pruned
 %         `true` if a cut can prune the call: a cut after the call in
 %         its clause, the cut of the if-then-else whose condition holds
@@ -772,7 +777,8 @@ refined_edge(NLocs, Key-Edge0, Edge) :-
 
 %!  annotate_edges(+Edges0, -Edges) is det.
 %
-%   Add the keys `left`, `args` and `decreasing` to the edges.  We
+%   Add the keys `left`, `args`, `decreasing`, `steps`, `pruned` and
+%   `barrier` to the edges.  We
 %   analyse the clause of each edge, generating the calls in the same
 %   order as prolog_walk_code/1 and match them on the callee and the
 %   number of the call to the callee in the clause.  If the match
@@ -790,18 +796,19 @@ annotate_edges(Edges0, Edges) :-
     maplist(final_edge(LoopKeys), Edges1, Edges).
 
 annotated_edge(Calls, Key-Edge0, Edges0, Edges) :-
-    (   memberchk(Key-call(Left, Args, Decreasing, T, Pruned, Barrier),
+    (   memberchk(Key-call(Left, Args, dec(Decreasing, Steps), T,
+                            Pruned, Barrier),
                   Calls)
     ->  Edges0 = [Key-T-Edge|Edges],
         Edge = Edge0.put(#{left:Left, args:Args, decreasing:Decreasing,
-                           pruned:Pruned, barrier:Barrier})
+                           steps:Steps, pruned:Pruned, barrier:Barrier})
     ;   Key = (Clause-PI)-_,
         memberchk((Clause-PI)-_-_, Calls)
     ->  Edges0 = Edges                  % duplicate from a restarted walk
     ;   Edges0 = [Key-T-Edge|Edges],
         general_transition(Edge0, T),
         Edge = Edge0.put(#{left:true, args:unknown, decreasing:false,
-                           pruned:false, barrier:none})
+                           steps:[], pruned:false, barrier:none})
     ).
 
 final_edge(LoopKeys, Key-_-Edge0, Edge) :-
@@ -1102,14 +1109,16 @@ control_goal(call(_)).
 %   Variables that are derived from the head such that they are
 %   guaranteed to differ from the head argument they are derived from
 %   are marked using an attribute: subterm(I) if the variable is bound
-%   to a proper subterm of head argument I and computed(I) if the
+%   to a proper subterm of head argument I and computed(I, Dir) if the
 %   variable holds the result of an arithmetic operation on head
-%   argument I that cannot be equal to its input.  Marks made inside a
+%   argument I that cannot be equal to its input.  Dir is `up` or
+%   `down` if the operation is applied to the argument itself and
+%   `unknown` if it is applied to a subterm of it.  Marks made inside a
 %   control structure are undone afterwards (see isolated/4), such
 %   that they do not affect alternative branches.
 
 %   The attribute value is a(Mark, Kinds), where Mark is `-`,
-%   subterm(I) or computed(I) and Kinds is `any` or an ordered set of
+%   subterm(I) or computed(I, Dir) and Kinds is `any` or an ordered set of
 %   the term kinds the variable may be bound to (see term_kind/2),
 %   derived from type tests such as atom/1.  Kinds is used by the loop
 %   check (see loop_keys/2).
@@ -1232,28 +1241,35 @@ derive(T =.. L, H, HV, S) :-
     mark_fresh(Elems, subterm(I), HV, S).
 derive(D is Expr, H, HV, S) :-
     nonvar(Expr),
-    differs(Expr, X),
+    differs(Expr, X, Dir0),
     head_value(X, H, I),
     !,
-    mark_fresh(D, computed(I), HV, S).
+    step_dir(X, H, I, Dir0, Dir),
+    mark_fresh(D, computed(I, Dir), HV, S).
 derive(succ(X, D), H, HV, S) :-
     head_value(X, H, I),
     !,
-    mark_fresh(D, computed(I), HV, S).
+    step_dir(X, H, I, up, Dir),
+    mark_fresh(D, computed(I, Dir), HV, S).
 derive(succ(D, X), H, HV, S) :-
     head_value(X, H, I),
     !,
-    mark_fresh(D, computed(I), HV, S).
+    step_dir(X, H, I, down, Dir),
+    mark_fresh(D, computed(I, Dir), HV, S).
 derive(plus(X, K, D), H, HV, S) :-
     nonzero(K),
     head_value(X, H, I),
     !,
-    mark_fresh(D, computed(I), HV, S).
+    sign_dir(K, Dir0),
+    step_dir(X, H, I, Dir0, Dir),
+    mark_fresh(D, computed(I, Dir), HV, S).
 derive(plus(K, X, D), H, HV, S) :-
     nonzero(K),
     head_value(X, H, I),
     !,
-    mark_fresh(D, computed(I), HV, S).
+    sign_dir(K, Dir0),
+    step_dir(X, H, I, Dir0, Dir),
+    mark_fresh(D, computed(I, Dir), HV, S).
 derive(_, _, _, _).
 
 %   Built-in predicates that only succeed if their arguments differ.
@@ -1273,13 +1289,33 @@ list_elements([H|T0], [H|T]) :-
     list_elements(T0, T).
 list_elements(_, []).
 
-%!  differs(+Expr, -X) is semidet.
+%!  differs(+Expr, -X, -Dir) is semidet.
 %
-%   True if the value of Expr always differs from the value of X.
+%   True if the value of Expr always differs from the value of X.  Dir
+%   is `up` if it is larger and `down` if it is smaller.
 
-differs(X+K, X) :- nonzero(K).
-differs(K+X, X) :- nonzero(K).
-differs(X-K, X) :- nonzero(K).
+differs(X+K, X, Dir) :- nonzero(K), sign_dir(K, Dir).
+differs(K+X, X, Dir) :- nonzero(K), sign_dir(K, Dir).
+differs(X-K, X, Dir) :- nonzero(K), K1 is -K, sign_dir(K1, Dir).
+
+sign_dir(K, Dir) :-
+    (   K > 0
+    ->  Dir = up
+    ;   Dir = down
+    ).
+
+%!  step_dir(+X, +Head, +I, +Dir0, -Dir) is det.
+%
+%   Dir is the direction in which a computed value moves head argument
+%   I: Dir0 if X is the argument itself and `unknown` if X is a
+%   proper subterm of it.
+
+step_dir(X, H, I, Dir0, Dir) :-
+    (   arg(I, H, HA),
+        X == HA
+    ->  Dir = Dir0
+    ;   Dir = unknown
+    ).
 
 nonzero(K) :-
     integer(K),
@@ -1608,6 +1644,7 @@ record_call(PI, Goal, Ref, Head, HVars, Left0, Seen, State) :-
     ;   Left = Left0
     ),
     decreasing(Goal, Head, Decreasing),
+    steps(Goal, Head, Steps),
     arg(2, State, Earlier),
     fresh_vars(Goal, HVars, Seen, Fresh),
     arg(5, State, I0),
@@ -1616,7 +1653,7 @@ record_call(PI, Goal, Ref, Head, HVars, Left0, Seen, State) :-
     arg(4, State, Open),
     setarg(4, State, [I|Open]),
     arg(1, State, L0),
-    copy_term((Ref-PI)-call(Left, Args, Decreasing,
+    copy_term((Ref-PI)-call(Left, Args, dec(Decreasing, Steps),
                             t(Head, Goal, Earlier, Fresh), I), Rec),
     nb_setarg(1, State, [Rec|L0]).
 
@@ -1641,7 +1678,7 @@ call_args(Goal, Head, HVars, Seen, Args) :-
 arg_class(HArgs, HVars, Seen, A, Class) :-
     (   var(A)
     ->  (   var_mark(A, Mark)
-        ->  functor(Mark, Class, 1)
+        ->  functor(Mark, Class, _)
         ;   proper_subterm_of_any(A, HArgs)
         ->  Class = subterm
         ;   var_memberchk(A, HVars)
@@ -1689,6 +1726,24 @@ decreasing(Goal, Head, Decreasing) :-
         )
     ->  Decreasing = true
     ;   Decreasing = false
+    ).
+
+%!  steps(+Goal, +Head, -Steps) is det.
+%
+%   If Goal calls the predicate of Head, Steps is a list of I-Dir for
+%   each argument I of Goal that holds the result of an arithmetic
+%   step on head argument I, where Dir is `up` or `down`.
+
+steps(Goal, Head, Steps) :-
+    (   functor(Goal, Name, Arity),
+        functor(Head, Name, Arity)
+    ->  findall(I-Dir,
+                ( arg(I, Goal, GA),
+                  var(GA),
+                  var_mark(GA, computed(I, Dir)),
+                  Dir \== unknown
+                ), Steps)
+    ;   Steps = []
     ).
 
 
