@@ -461,7 +461,10 @@ git_hash(Hash, Options) :-
 
 read_hash(Hash, Stream) :-
     read_line_to_codes(Stream, Line),
-    atom_codes(Hash, Line).
+    (   Line == end_of_file             % git failed; error is raised
+    ->  true                            % from git_process_output/3
+    ;   atom_codes(Hash, Line)
+    ).
 
 
 %!  is_git_hash(+Atom) is semidet.
@@ -904,6 +907,8 @@ ref_name_list([H|T]) -->
 %   @param  Commit is a term git_commit(...)-Body.  Body is currently
 %           a list of lines, each line represented as a list of
 %           codes.
+%   @error  process_error(git, Status) if git fails, for example
+%           because Hash is unknown.
 
 :- record
     git_commit(tree_hash:atom,
@@ -928,6 +933,8 @@ diff_arg(stat, '--stat').
 
 read_commit(Fields, Data-Body, Options, In) :-
     read_line_to_codes(In, Line1),
+    Line1 \== end_of_file,             % git failed; error is raised
+    !,                                  % from git_process_output/3
     record_from_line(git_commit, Fields, Line1, Data),
     read_line_to_codes(In, Line2),
     (   Line2 == []
@@ -936,6 +943,7 @@ read_commit(Fields, Data-Body, Options, In) :-
     ;   Line2 == end_of_file
     ->  Body = []
     ).
+read_commit(_, _, _, _).
 
 read_n_lines(In, Max, Lines) :-
     read_line_to_codes(In, Line1),
