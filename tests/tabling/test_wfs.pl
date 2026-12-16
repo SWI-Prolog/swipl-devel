@@ -94,6 +94,12 @@ test(residual_nonground, D =@= [ (ng:-tnot(ns(_))),
 				]) :-
     call_delays(ng, Delays),
     delays_residual_program(Delays, D).
+test(answer_residual_enum, Gs == [ng, np(1)]) :-
+    abolish_all_tables,
+    ignore(ng), ignore(np(_)),
+    findall(G, ( answer_residual(G, _),
+                 memberchk(G, [ng, np(1)]) ), Gs0),
+    sort(Gs0, Gs).
 test(residual_instance, D == [ (nr:-(np(2);np(1))),
 			       (np(2):-tnot(nr)),
 			       (np(1):-tnot(np(1)))

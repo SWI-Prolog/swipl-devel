@@ -200,18 +200,22 @@ unqualify_clause(M, (Head0 :- Body0), (Head :- Body)) :-
 %   True when Goal resolves to a tabled   predicate  and Residual is the
 %   _residual_ goal associated with an answer   for Goal. Residual is in
 %   its most general form a disjunction   (;/2) of conjunctions (,/2) of
-%   tabled goals.
+%   tabled goals. If the predicate of Goal  is unbound, this enumerates
+%   the answers of all tables.
 
 answer_residual(Goal, M:Residual) :-
-    predicate_property(Goal, tabled(_)),
-    !,
+    (   Goal = _:G,
+        var(G)
+    ->  true
+    ;   predicate_property(Goal, tabled(_))
+    ->  true
+    ;   permission_error(answer_residual, non_tabled_procedure, Goal)
+    ),
     '$tbl_variant_table'(VariantTrie),
     trie_gen(VariantTrie, Goal, Trie),
     '$tbl_table_status'(Trie, _Status, Goal, Skeleton),
     '$tbl_answer'(Trie, Skeleton, Condition),
     unqualify(Condition, M, Residual).
-answer_residual(Goal, _) :-
-    permission_error(answer_residual, non_tabled_procedure, Goal).
 
 unqualify((A0;B0), M, G) :-
     !,
