@@ -7299,8 +7299,9 @@ PRED_IMPL("$tbl_global_variant_table", 1, tbl_global_variant_table, 0)
  * Tries is a list of the  tables of Wrapper's predicate that are more
  * general than Wrapper, the most specific first.  Fails if this cannot
  * be decided by variant lookups (see sub_pattern()): Wrapper is not
- * flat or its predicate has a table sub_patterns does not describe.
- * The caller must then walk the variant trie.
+ * flat, its predicate uses variant tabling, for which no patterns are
+ * recorded, or its predicate has a table sub_patterns does not
+ * describe.  The caller must then walk the variant trie.
  */
 
 typedef struct sub_candidate
@@ -7346,7 +7347,8 @@ PRED_IMPL("$tbl_more_general_tables", 2, tbl_more_general_tables, 0)
   if ( !get_procedure(A1, &proc, 0, GP_RESOLVE) )
     return false;
   def = proc->definition;
-  if ( !(tp=def->tabling) || tp->sub_unknown )
+  if ( !(tp=def->tabling) || tp->sub_unknown ||
+       ison(tp, TP_VARIANT) )		/* patterns are not recorded */
     return false;
   arity = def->functor->arity;
   nwords = SUB_MASK_WORDS(arity);

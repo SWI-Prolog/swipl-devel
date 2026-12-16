@@ -63,6 +63,16 @@ join(X,Y,Z) :- Z is max(X,Y).
 puas(1,X) :-
     not_exists(puas(1,X)).
 
+:- table ng/0, ns/1, nr/0, np/1.
+
+ng :- tnot(ns(_)).				% tnot/1 on a non-ground goal
+ns(1) :- tnot(ns(1)).
+ns(2) :- tnot(ns(2)).
+
+nr :- np(_).					% delays are answers of np(_)
+np(1) :- tnot(np(1)).
+np(2) :- tnot(nr).
+
 test(delays, D == q) :-
     call_delays(q, D).
 test(delays, D == q) :-
@@ -78,6 +88,17 @@ test(residual, D == [(q:-tnot(p)),(p:-tnot(q))]) :-
 test(as, D =@= [(puas(1,_) :- tnot(tabled_call(plunit_wfs_delays:puas(1,B)))),
 		(tabled_call(plunit_wfs_delays:puas(1,B)):-puas(1,B))]) :-
     call_residual_program(puas(1,_), D).
+test(residual_nonground, D =@= [ (ng:-tnot(ns(_))),
+				  (ns(1):-tnot(ns(1))),
+				  (ns(2):-tnot(ns(2)))
+				]) :-
+    call_delays(ng, Delays),
+    delays_residual_program(Delays, D).
+test(residual_instance, D == [ (nr:-(np(2);np(1))),
+			       (np(2):-tnot(nr)),
+			       (np(1):-tnot(np(1)))
+			     ]) :-
+    call_residual_program(nr, D).
 
 :- end_tests(wfs_delays).
 
