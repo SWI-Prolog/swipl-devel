@@ -475,7 +475,7 @@ push_goal(LocalFrame fr)
   word r = consCompound(p);
 
   p[0] = FUNCTOR_frame3;
-  p[1] = consInt(fr->level);
+  p[1] = consInt(levelFrame(fr));
   p[2] = consCompound(&p[4]);
   p[3] = ATOM_nil;				/* reserved */
   p += 4;
@@ -605,7 +605,7 @@ push_overflow_context(Stack stack, int extra)
     *p++ = consInt(usedStack(trail)/1024);
     *p++ = ATOM_trailused;
     if ( environment_frame )
-    { *p++ = consUInt(environment_frame->level);
+    { *p++ = consUInt(levelFrame(environment_frame));
       *p++ = ATOM_depth;
     }
     *p++ = consInt(env_frames(environment_frame));

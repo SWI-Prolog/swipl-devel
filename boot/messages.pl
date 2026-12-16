@@ -1116,16 +1116,35 @@ out_of_stack(Context) -->
     { human_stack_size(Context.localused,   Local),
       human_stack_size(Context.globalused,  Global),
       human_stack_size(Context.trailused,   Trail),
-      human_stack_size(Context.stack_limit, Limit),
-      LCO is (100*(Context.depth - Context.environments))/Context.depth
+      human_stack_size(Context.stack_limit, Limit)
     },
     [ 'Stack limit (~s) exceeded'-[Limit], nl,
-      '  Stack sizes: local: ~s, global: ~s, trail: ~s'-[Local,Global,Trail], nl,
-      '  Stack depth: ~D, last-call: ~0f%, Choice points: ~D'-
-         [Context.depth, LCO, Context.choicepoints], nl
+      '  Stack sizes: local: ~s, global: ~s, trail: ~s'-[Local,Global,Trail], nl
     ],
+    stack_depth(Context),
     overflow_reason(Context, Resolve),
     resolve_overflow(Resolve).
+
+%   Depth is the level of the  current   frame,  counting from 0. Last
+%   calls only increment the level in   debug mode. Only then the depth
+%   exceeds the number of environments and   we  can tell how many frames
+%   last-call optimization saved.
+
+stack_depth(Context) -->
+    { get_dict(depth, Context, Depth0),
+      Depth is Depth0+1,
+      Envs = Context.environments,
+      Depth > Envs,
+      !,
+      LCO is (100*(Depth - Envs))/Depth
+    },
+    [ '  Stack depth: ~D, last-call: ~0f%, Choice points: ~D'-
+         [Depth, LCO, Context.choicepoints], nl
+    ].
+stack_depth(Context) -->
+    [ '  Stack depth: ~D, Choice points: ~D'-
+         [Context.environments, Context.choicepoints], nl
+    ].
 
 human_stack_size(Size, String) :-
     Size < 100,
