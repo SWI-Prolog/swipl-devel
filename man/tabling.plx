@@ -285,6 +285,12 @@ that in SWI-Prolog the standard order of terms orders numbers by value.
 The atom \const{sum} (YAP) declares to sum numeric answers.
 \end{description}
 
+A moded argument is an output: it must be unbound when the tabled
+predicate is called.  Calling it with a bound moded argument raises an
+\const{uninstantiation_error}.  To test whether a value is the
+aggregated answer, call the predicate with a variable and compare the
+result.
+
 
 \section{Tabling for impure programs}
 \label{sec:tnotpure}
@@ -400,7 +406,7 @@ p(1).
 \begin{code}
 ?- time(p(_)).
 % 140,066 inferences, 0.015 CPU in 0.015 seconds
-?- time(t).
+?- time(forall(between(1, 10 000, X), p(X))).
 % 170,005 inferences, 0.016 CPU in 0.016 seconds
 \end{code}
 
@@ -749,7 +755,8 @@ scratch. This section deals with \jargon{monotonic tabling}, a mechanism
 that propagates the consequences of assert/1 and friends without
 recomputing the dependent tables from scratch. Unlike incremental
 tabling though, monotonic tabling can only deal with monotonic programs,
-in particular it does \emph{not} deal with negation.
+in particular it does \emph{not} deal with negation. Negation in a
+monotonic program is not detected and may lead to wrong answers.
 
 The example below defines the transitive closure of a bi-directional
 graph using monotonic tabling. This program builds tables for the
@@ -1481,6 +1488,11 @@ enclosed in parenthesis. For example:
     \predicate{tnot}{1}{:Goal}
 The tnot/1 predicate implements \jargon{tabled negation}. This predicate
 realises \jargon{Well Founded Semantics}. See \secref{WFS} for details.
+\arg{Goal} must be a call to a predicate that uses variant tabling.  If
+\arg{Goal} is not ground, its variables are existentially quantified:
+\term{tnot}{p(X)} succeeds if the table for \term{p}{X} has no answers
+and leaves \arg{X} unbound.  See also not_exists/1, which also accepts
+goals that are not tabled.
 
     \predicate{not_exists}{1}{:Goal}
 Handles tabled negation for non-ground (\jargon{floundering}) \arg{Goal}
@@ -1505,7 +1517,13 @@ tabled_call(Goal) :- call(Goal).
 \end{code}
 
     \predicate{current_table}{2}{:Variant, -Trie}
-True when \arg{Trie} is the answer table for \arg{Variant}.
+True when \arg{Trie} is the answer table for \arg{Variant}.  If the
+goal or module of \arg{Variant} is unbound, this enumerates all tables
+that unify with \arg{Variant}.  Otherwise \arg{Variant} is looked up as
+a variant: \term{current_table}{p(_), Trie} finds only the table for
+\term{p}{_}, not the table for \term{p}{1}.  To enumerate the tables of a
+predicate, use an unbound module, as in \exam{current_table(_:p(_),
+Trie)}.
 
     \predicate{untable}{1}{:Specification}
 Remove the tables and tabling instrumentation for the specified
@@ -1513,7 +1531,9 @@ predicates. \arg{Specification} is compatible with table/1, although
 tabling with \jargon{answer subsumption} may be removed using a
 name/arity specification. The untable/1 predicate is first of all
 intended for examining the effect of various tabling scenarios on a
-particular program interactively from the toplevel.
+particular program interactively from the toplevel.  Predicates that
+are not tabled, including predicates that do not exist, are silently
+ignored.
 
 Note that although using untable/1 followed by table/1 may be used to
 flush all tables associated with the given predicate(s), flushing tables
