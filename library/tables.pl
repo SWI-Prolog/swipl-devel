@@ -83,11 +83,10 @@ XSB predicates that are marked deprecated.
     get_returns_and_dls(+, -, :),
     get_residual(:, -).
 
-%!  't not'(:Goal)
+%   't not'(:Goal)
 %
-%   Tabled negation.
-%
-%   @deprecated This is a synonym to tnot/1.
+%   Deprecated synonym for tnot/1.  This is   not  a PlDoc comment: the
+%   manual index reads `'t not'/1` as tnot/1.
 
 't not'(Goal) :-
     tnot(Goal).

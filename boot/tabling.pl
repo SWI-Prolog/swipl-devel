@@ -997,11 +997,6 @@ tnot(Goal0) :-
         )
     ).
 
-floundering(Goal) :-
-    format(string(Comment), 'Floundering goal in tnot/1: ~p', [Goal]),
-    throw(error(instantiation_error, context(_Stack, Comment))).
-
-
 %!  negation_suspend(+Goal, +Skeleton, +Worklist)
 %
 %   Suspend Worklist due to negation. This marks the worklist as dealing
