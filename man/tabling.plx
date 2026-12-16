@@ -185,6 +185,11 @@ memory (the list of already visited cities and the still open choices)
 and does not need to deal with maintaining consistency between the
 tables and ground facts.
 
+For the closure from a given start, a left-recursive definition such as
+\exam{path(X,Y) :- path(X,Z), edge(Z,Y)} creates a single table, while
+the right-recursive \exam{path(X,Y) :- edge(X,Z), path(Z,Y)} creates a
+table for each reachable node.
+
 \section{Answer subsumption or mode directed tabling}
 \label{sec:tabling-mode-directed}
 
@@ -254,13 +259,17 @@ an predicate indicator (\arg{Name}/3), plain predicate name (\arg{Name})
 or a head term \term{Name}{_,_,_}. On each answer, \arg{PI} is called
 with three arguments: the current aggregated answer and the new answer
 are inputs. The last argument must be unified with a term that
-represents the new aggregated answer.
+represents the new aggregated answer.  The first answer is the initial
+aggregated answer: there is no identity element as in XSB's
+\term{fold}{PI, Identity}, which is not supported.
 
     \termitem{po}{PI}
-\jargon{Partial Ordering}. The new answer is added iff
-\term{call}{PI, +Old, +Answer} succeeds. For example, \verb$po('<'/2)$
-accumulates the smallest result. In SWI-Prolog the arity (2) may be
-omitted, resulting in \verb$po(<)$.
+\jargon{Partial Ordering}. The old answer is kept if
+\term{call}{PI, +Old, +Answer} succeeds.  Otherwise the new answer
+replaces it. For example, \verb$po('<'/2)$ accumulates the smallest
+result. In SWI-Prolog the arity (2) may be omitted, resulting in
+\verb$po(<)$.  Unlike XSB, only a single answer is kept, also if
+answers are incomparable.
 
     \termitem{-}{}
 \nodescription
@@ -282,7 +291,9 @@ according to the standard order of terms (see \predref{@>}{2}). Note
 that in SWI-Prolog the standard order of terms orders numbers by value.
 
     \termitem{sum}{}
-The atom \const{sum} (YAP) declares to sum numeric answers.
+The atom \const{sum} (YAP) declares to sum numeric answers.  Each
+derivation is added, i.e., the same answer derived twice is counted
+twice.
 \end{description}
 
 A moded argument is an output: it must be unbound when the tabled
@@ -290,6 +301,10 @@ predicate is called.  Calling it with a bound moded argument raises an
 \const{uninstantiation_error}.  To test whether a value is the
 aggregated answer, call the predicate with a variable and compare the
 result.
+
+A tabled non-terminal that uses modes must be declared using the full
+head, including the two arguments for the input list, e.g.,
+\exam{:- table tree(first,_,_)}.
 
 
 \section{Tabling for impure programs}
@@ -522,7 +537,7 @@ case is represented by undefined/0. The toplevel responds with
 \begin{description}
     \predicate{undefined}{0}{}
 Unknown represents neither \const{true} nor \const{false} in the
-well formed model.  It is implemented as
+well founded model.  It is implemented as
 
 \begin{code}
 :- table undefined/0.
@@ -532,17 +547,18 @@ undefined :- tnot(undefined).
 \end{description}
 
 \index{residual,WFS}%
-Solving a set of predicates under well formed semantics results in a
+Solving a set of predicates under well founded semantics results in a
 \jargon{residual program}. This program contains clauses for all tabled
 predicates with condition answers where each clause head represents and
 answer and each clause body its condition. The condition is a
 disjunction of conjunctions where each literal is either a tabled
 goal or tnot/1 of a tabled goal.   The remaining model has at least a
-cycle through a negative literal (tnot/1) and has no single
-solution in the \jargon{stable model semantics}, i.e., it either
-expresses a contradiction (as undefined/0, i.e., there is no stable
-model) or a multiple stable models as in the program below, where both
-\{p\} and \{q\} are stable models.
+cycle through a negative literal (tnot/1).  Under the \jargon{stable model
+semantics} such a program may have no stable model (as undefined/0),
+multiple stable models as in the program below, where both \{p\} and
+\{q\} are stable models, or a single stable model, e.g., after adding
+\exam{p :- tnot(p)} to the program below, \{p\} is the only stable
+model while both $p$ and $q$ remain undefined.
 
 \begin{code}
 :- table p/0, q/0.
@@ -552,8 +568,13 @@ q :- tnot(p).
 \end{code}
 
 Note that it is possible that some literals have the same truth value in
-all stable models but are still \jargon{undefined} under the stable model
+all stable models but are still \jargon{undefined} under the well founded
 semantics.
+
+Only tnot/1 and not_exists/1 respect the Well Founded Semantics.  Other
+control constructs treat a conditional answer as true: \exam{\+ p} fails
+if $p$ is undefined, forall/2 succeeds unconditionally and findall/3
+and friends collect the answer, dropping its condition.
 
 The residual program is an explanation of why an answer is undefined.
 SWI-Prolog offers the following predicates to access the residual
@@ -571,6 +592,13 @@ True when \arg{Goal} is an answer that is true when Condition can be
 satisfied. If \arg{Condition} is \const{true}, \arg{Answer} is
 unconditional. Otherwise it is a conjunction of goals, each of which is
 associated with a tabled predicate.
+
+    \predicate{answer_residual}{2}{:Goal, :Condition}
+True when \arg{Goal} is an answer in an existing table and
+\arg{Condition} is its condition, \const{true} if the answer is
+unconditional.  Unlike call_delays/2, this does not call \arg{Goal}.  If
+the predicate of \arg{Goal} is unbound, this enumerates the answers of
+all tables.  See also get_residual/2 from library(tables).
 
     \predicate{delays_residual_program}{2}{:Condition, -Program}
 Program is a list of clauses that represents the connected program
@@ -1441,6 +1469,13 @@ non-terminal statement//1 for tabled execution.
 :- table edge/2, statement//1.
 \end{code}
 
+The call variant of a tabled non-terminal includes the remaining input
+list and its answers include the list that remains after parsing.  On
+long input this makes time and table space quadratic in the length of
+the input.  Pass the input as a string or atom with integer positions
+instead, reading tokens using e.g., sub_atom/5.  Strings are hashed on
+each table lookup, so for long texts atoms are cheaper.
+
 Below is an example declaring a predicate to use tabling with
 \jargon{answer subsumption}. Answer subsumption or \jargon{mode directed
 tabling} is discussed in \secref{tabling-mode-directed}.
@@ -1647,22 +1682,4 @@ connection(A, B) :-
 'connection tabled'('Haarlem', 'Leiden').
 \end{code}
 
-
-\subsubsection{Status of tabling}
-\label{sec:tabling-status}
-
-The current implementation is merely a first prototype. It needs several
-enhancements before we can consider it a serious competitor to Prolog
-systems with mature tabling such as XSB, YAP and B-Prolog. In
-particular,
-
-\begin{shortlist}
-    \item The performance needs to be improved.
-    \item Memory usage needs to be reduced.
-    \item Tables must be shared between threads, both to
-          reduce space and avoid recomputation.
-    \item Tables must be invalidated and reclaimed automatically.
-    \item Notably XSB supports incremental tabling and well-founded
-          semantics under negation.
-\end{shortlist}
 
