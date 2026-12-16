@@ -378,6 +378,14 @@ permission_error(tnot, non_tabled_procedure, Pred) -->
     [ 'The argument of ' ], predicate_reference(tnot/1),
     [ ' is not tabled: ' ], predicate_reference(Pred).
 permission_error(cut, incomplete_table, Pred) -->
+    { monotonic_pi(Pred) },
+    !,
+    [ 'Illegal cut in ' ], predicate_reference(Pred),
+    [ ', which is tabled as monotonic:', nl,
+      '  it prunes a call to a monotonic dynamic or tabled predicate,', nl,
+      '  which is resumed on new answers, or to an incomplete table'
+    ].
+permission_error(cut, incomplete_table, Pred) -->
     [ 'Illegal cut in ' ], predicate_reference(Pred),
     [ ': it prunes a call to an incomplete table' ].
 permission_error(assert, procedure, Pred) -->
@@ -2330,6 +2338,22 @@ is_predicate_indicator(Name/Arity) :-
     atomic(Name), integer(Arity).
 is_predicate_indicator(Name//Arity) :-
     atomic(Name), integer(Arity).
+
+%!  monotonic_pi(+PI) is semidet.
+%
+%   True when PI refers to a predicate tabled as monotonic.  PI is
+%   unqualified if the predicate is in `user`.
+
+monotonic_pi(PI) :-
+    (   PI = M:Name/Arity
+    ->  true
+    ;   PI = Name/Arity,
+        M = user
+    ),
+    atom(M), atom(Name), integer(Arity),
+    functor(Head, Name, Arity),
+    predicate_property(M:Head, tabled(monotonic)),
+    !.
 
 %!  predicate_reference(+Spec)// is det.
 %!  predicate_reference(+Spec, +Options)// is det.

@@ -69,6 +69,12 @@ r(X) :- e(X), !.                        % e/1 is complete before the cut
 e(1).
 e(2).
 
+:- table mfirst/1 as monotonic.
+:- dynamic mfact/1 as monotonic.
+mfirst(X) :- mfact(X), !.               % mfact/1 is resumed on new answers
+mfact(1).
+mfact(2).
+
 :- begin_tests(tabling_cut, [cleanup(abolish_all_tables)]).
 
 test(clause, error(permission_error(cut, incomplete_table, test_tabling_cut:p/1))) :-
@@ -81,5 +87,16 @@ test(negation, error(permission_error(cut, incomplete_table,
     neg(_).
 test(complete, Xs == [1]) :-
     findall(X, r(X), Xs).
+test(monotonic, error(permission_error(cut, incomplete_table,
+                                             test_tabling_cut:mfirst/1))) :-
+    mfirst(_).
+test(monotonic_message, true(sub_string(Msg, _, _, _, monotonic))) :-
+    catch(mfirst(_), E, true),
+    message_to_string(E, Msg).
+
+message_to_string(Term, String) :-
+    '$messages':translate_message(Term, Lines, []),
+    with_output_to(string(String),
+                   print_message_lines(current_output, '', Lines)).
 
 :- end_tests(tabling_cut).
