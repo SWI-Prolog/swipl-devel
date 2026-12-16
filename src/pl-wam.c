@@ -585,6 +585,7 @@ vmi_fopen(DECL_LD LocalFrame fr, Definition def)
   ffr->parent = fli_context;
   FLI_SET_VALID(ffr);
   fli_context = ffr;
+  DEBUG(0, assert(hasLocalSpace(10*sizeof(word)))); /* foreign contract */
 }
 
 

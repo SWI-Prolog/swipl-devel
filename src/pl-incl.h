@@ -2857,8 +2857,12 @@ f_hasSpace(void *here, void *top, size_t nelem, size_t esize)
 	( !hasGlobalSpace_((n)+BIND_GLOBAL_SPACE) ? GLOBAL_OVERFLOW \
 						  : TRAIL_OVERFLOW )
 #define GLOBAL_TRAIL_RATIO (6)
+/* hasLocalSpace() must be false if lTop is above lMax.  hasSpace()
+   divides the signed difference by an unsigned size, so it would see
+   plenty of space.
+*/
 #define hasLocalSpace(bytes) \
-	hasSpace((char*)lTop, (char*)lMax, bytes)
+	((char*)lMax - (char*)lTop >= (ssize_t)(bytes))
 
 
 		 /*******************************
