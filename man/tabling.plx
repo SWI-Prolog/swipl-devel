@@ -572,7 +572,7 @@ all stable models but are still \jargon{undefined} under the well founded
 semantics.
 
 Only tnot/1 and not_exists/1 respect the Well Founded Semantics.  Other
-control constructs treat a conditional answer as true: \exam{\+ p} fails
+control constructs treat a conditional answer as true: \exam{\Snot p} fails
 if $p$ is undefined, forall/2 succeeds unconditionally and findall/3
 and friends collect the answer, dropping its condition.
 
