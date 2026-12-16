@@ -6822,9 +6822,7 @@ wkl_next_suspension(wkl_step_state *state)
 #define advance_wkl_state(state) LDFUNC(advance_wkl_state, state)
 static bool
 advance_wkl_state(DECL_LD wkl_step_state *state)
-{ next:
-
-  if ( !wkl_next_suspension(state) )
+{ if ( !wkl_next_suspension(state) )
   { state->suspensions.here = state->suspensions.top;
     if ( --state->acp_index == 0 )
     { cluster *acp, *scp;
@@ -6850,8 +6848,11 @@ advance_wkl_state(DECL_LD wkl_step_state *state)
 	state->list->free_clusters = acp;
       }
 
-      /* If more work, re-initialize */
-      if ( (acp=state->list->riac) && (scp=acp->next) )
+      /* If more work, re-initialize.  Skip empty clusters: an answer
+       * cluster may be empty after pruning deleted answers (see
+       * prune_answers_worklist()).
+       */
+      while ( (acp=state->list->riac) && (scp=acp->next) )
       { DEBUG(MSG_TABLING_WORK,
 	      print_worklist("Next step: ", state->list));
 	assert(acp->type == CLUSTER_ANSWERS);
@@ -6867,8 +6868,6 @@ advance_wkl_state(DECL_LD wkl_step_state *state)
 	  state->suspensions.here = state->suspensions.top;
 	  state->sindex           = scp_index(scp, state->acp_index);
 	  goto next_answer;
-	} else
-	{ goto next;
 	}
       }
 
@@ -6922,13 +6921,13 @@ PRED_IMPL("$tbl_wkl_work", 6, tbl_wkl_work, PL_FA_NONDETERMINISTIC)
       if ( get_worklist(A1, &wl) )
       { cluster *acp, *scp;
 
-	if ( (acp=wl->riac) && (scp=acp->next) )
+	while ( (acp=wl->riac) && (scp=acp->next) )
 	{ size_t sz_acp = acp_size(acp);
 	  size_t sz_scp = scp_size(scp);
 
 	  wkl_swap_clusters(wl, acp, scp);
 
-	  if ( sz_acp > 0 && sz_scp > 0 )
+	  if ( sz_acp > 0 && sz_scp > 0 )	/* else empty, e.g., pruned */
 	  { DEBUG(MSG_TABLING_WORK,
 		  print_worklist("First step: ", wl));
 	    state = allocForeignState(sizeof(*state));
@@ -6945,7 +6944,7 @@ PRED_IMPL("$tbl_wkl_work", 6, tbl_wkl_work, PL_FA_NONDETERMINISTIC)
 	    state->candidates       = CAND_UNDECIDED;
 	    wl->executing	    = true;
 
-	    break;
+	    goto work;
 	  }
 	}
       }
@@ -6964,6 +6963,7 @@ PRED_IMPL("$tbl_wkl_work", 6, tbl_wkl_work, PL_FA_NONDETERMINISTIC)
       return false;
   }
 
+work:
   Mark(fli_context->mark);
 
   do
