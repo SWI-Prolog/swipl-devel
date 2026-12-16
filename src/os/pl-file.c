@@ -191,7 +191,7 @@ getStreamContext(IOSTREAM *s)
        stale entry in streamContext that is found when a new stream
        gets the same address.  See #1051.
     */
-    if ( s->magic != SIO_MAGIC || s->erased )
+    if ( s->magic != SIO_MAGIC || s->erased || s->context_closed )
     { Sdprintf("WARNING: created stream context for closed stream %p.  "
 	       "Please report at:\n"
 	       "WARNING:   https://github.com/SWI-Prolog/swipl-devel/issues\n",
@@ -216,6 +216,12 @@ getStreamContext(IOSTREAM *s)
 static stream_context *
 getExistingStreamContext(IOSTREAM *s)
 { return (stream_context*)s->context;
+}
+
+
+static bool
+stream_is_closed(IOSTREAM *s)
+{ return s->magic != SIO_MAGIC || s->erased || s->context_closed;
 }
 
 
@@ -451,6 +457,7 @@ freeStream(IOSTREAM *s)
   DEBUG(1, Sdprintf("freeStream(%p)\n", s));
 
   PL_LOCK(L_FILE);
+  s->context_closed = true;
   if ( streamAliases )
     unaliasStream(s, NULL_ATOM);
 
@@ -539,10 +546,12 @@ setFileNameStream(IOSTREAM *s, atom_t name)
 
 atom_t
 fileNameStream(IOSTREAM *s)
-{ atom_t name;
+{ stream_context *ctx;
+  atom_t name;
 
   PL_LOCK(L_FILE);
-  name = getStreamContext(s)->filename;
+  ctx = getExistingStreamContext(s);
+  name = ctx ? ctx->filename : NULL_ATOM;
   PL_UNLOCK(L_FILE);
 
   return name;
@@ -1241,9 +1250,48 @@ PL_unify_stream_or_alias(term_t t, IOSTREAM *s)
 }
 
 
+static bool
+closed_stream_error(IOSTREAM *s)
+{ GET_LD
+  term_t t;
+
+  if ( (t=PL_new_term_ref()) &&
+       unify_stream_ref(t, s) )
+    return no_stream(t, 0);
+
+  return false;
+}
+
+
+/* Make `s` known to Prolog by giving it a context.  freeStream()
+   removes the context while holding L_FILE.  Creating the first context
+   under the same lock prevents a closing stream from acquiring a context
+   that close can no longer delete (#1051).  Returns false if the stream
+   is closed.
+*/
+
+static bool
+register_stream(IOSTREAM *s)
+{ bool closed = false;
+
+  if ( !getExistingStreamContext(s) )
+  { PL_LOCK(L_FILE);
+    closed = stream_is_closed(s);
+    if ( !closed )
+      (void)getStreamContext(s);
+    PL_UNLOCK(L_FILE);
+  }
+
+  return !closed;
+}
+
+
 bool
 PL_unify_stream(term_t t, IOSTREAM *s)
-{ (void)getStreamContext(s);		/* get stream known to Prolog */
+{ GET_LD
+
+  if ( PL_is_variable(t) && !register_stream(s) )
+    return closed_stream_error(s);
 
   return unify_stream_ref(t, s);
 }
@@ -2507,6 +2555,10 @@ set_stream(DECL_LD IOSTREAM *s, term_t stream, atom_t aname, term_t a)
     }
 
     PL_LOCK(L_FILE);
+    if ( stream_is_closed(s) )
+    { PL_UNLOCK(L_FILE);
+      return no_stream(stream, 0);
+    }
     aliasStream(s, alias);
     PL_UNLOCK(L_FILE);
     return true;
@@ -6019,11 +6071,17 @@ is_stream_blob(DECL_LD term_t t)
 }
 
 
-#define current_io(t, cur) LDFUNC(current_io, t, cur)
+/* The current stream may be inherited from another thread that closed
+   it.  Report this as the alias, as format/1, etc.
+*/
+
+#define current_io(t, cur, alias) LDFUNC(current_io, t, cur, alias)
 static bool
-current_io(DECL_LD term_t t, IOSTREAM *cur)
+current_io(DECL_LD term_t t, IOSTREAM *cur, atom_t alias)
 { if ( PL_is_variable(t) )
-  { return PL_unify_stream(t, cur);
+  { if ( !register_stream(cur) )
+      return symbol_no_stream(alias);
+    return unify_stream_ref(t, cur);
   } else
   { IOSTREAM *s;
 
@@ -6038,14 +6096,14 @@ current_io(DECL_LD term_t t, IOSTREAM *cur)
 static
 PRED_IMPL("current_input", 1, current_input, PL_FA_ISO)
 { PRED_LD
-  return current_io(A1, Scurin);
+  return current_io(A1, Scurin, ATOM_current_input);
 }
 
 
 static
 PRED_IMPL("current_output", 1, current_output, PL_FA_ISO)
 { PRED_LD
-  return current_io(A1, Scurout);
+  return current_io(A1, Scurout, ATOM_current_output);
 }
 
 

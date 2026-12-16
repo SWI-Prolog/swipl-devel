@@ -93,6 +93,21 @@ test(inherit_capture, Len =:= 5*Lines) :-
 	length(Parts, Len0),
 	Len is Len0-1.
 
+% #1051: a thread inherits the output of with_output_to/2.  If that
+% stream is closed before the thread uses it, current_output/1 must
+% raise an existence error rather than make the closed stream known to
+% Prolog again.
+test(erased_inherited_output,
+     Status = exception(error(existence_error(stream, current_output), _))) :-
+	message_queue_create(Queue),
+	with_output_to(string(_),
+		       thread_create((thread_get_message(Queue, go),
+				      current_output(_)),
+				     Thread, [])),
+	thread_send_message(Queue, go),
+	thread_join(Thread, Status),
+	message_queue_destroy(Queue).
+
 :- end_tests(thread_output).
 
 :- begin_tests(thread_errors).
