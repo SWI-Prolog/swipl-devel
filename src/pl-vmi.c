@@ -2494,7 +2494,8 @@ VMI(I_DEPART, VIF_BREAK, 1, (CA1_LPROC))
     DEF = proc->definition;
     if ( ison(DEF, P_TRANSPARENT) )
     { FR->context = contextModule(FR); /* must be  before setting FR_CONTEXT */
-      FR->flags = ((FR->flags & ~(FR_LCO_CLEAR|FR_CLEAR_ALWAYS)) | FR_CONTEXT);
+      FR->flags = ((FR->flags & ~(FR_LCO_CLEAR|FR_CLEAR_ALWAYS)) |
+		   FR_CONTEXT|FR_LCO);
     } else
     { lcoSetNextFrameFlags(FR);
     }
@@ -3016,7 +3017,7 @@ VMI(I_LCALL, 0, 1, (CA1_LPROC))
   if ( ison(DEF, P_TRANSPARENT) )
   { FR->context = ctx0;
     clearLocal(FR, FR_CLEAR_NEXT);
-    setLocal(FR, FR_CONTEXT);
+    setLocal(FR, FR_CONTEXT|FR_LCO);
   } else
   { lcoSetNextFrameFlags(FR);
   }

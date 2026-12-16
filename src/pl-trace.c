@@ -200,7 +200,7 @@ static bool
 is_meta_call(const LocalFrame fr)
 { const LocalFrame parent = fr->parent;
 
-  if ( parent && levelFrame(fr) == levelFrame(parent)+1 &&
+  if ( parent && isoff(fr, FR_LCO) &&
        isoff(fr->predicate, P_FOREIGN) )
   { Clause cl = parent->clause->value.clause;
     const Code pc = prevPC(cl, fr->programPointer);
@@ -276,8 +276,8 @@ isDebugFrame(const LocalFrame FR, int port)
 	});
 
   if ( parent )
-  { if ( levelFrame(FR) == levelFrame(parent)+1 )
-    {					/* not last-call optimized */
+  { if ( FR->parent == parent && isoff(FR, FR_LCO) )
+    {			/* direct child of parent, not last-call optimized */
       if ( isoff(parent->predicate, HIDE_CHILDS) )
 	return true;			/* user calls system */
       return false;			/* system calls system */

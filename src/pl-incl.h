@@ -1283,10 +1283,11 @@ Macros for environment frames (local stack frames)
 #define FR_LEVEL		(0x00010000) /* fr->level is valid */
 #define FR_GEN			(0x00020000) /* fr->generation is valid */
 #define FR_ARGS_SAVED		(0x00040000) /* Arguments are saved */
+#define FR_LCO			(0x00080000) /* Reused by a last call */
 
-#define FR_MAGIC_MASK		(0xfff80000)
-#define FR_MAGIC_MASK2		(0xfff00000)
-#define FR_MAGIC		(0xc9d80000)
+#define FR_MAGIC_MASK		(0xfff00000)
+#define FR_MAGIC_MASK2		(0xffe00000)
+#define FR_MAGIC		(0xc9d00000)
 
 #define isFrame(fr)		(((fr)->flags&FR_MAGIC_MASK) == FR_MAGIC)
 #define wasFrame(fr)		(((fr)->flags&FR_MAGIC_MASK2) == \
@@ -1440,22 +1441,31 @@ typedef uint64_t lgen_t;
 #endif
 #define FR_CLEAR_NEXT	(FR_LCO_CLEAR|FR_DET|FR_DETGUARD)
 #define FR_CLEAR_ALWAYS (FR_CONTEXT|FR_DETGUARD_SET)
-#define FR_CLEAR_FLAGS	(FR_CLEAR_NEXT|FR_CLEAR_ALWAYS|FR_LEVEL)
+#define FR_CLEAR_FLAGS	(FR_CLEAR_NEXT|FR_CLEAR_ALWAYS|FR_LEVEL|FR_LCO)
 
 #define setNextFrameFlags(next, fr) \
 	do \
 	{ (next)->flags = ((fr)->flags) & ~FR_CLEAR_FLAGS; \
 	} while(0)
 
+/* A last call that reuses the frame sets FR_LCO.  The debugger uses it
+   to tell a frame that replaced its caller from one that was called by
+   its parent.  It used to compare the levels, but a last call no longer
+   increments the level outside debug mode (see levelFrame()).
+   lcoSetNextFrameFlags2() is for a last call that cannot reuse the
+   frame: it creates a new frame, which is not FR_LCO.
+*/
+
 #define lcoSetNextFrameFlags2(next, fr) \
 	do \
 	{ (next)->flags = ((fr)->flags) & ~(FR_LCO_CLEAR|FR_CLEAR_ALWAYS| \
-					  FR_LEVEL); \
+					  FR_LEVEL|FR_LCO); \
 	} while(0)
 
 #define lcoSetNextFrameFlags(fr) \
 	do \
-	{ (fr)->flags = ((fr)->flags) & ~(FR_LCO_CLEAR|FR_CLEAR_ALWAYS); \
+	{ (fr)->flags = (((fr)->flags) & ~(FR_LCO_CLEAR|FR_CLEAR_ALWAYS)) | \
+			FR_LCO; \
 	} while(0)
 
 /* For a tail call we must not clear FR_CONTEXT.  The combination
@@ -1464,7 +1474,8 @@ typedef uint64_t lgen_t;
 
 #define tcallSetNextFrameFlags(fr) \
 	do \
-	{ (fr)->flags = ((fr)->flags) & ~(FR_LCO_CLEAR|FR_DETGUARD_SET); \
+	{ (fr)->flags = (((fr)->flags) & ~(FR_LCO_CLEAR|FR_DETGUARD_SET)) | \
+			FR_LCO; \
 	} while(0)
 
 #define setFramePredicate(fr, def) \
