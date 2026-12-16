@@ -43,7 +43,7 @@
           ]).
 :- autoload(library(apply),[maplist/3]).
 :- autoload(library(error),[instantiation_error/1,permission_error/3]).
-:- autoload(library(lists),[list_to_set/2,member/2]).
+:- autoload(library(lists),[list_to_set/2,member/2,append/3]).
 
 
 /** <module> Well Founded Semantics interface
@@ -133,22 +133,58 @@ residual_program(Goal, M, Done0, Done) -->
       ),
       !,
       '$tbl_table_status'(Trie, _Status, M:Variant, Skeleton),
-      copy_term(Skeleton, Skeleton2),
-      (   (   '$tbl_is_trienode'(ModeArgs)
-          ->  '$tbl_answer'(Trie, Skeleton2, Condition0)
-          ;   '$tbl_answer'(Trie, Skeleton2, ModeArgs, Condition0)
-          ),
-          Skeleton2 =@= Skeleton
-      ->  Skeleton2 = Skeleton
-      ),
-      as_cond(Condition0, Condition)
+      residual_answers(Trie, Skeleton, ModeArgs, Answers),
+      findall(M:Goal2,
+              ( member(Skeleton2-_, Answers),
+                Skeleton2 \== Skeleton,
+                copy_term(Skeleton-Goal, Skeleton2-Goal2)
+              ),
+              Goals),
+      append(Goals, [M:Goal|Done0], Done1)
     },
-    [ (M:Goal :- Condition) ],
-    residual_program(Condition, M, [M:Goal|Done0], Done).
+    residual_answers(Answers, Goal, Skeleton, M, Done1, Done).
 residual_program(Goal, M, Done, Done) -->
     { format(user_error, 'OOPS: Missing Call? ~p', [M:Goal])
     },
     [ (M:Goal :- ???) ].
+
+%!  residual_answers(+Trie, +Skeleton, +ModeArgs, -Answers) is det.
+%
+%   Answers is a list Skeleton-Condition for   the answers in Trie that
+%   are instances of Skeleton. If there  is   an  answer that is a variant
+%   of Skeleton we only use this answer and unify it with Skeleton, so the
+%   clause shares its variables with the goal. Otherwise the goal was
+%   not an answer, e.g., tnot(p(_)), and   we  need all answers that are
+%   instances of it.
+
+residual_answers(Trie, Skeleton, ModeArgs, Answers) :-
+    findall(Skeleton2-Condition,
+            ( copy_term(Skeleton, Skeleton2),
+              (   '$tbl_is_trienode'(ModeArgs)
+              ->  '$tbl_answer'(Trie, Skeleton2, Condition0)
+              ;   '$tbl_answer'(Trie, Skeleton2, ModeArgs, Condition0)
+              ),
+              subsumes_term(Skeleton, Skeleton2),
+              as_cond(Condition0, Condition)
+            ),
+            Answers0),
+    (   member(Skeleton2-Condition, Answers0),
+        Skeleton2 =@= Skeleton
+    ->  Skeleton2 = Skeleton,
+        Answers = [Skeleton-Condition]
+    ;   Answers = Answers0
+    ).
+
+residual_answers([], _, _, _, Done, Done) -->
+    [].
+residual_answers([Skeleton2-Condition|T], Goal, Skeleton, M, Done0, Done) -->
+    {   Skeleton2 == Skeleton
+    ->  Goal2 = Goal
+    ;   copy_term(Skeleton-Goal, Skeleton2-Goal2)
+    },
+    [ (M:Goal2 :- Condition) ],
+    residual_program(Condition, M, Done0, Done1),
+    residual_answers(T, Goal, Skeleton, M, Done1, Done).
 
 as_cond((M:Variant)/ModeArgs, M:Goal) :-
     !,
