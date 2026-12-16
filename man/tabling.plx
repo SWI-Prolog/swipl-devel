@@ -1599,29 +1599,10 @@ was realised with a lot of help by Theresa Swift, David Warren and
 Fabrizio Riguzzi, as well as publications about XSB
 \cite{DBLP:journals/toplas/SagonasS98,SAGONAS20001}.
 
-The table/1 directive causes the creation of a wrapper calling the
-renamed original predicate. For example, the program in
-\secref{tabling-non-termination} is translated into the following
-program. We give this information to improve your understanding of the
-current tabling implementation. Future versions are likely to use a more
-low-level translation that is not based on wrappers.
-
-
-\begin{code}
-connection(A, B) :-
-	start_tabling(user:connection(A, B),
-		      'connection tabled'(A, B)).
-
-'connection tabled'(X, Y) :-
-	connection(X, Z),
-	connection(Z, Y).
-'connection tabled'(X, Y) :-
-	connection(Y, X).
-
-'connection tabled'('Amsterdam', 'Schiphol').
-'connection tabled'('Amsterdam', 'Haarlem').
-'connection tabled'('Schiphol', 'Leiden').
-'connection tabled'('Haarlem', 'Leiden').
-\end{code}
+The table/1 directive wraps the predicate using wrap_predicate/4 from
+library(prolog_wrap).  The wrapper calls the tabling engine with a
+\jargon{closure} that refers to the original clauses.  The clauses are
+not changed: listing/1 shows them, preceded by the table/1 directive.
+The wrapper is shown by current_predicate_wrapper/4.
 
 
