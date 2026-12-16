@@ -349,7 +349,10 @@ incomplete table is suspended and the remainder of the clause is
 executed for each new answer.  The cut can thus not prune the
 alternatives of the call and its result is undefined.  As XSB, the
 error is raised when the cut is executed.  A cut after a call to a
-complete table is allowed.  For example, calling \term{p}{X} below
+complete table is allowed, except in a predicate tabled as
+\const{monotonic}: there, calls to monotonic dynamic and tabled
+predicates are suspended as well, so they can be resumed on new
+answers.  For example, calling \term{p}{X} below
 raises the error \term{permission_error}{cut, incomplete_table, p/1}.
 
 \begin{code}
