@@ -38,6 +38,7 @@
 :- use_module(library(plunit)).
 :- use_module(library(lists)).
 :- use_module(library(apply)).
+:- use_module(library(process)).
 
 /** <module> Test generational (minor) stack garbage collection
 
@@ -235,8 +236,28 @@ test(backtrack, Count == 1000) :-
 
 test(untrailed_binding, X == bound) :-
     gen(untrailed_binding(X)).
+test(frozen_bar, Status == exit(0)) :-
+    frozen_bar(Status).
 
 :- end_tests(gc_generational).
+
+%   frozen_bar(-Status)
+%
+%   The first GC of a process happens while loading library(plunit),
+%   when the loader has frozen the bar using b_setval/2 and there are
+%   old-to-young roots.  GC must restore LD->frozen_bar before it
+%   closes its own foreign frames, or these leave LD->mark_bar above
+%   gTop.  The end of GC clamps LD->mark_bar, so only CHK_SECURE in
+%   debug builds detects this.  We need a new process for its first GC.
+%   In release builds -d CHK_SECURE does nothing.
+
+frozen_bar(Status) :-
+    process_create(prolog(swipl),
+                   [ '--no-packs', '-q', '-f', none, '-d', 'CHK_SECURE',
+                     '-g', 'use_module(library(plunit))', '-t', halt
+                   ],
+                   [ stdout(null), stderr(null), process(PID) ]),
+    process_wait(PID, Status).
 
 % Must be a clause rather than a meta-called conjunction: in the
 % latter, T is a variable of the goal term, which is older than the

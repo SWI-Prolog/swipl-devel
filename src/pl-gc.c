@@ -1186,9 +1186,6 @@ term_refs_to_gvars(fid_t fid, gc_wordptr *saved_bar_at)
 
   if ( saved_bar_at )
   { assert((void *)(saved_bar_at+1) == (void*)lTop);
-    LD->frozen_bar = valPtr((*saved_bar_at).as_word);
-
-    assert(onStack(global, LD->frozen_bar) || LD->frozen_bar == gTop);
     lTop = (LocalFrame) saved_bar_at;
   }
 
@@ -1217,10 +1214,27 @@ term_refs_to_gvars(fid_t fid, gc_wordptr *saved_bar_at)
   PL_close_foreign_frame(fid);
 }
 
+/* restore_frozen_bar() restores LD->frozen_bar from the relocated copy
+   that gvars_to_term_refs() saved.  This must be done before closing
+   any foreign frame: DiscardMark() raises LD->mark_bar to
+   LD->frozen_bar, and the old value may be above the compacted gTop.
+*/
+
+static void
+restore_frozen_bar(gc_wordptr *saved_bar_at)
+{ GET_LD
+
+  if ( saved_bar_at )
+  { LD->frozen_bar = valPtr((*saved_bar_at).as_word);
+    assert(onStack(global, LD->frozen_bar) || LD->frozen_bar == gTop);
+  }
+}
+
 #else /*O_GVAR*/
 
 #define gvars_to_term_refs() 0
 #define term_refs_to_gvars(f) (void)0
+#define restore_frozen_bar(sb) (void)0
 
 #endif /*O_GVAR*/
 
@@ -5155,6 +5169,7 @@ garbageCollect(gc_reason_t reason)
   DEBUG(MSG_GC_PROGRESS, Sdprintf("Compacting trail\n"));
   compact_trail();
   collect_phase(&state, saved_bar_at);
+  restore_frozen_bar(saved_bar_at);
   restore_grefs();
   untag_trail();
   clean_attvar_chain();
