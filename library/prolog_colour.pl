@@ -1503,13 +1503,18 @@ colourise_directory(Spec, TB, Pos) :-
 %   Colourise the 3th argument of module/3
 
 colourise_langoptions([], _, _) :- !.
-colourise_langoptions([H|T], TB, list_position(PF,PT,[HP|TP],_)) :-
+colourise_langoptions(List, TB, list_position(PF,PT,ElmPos,_)) :-
     !,
     colour_item(list, TB, PF-PT),
-    colourise_langoptions(H, TB, HP),
-    colourise_langoptions(T, TB, TP).
+    colourise_langoption_list(List, TB, ElmPos).
 colourise_langoptions(Spec, TB, Pos) :-
     colourise_files(library(dialect/Spec), TB, Pos, imported).
+
+colourise_langoption_list([H|T], TB, [HP|TP]) :-
+    !,
+    colourise_langoptions(H, TB, HP),
+    colourise_langoption_list(T, TB, TP).
+colourise_langoption_list(_, _, _).
 
 %!  colourise_class(ClassName, TB, Pos)
 %
