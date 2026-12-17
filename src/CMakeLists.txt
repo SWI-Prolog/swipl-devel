@@ -356,8 +356,24 @@ add_custom_command(
 
 set(USE_GIT_VERSION_H 1)
 include(GitVersion)
-git_version(GIT_VERSION)
-configure_file(version.h.in version.h)
+git_version_header(${CMAKE_CURRENT_SOURCE_DIR}
+		   ${CMAKE_CURRENT_SOURCE_DIR}/version.h.in
+		   ${CMAKE_CURRENT_BINARY_DIR}/version.h)
+# Update version.h on each build.  It is only rewritten if the
+# version changed.
+add_custom_target(
+    git-version
+    COMMAND ${CMAKE_COMMAND}
+	    -DGIT_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+	    -DIN=${CMAKE_CURRENT_SOURCE_DIR}/version.h.in
+	    -DOUT=${CMAKE_CURRENT_BINARY_DIR}/version.h
+	    -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
+	    -P ${GIT_VERSION_SCRIPT}
+    BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/version.h
+    DEPENDS version.h.in
+    COMMENT "Checking git version"
+    VERBATIM
+)
 
 add_custom_command(
     OUTPUT  ${SWIPL_BOOT_FILE}
@@ -580,7 +596,7 @@ if(LIBSWIPL_TYPE STREQUAL "SHARED")
   set_property(TARGET swiplobjs${PGO_SUFFIX} PROPERTY POSITION_INDEPENDENT_CODE 1)
 endif()
 target_compile_definitions(swiplobjs${PGO_SUFFIX} PRIVATE BUILD_TYPE="$<CONFIG>")
-add_dependencies(swiplobjs${PGO_SUFFIX} vmi-metadata core-constants)
+add_dependencies(swiplobjs${PGO_SUFFIX} vmi-metadata core-constants git-version)
 target_include_directories(swiplobjs${PGO_SUFFIX} BEFORE PRIVATE
 			   ${CMAKE_CURRENT_BINARY_DIR}
 			   ${CMAKE_CURRENT_SOURCE_DIR}
