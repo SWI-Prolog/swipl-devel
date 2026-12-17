@@ -4770,7 +4770,7 @@ limitations currently apply:
 	  not change because cyclic terms can only be supported
           after creating a canonical form of the term.
     \item Starting with SWI-Prolog 9.3.23, tries support attributed
-          variables both in for keys and values.  Tries holding
+          variables both in keys and values.  Tries holding
           attributed variables can also be \jargon{compiled} using
           trie_gen_compiled/2 or trie_gen_compiled/3.
 \end{shortlist}
@@ -4833,7 +4833,7 @@ True if the term \arg{Key} is in \arg{Trie} and associated with
     \predicate{trie_term}{2}{+Handle, -Term}
 True when \arg{Term} is a copy of the term associated with \arg{Handle}.
 The result is undefined (including crashes) if \arg{Handle} is not a
-handle returned by trie_insert_new/3 or the node has been removed
+handle returned by trie_insert/4 or the node has been removed
 afterwards.
 
     \predicate[nondet]{trie_gen}{2}{+Trie, ?Key}
