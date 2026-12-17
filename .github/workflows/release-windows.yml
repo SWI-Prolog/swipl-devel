@@ -133,6 +133,29 @@ jobs:
           name: unsigned-installer-${{ matrix.arch }}
           path: ${{ steps.extract.outputs.path }}
 
+      # The artifact is not always listed for the run right after the
+      # upload, and SignPath rejects a request whose artifact it cannot
+      # find.  Wait until the run's artifact list shows it.
+      - name: Wait for the unsigned installer artifact to be listed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.upload-unsigned.outputs.artifact-id }}
+        run: |
+          url="${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?per_page=100"
+          for i in $(seq 1 60); do
+            if curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+                    -H "Accept: application/vnd.github+json" "$url" | \
+                 jq -e --argjson id "$ARTIFACT_ID" \
+                    '.artifacts | any(.id == $id)' >/dev/null; then
+              # Allow other API replicas to catch up as well.
+              sleep 10
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Artifact $ARTIFACT_ID is not listed for run $GITHUB_RUN_ID" >&2
+          exit 1
+
       - name: Submit signing request to SignPath
         uses: signpath/github-action-submit-signing-request@v2
         with:
