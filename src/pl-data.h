@@ -293,9 +293,13 @@ private markers of the compiler, read/1, tries and variant/2.
 /* Cells holding an address.  The address is a word; consPtr() and
    valPtr() in pl-inline.h are the typed versions.  Adding
    addrDelta(d) to a pointer cell moves its address by d bytes.
+   consAddr() drops the top LMASK_BITS bits of the address and
+   valAddr() restores them by sign extension, so the top LMASK_BITS+1
+   bits of an address must be equal.  Solaris on 64-bit SPARC maps
+   the stacks near the top of the address space.
 */
 #define consAddr(a, tx)		(((word)(a)<<LMASK_BITS)|(tx))
-#define valAddr(w)		((word)(w)>>LMASK_BITS)
+#define valAddr(w)		((word)((sword)(w)>>LMASK_BITS))
 #define addrDelta(d)		((word)(d)<<LMASK_BITS)
 
 /* Storage tests.  The current layout uses the same bits for different
@@ -512,8 +516,6 @@ static inline Atom	fetchAtomArray(size_t index);
 		 /*******************************
 		 *	   CREATING WORDS	*
 		 *******************************/
-
-#define MAXTAGGEDPTR	(((word)1<<((8*sizeof(word))-(LMASK_BITS-2))) - 1)
 
 #define consInt(n)	(((word)(n)<<LMASK_BITS) | TAG_INTEGER)
 #define consUInt(n)	(((word)(n)<<LMASK_BITS) | TAG_INTEGER)
