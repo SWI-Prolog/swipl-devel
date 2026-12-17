@@ -23,6 +23,7 @@
 *.bbl
 *.blg
 TAGS
+.DS_Store
 config.h
 config.log
 config.status
