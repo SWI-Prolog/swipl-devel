@@ -295,7 +295,7 @@ In the following, each CLP(B) predicate is described in more detail.
 
 We recommend the following link to refer to this manual:
 
-http://eu.swi-prolog.org/man/clpb.html
+https://www.swi-prolog.org/man/clpb.html
 
   * [[sat/1]]
   * [[taut/2]]

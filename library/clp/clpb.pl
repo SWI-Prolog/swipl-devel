@@ -505,6 +505,11 @@ bdd_and(NA, NB, And) :-
 % Tautology check. Succeeds with T = 0 if the Boolean expression Expr
 % cannot be satisfied, and with T = 1 if Expr is always true with
 % respect to the current constraints. Fails otherwise.
+%
+% Atoms in Expr are universally quantified (see [Boolean
+% expressions](<#clpb-exprs>)). Therefore, `taut(a =< b, T)` yields
+% `T = 0`: the expression does not hold for _all_ values of `a` and
+% `b`. With variables instead of atoms, `taut(A =< B, T)` fails.
 
 taut(Sat0, T) :-
         parse_sat(Sat0, Sat),
@@ -1430,11 +1435,17 @@ random_bindings(VNum, Node) -->
 % This predicate can also be used to _minimize_ a linear Boolean
 % program, since negative integers can appear in Weights.
 %
+% All elements of Vs must be variables. If the constraints have
+% already bound a variable to 0 or 1, this predicate raises an
+% uninstantiation error.
+%
 % Example:
 %
 % ==
 % ?- sat(A#B), weighted_maximum([1,2,1], [A,B,C], Maximum).
-% A = 0, B = 1, C = 1, Maximum = 3.
+% A = 0,
+% B = C, C = 1,
+% Maximum = 3.
 % ==
 
 weighted_maximum(Ws, Vars, Max) :-
