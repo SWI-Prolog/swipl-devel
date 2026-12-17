@@ -58,7 +58,7 @@
 
 \newcommand{\vmajor}{11}
 \newcommand{\vminor}{1}
-\newcommand{\vpatch}{1}
+\newcommand{\vpatch}{2}
 \newcommand{\vtag}{}
 \newcommand{\vmonth}{December}
 \newcommand{\vyear}{2026}
