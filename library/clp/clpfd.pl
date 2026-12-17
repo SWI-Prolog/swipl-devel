@@ -810,7 +810,7 @@ completeness, we recommend to avoid `once/1` and other constructs that
 lead to impurities in CLP(FD) programs.
 
 Related to optimisation with CLP(FD) constraints are
-[`library(simplex)`](http://eu.swi-prolog.org/man/simplex.html) and
+[`library(simplex)`](<#simplex>) and
 CLP(Q) which reason about _linear_ constraints over rational numbers.
 
 ## Reification				{#clpfd-reification}
@@ -832,7 +832,7 @@ The constraints of this table are reifiable as well.
 
 When reasoning over Boolean variables, also consider using
 CLP(B) constraints as provided by
-[`library(clpb)`](http://eu.swi-prolog.org/man/clpb.html).
+[`library(clpb)`](<#clpb>).
 
 ## Enabling monotonic CLP(FD)		{#clpfd-monotonicity}
 
@@ -958,7 +958,7 @@ In the following, each CLP(FD) predicate is described in more detail.
 
 We recommend the following link to refer to this manual:
 
-http://eu.swi-prolog.org/man/clpfd.html
+https://www.swi-prolog.org/man/clpfd.html
 
 @author [Markus Triska](https://www.metalevel.at)
 */
@@ -6058,9 +6058,11 @@ num_subsets([S|Ss], Dom, Num0, Num, NonSubs) :-
 %   Describes a set of non-overlapping tasks.
 %   Starts = [S_1,...,S_n], is a list of variables or integers,
 %   Durations = [D_1,...,D_n] is a list of non-negative integers.
-%   Constrains Starts and Durations to denote a set of
-%   non-overlapping tasks, i.e.: S_i + D_i =< S_j or S_j + D_j =<
-%   S_i for all 1 =< i < j =< n. Example:
+%   Constrains Starts to denote a set of non-overlapping tasks,
+%   i.e.: S_i + D_i =< S_j or S_j + D_j =< S_i for all 1 =< i < j =<
+%   n.  The constraint fails if a duration is negative.  Propagation
+%   is weak: a set of tasks that cannot be serialized is not always
+%   detected before labeling.  Example:
 %
 %   ==
 %   ?- length(Vs, 3),
@@ -6152,7 +6154,8 @@ serialize_upper_bound(I, D_I, J, D_J, MState) :-
 %%    element(?N, +Vs, ?V)
 %
 %     The N-th element of the list of finite domain variables Vs is V.
-%     Analogous to nth1/3.
+%     Analogous to nth1/3, but the elements of Vs and V must be
+%     integers or finite domain variables.
 
 element(N, Is, V) :-
         must_be(list, Is),
@@ -6677,8 +6680,10 @@ cumulative(Tasks) :- cumulative(Tasks, [limit(1)]).
 %  ==
 %  ?- tasks_starts(Tasks, Starts), Starts ins 0..10,
 %     cumulative(Tasks, [limit(2)]), label(Starts).
-%  Tasks = [task(0, 3, 3, 1, _G36), task(0, 2, 2, 1, _G45), ...],
-%  Starts = [0, 0, 2] .
+%  Tasks = [task(0, 3, 3, 1, _), task(0, 2, 2, 1, _), task(2, 2, 4, 1, _)],
+%  Starts = [0, 0, 2] ;
+%  Tasks = [task(0, 3, 3, 1, _), task(0, 2, 2, 1, _), task(3, 2, 5, 1, _)],
+%  Starts = [0, 0, 3] .
 %  ==
 
 cumulative(Tasks, Options) :-
@@ -7157,8 +7162,8 @@ zcompare_(>, A, B) :- ?(A) #> ?(B).
 %% chain(+Zs, +Relation)
 %
 % Zs form a chain with respect to Relation. Zs is a list of finite
-% domain variables that are a chain with respect to the partial order
-% Relation, in the order they appear in the list. Relation must be #=,
+% domain variables such that Relation holds between each element and
+% the next, in the order they appear in the list. Relation must be #=,
 % #=<, #>=, #< or #>. For example:
 %
 % ==
@@ -7262,7 +7267,7 @@ fd_size(X, S) :-
 %  ==
 %  ?- X in 1..5, X #\= 4, fd_dom(X, D), dom_integers(D, Is).
 %  D = 1..3\/5,
-%  Is = [1,2,3,5],
+%  Is = [1, 2, 3, 5],
 %  X in 1..3\/5.
 %  ==
 

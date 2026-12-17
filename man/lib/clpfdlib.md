@@ -612,7 +612,7 @@ completeness, we recommend to avoid `once/1` and other constructs that
 lead to impurities in CLP(FD) programs.
 
 Related to optimisation with CLP(FD) constraints are
-[`library(simplex)`](http://eu.swi-prolog.org/man/simplex.html) and
+[`library(simplex)`](<#simplex>) and
 CLP(Q) which reason about _linear_ constraints over rational numbers.
 
 ## Reification				{#clpfd-reification}
@@ -634,7 +634,7 @@ The constraints of this table are reifiable as well.
 
 When reasoning over Boolean variables, also consider using
 CLP(B) constraints as provided by
-[`library(clpb)`](http://eu.swi-prolog.org/man/clpb.html).
+[`library(clpb)`](<#clpb>).
 
 ## Enabling monotonic CLP(FD)		{#clpfd-monotonicity}
 
@@ -760,7 +760,7 @@ In the following, each CLP(FD) predicate is described in more detail.
 
 We recommend the following link to refer to this manual:
 
-http://eu.swi-prolog.org/man/clpfd.html
+https://www.swi-prolog.org/man/clpfd.html
 
 
 
