@@ -98,28 +98,28 @@
 ################################################################
 
 GMP_VERSION=6.3.0
-SSL_VERSION=4.0.3
-ZLIB_VERSION=1.3.2
+SSL_VERSION=4.0.4
+ZLIB_VERSION=1.4
 PNG_VERSION=1.6.59
-ARCHIVE_VERSION=3.8.10
+ARCHIVE_VERSION=3.8.11
 UUID_VERSION=1.6.2
 BDB_VERSION=5.3.28
 ODBC_VERSION=2.3.14
-PCRE2_VERSION=10.49
-FFI_VERSION=3.8.0
-YAML_VERSION=0.2.5
+PCRE2_VERSION=10.50
+FFI_VERSION=3.8.3
+YAML_VERSION=0.2.7
 UTF8PROC_VERSION=2.12.0
-SDL3_VERSION=3.4.18
-SDL3_IMAGE_VERSION=3.4.8
+SDL3_VERSION=3.4.22
+SDL3_IMAGE_VERSION=3.4.10
 SDL3_SOUND_VERSION=3.2.0
 PIXMAN_VERSION=0.46.4
 GLIB_VERSION=2.90.1
-FRIBIDI_VERSION=1.0.17
-HARFBUZZ_VERSION=14.6.0
+FRIBIDI_VERSION=1.0.18
+HARFBUZZ_VERSION=15.2.0
 CAIRO_VERSION=1.18.6
-PANGO_VERSION=1.58.2
-FFMPEG_VERSION=8.1.3
-GRAPHVIZ_VERSION=16.1.0
+PANGO_VERSION=1.59.0
+FFMPEG_VERSION=8.1.4
+GRAPHVIZ_VERSION=16.1.3
 SRT_VERSION=1.5.7
 
 # SRT for ffmpeg: `WITH_SRT=yes . macos-deps.sh'
@@ -590,9 +590,13 @@ build_libdb()
   )
 }
 
+# unixODBC needs iconv to pass wide (W) SQL text to drivers that only have
+# the ANSI functions; without it, it keeps the low 8 bits of each character.
+# iconv comes from the macOS SDK (/usr/lib/libiconv), not from Macports.
+
 build_odbc()
 { autotools_build unixODBC-$ODBC_VERSION \
-      --disable-static --enable-gui=no --enable-iconv=no --with-included-ltdl
+      --disable-static --enable-gui=no --with-included-ltdl
 }
 
 # OSSP uuid 1.6.2 (2008) is the one package here that cannot be built out
@@ -964,7 +968,7 @@ merge_universal()
   ( cd "$arm" && tar cf - . ) | ( cd "$DEPS" && tar xf - )
 
   ( cd "$DEPS"
-    find . -type f -print | while read -r f; do
+    command find . -type f -print | while read -r f; do
 	case "$(file -b "$f")" in
 	    *Mach-O*|*"current ar archive"*)
 		rel="${f#./}"
@@ -988,7 +992,7 @@ merge_universal()
   # Nothing downstream uses libtool -- swipl is built with CMake against
   # pkg-config -- so they can only mislead.  Drop them.
 
-  find "$DEPS" -name '*.la' -delete
+  command find "$DEPS" -name '*.la' -delete
 }
 
 # CMake installs libraries with an @rpath install name.  The bundle rewrites
@@ -999,7 +1003,7 @@ absolute_install_names()
 { local root="${1:-$DEPS}"
   local f id dep base
 
-  for f in $(find "$root/lib" "$root/bin" -type f 2>/dev/null); do
+  for f in $(command find "$root/lib" "$root/bin" -type f 2>/dev/null); do
       case "$(file -b "$f")" in
 	  *Mach-O*) ;;
 	  *) continue ;;
@@ -1053,12 +1057,12 @@ build_prerequisites()
 # staging trees instead of $DEPS.
 
 check_prerequisites()
-{ local f leaks bad=0 thin=0 ports=0 stage=0 flat=0
+{ local f leaks bad=0 thin=0 ports=0 stage=0 flat=0 checked=0
 
   echo "=== Checking $DEPS ==="
-  for f in $(find "$DEPS/lib" "$DEPS/bin" -type f 2>/dev/null); do
+  for f in $(command find "$DEPS/lib" "$DEPS/bin" -type f 2>/dev/null); do
       case "$(file -b "$f")" in
-	  *Mach-O*) ;;
+	  *Mach-O*) checked=$((checked+1)) ;;
 	  *) continue ;;
       esac
 
@@ -1101,7 +1105,11 @@ check_prerequisites()
 	     "$(sed -n 's/^Version: *//p' "$f")"
   done
 
-  echo "--- $thin thin, $ports port-linked, $stage staging-linked, $flat flat-namespace"
+  echo "--- $checked binaries: $thin thin, $ports port-linked, $stage staging-linked, $flat flat-namespace"
+  if [ $checked -eq 0 ]; then
+      echo "ERROR: no binaries found in $DEPS (did find fail?)"
+      return 1
+  fi
   [ $thin -eq 0 -a $ports -eq 0 -a $stage -eq 0 -a $flat -eq 0 -a $bad -eq 0 ]
 }
 
