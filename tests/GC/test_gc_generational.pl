@@ -38,7 +38,6 @@
 :- use_module(library(plunit)).
 :- use_module(library(lists)).
 :- use_module(library(apply)).
-:- use_module(library(process)).
 
 /** <module> Test generational (minor) stack garbage collection
 
@@ -236,28 +235,49 @@ test(backtrack, Count == 1000) :-
 
 test(untrailed_binding, X == bound) :-
     gen(untrailed_binding(X)).
-test(frozen_bar, Status == exit(0)) :-
-    frozen_bar(Status).
+test(frozen_bar, true(Minor > 0)) :-
+    gen(frozen_bar(Minor)).
 
 :- end_tests(gc_generational).
 
-%   frozen_bar(-Status)
+%   frozen_bar(-Minor)
 %
-%   The first GC of a process happens while loading library(plunit),
-%   when the loader has frozen the bar using b_setval/2 and there are
-%   old-to-young roots.  GC must restore LD->frozen_bar before it
-%   closes its own foreign frames, or these leave LD->mark_bar above
-%   gTop.  The end of GC clamps LD->mark_bar, so only CHK_SECURE in
-%   debug builds detects this.  We need a new process for its first GC.
-%   In release builds -d CHK_SECURE does nothing.
+%   nb_setval/2 with a compound freezes the bar at gTop.  If a minor
+%   GC compacts young garbage below the bar, the bar moves down.  GC
+%   must restore LD->frozen_bar before it closes its own foreign
+%   frames, or these leave LD->mark_bar above gTop.  The end of GC
+%   clamps LD->mark_bar, so only CHK_SECURE in debug builds detects
+%   this.  In release builds prolog_debug/1 does nothing.  Earlier
+%   tests grow the stacks, so we trim them and loop until we had a few
+%   minor GCs.  Minor is their number, to verify the test exercises
+%   them.
 
-frozen_bar(Status) :-
-    process_create(prolog(swipl),
-                   [ '--no-packs', '-q', '-f', none, '-d', 'CHK_SECURE',
-                     '-g', 'use_module(library(plunit))', '-t', halt
-                   ],
-                   [ stdout(null), stderr(null), process(PID) ]),
-    process_wait(PID, Status).
+frozen_bar(Minor) :-
+    garbage_collect,
+    trim_stacks,
+    statistics(minor_collections, M0),
+    setup_call_cleanup(
+        prolog_debug('CHK_SECURE'),
+        frozen_bar_loop(10 000, M0),
+        ( prolog_nodebug('CHK_SECURE'),
+          nb_delete(test_gc_generational_frozen_bar)
+        )),
+    statistics(minor_collections, M1),
+    Minor is M1-M0.
+
+frozen_bar_loop(N, M0) :-
+    (   N == 0
+    ->  true
+    ;   statistics(minor_collections, M),
+        M-M0 >= 5
+    ->  true
+    ;   numlist(1, 2000, L),            % garbage below the bar
+        length(L, _),
+        nb_setval(test_gc_generational_frozen_bar, f(N)),
+        churn(200),
+        N1 is N-1,
+        frozen_bar_loop(N1, M0)
+    ).
 
 % Must be a clause rather than a meta-called conjunction: in the
 % latter, T is a variable of the goal term, which is older than the
