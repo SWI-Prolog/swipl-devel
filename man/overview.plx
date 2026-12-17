@@ -3031,7 +3031,7 @@ set_prolog_flag(Key, _) :-
 Create a new Prolog flag.  The ISO standard does not foresee creation
 of new flags, but many libraries introduce new flags.  Prolog flags are
 particularly useful for managing mutating global settings in a threaded
-environment.   Were predicates are either local to a thread or shared
+environment.  Whereas predicates are either local to a thread or shared
 between all threads, a thread \jargon{inherits} its flags from the
 thread that creates it (see thread_create/3) while modifications are
 local to the calling thread.
