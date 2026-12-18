@@ -2358,6 +2358,8 @@ VMH(depart_alerted, 0, (), ())
   { SAVE_REGISTERS(QID);
     DEF = getProcDefinedDefinition(DEF); /* see (*) above */
     LOAD_REGISTERS(QID);
+    if ( exception_term )		/* autoloader raised */
+      THROW_EXCEPTION;
     if ( FR->predicate != DEF )		/* auto imported/loaded */
     { setFramePredicate(FR, DEF);
       setGenerationFrame(FR);
@@ -2434,6 +2436,8 @@ VMH(depart_alerted, 0, (), ())
     SAVE_REGISTERS(QID);
     DEF = getProcDefinedDefinition(DEF);
     LOAD_REGISTERS(QID);
+    if ( exception_term )		/* autoloader raised */
+      THROW_EXCEPTION;
     if ( FR->predicate != DEF )		/* auto imported/loaded */
     { setFramePredicate(FR, DEF);
       setGenerationFrame(FR);
@@ -3012,6 +3016,8 @@ VMI(I_LCALL, 0, 1, (CA1_LPROC))
   { SAVE_REGISTERS(QID);
     DEF = getProcDefinedDefinition(DEF);
     LOAD_REGISTERS(QID);
+    if ( exception_term )		/* autoloader raised */
+      THROW_EXCEPTION;
   }
 
   if ( ison(DEF, P_TRANSPARENT) )
@@ -3795,6 +3801,8 @@ VMI(S_VIRGIN, 0, 0, ())
   { SAVE_REGISTERS(QID);
     DEF = getProcDefinedDefinition(DEF);
     LOAD_REGISTERS(QID);
+    if ( exception_term )		/* autoloader raised */
+      THROW_EXCEPTION;
 
     setFramePredicate(FR, DEF);
     setGenerationFrame(FR);
@@ -6982,6 +6990,8 @@ VMH(mcall_cont, 1, (Module), (module))
     SAVE_REGISTERS(QID);
     DEF = trapUndefined(DEF);
     LOAD_REGISTERS(QID);
+    if ( exception_term )		/* autoloader raised */
+      THROW_EXCEPTION;
     NFR = (LocalFrame)valTermRef(nref);
 
     FR = FR->parent;

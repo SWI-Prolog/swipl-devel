@@ -4989,6 +4989,17 @@ According to Paulo Moura, predicates defined either dynamic, multifile or
 discontiguous should not cause an undefined predicate warning.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
+/* trapUndefined() resolves a call to an undefined predicate.  If no
+   one defines it, the definition gets the S_UNDEF supervisor, which
+   handles further calls without trapping again.
+
+   (*) If the autoloader raised an exception, e.g., the thread was
+   aborted while loading the library, we return the definition as is
+   and leave the exception to the caller.  The next call traps again.
+   Caching that the predicate is undefined would make it undefined in
+   all threads, also after the library is loaded.
+*/
+
 Definition
 trapUndefined(DECL_LD Definition def)
 { int retry_times = 0;
@@ -5020,7 +5031,9 @@ trapUndefined(DECL_LD Definition def)
 	   !isVolatileProcedure(proc) )	/* else still our volatile stub */
 	def = lookupDefinition(functor->functor, module);
 
-      if ( answer == ATOM_fail )
+      if ( answer == ATOM_nil && exception_term )
+      { return def;			/* see (*) */
+      } else if ( answer == ATOM_fail )
       { return def;
       } else if ( answer == ATOM_error )
       { goto error;
