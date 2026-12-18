@@ -55,7 +55,9 @@ Run with:
 */
 
 test_load_context :-
-    run_tests([ load_context ]).
+    run_tests([ load_context,
+                non_module
+              ]).
 
 :- begin_tests(load_context).
 
@@ -71,6 +73,94 @@ test(a_consulted_file_is_loaded_from_the_module_that_consults_it,
     assertion(Location = Parent:_).
 
 :- end_tests(load_context).
+
+%   Loading a file into a second module is refused if the file is not a
+%   module file.  A file only becomes a module file when its module
+%   header is processed, so the message must tell a real non-module
+%   file from a circular load and from a header added later.
+
+:- begin_tests(non_module).
+
+test(non_module,
+     [ Reason == non_module,
+       setup(write_file_named('tlc_non_module.pl', "tlc_nm.\n", File)),
+       cleanup(remove_files([File]))
+     ]) :-
+    load_files(tlc_a:File, [silent(true)]),
+    refused_reason(load_files(tlc_b:File, [silent(true)]), Reason),
+    unload_file(File).
+
+test(header_added,
+     [ Reason == module,
+       setup(write_file_named('tlc_header.pl', "tlc_h.\n", File)),
+       cleanup(remove_files([File]))
+     ]) :-
+    load_files(tlc_a:File, [silent(true)]),
+    write_file(File, ":- module(tlc_header, []).\ntlc_h.\n"),
+    refused_reason(load_files(tlc_b:File, [if(not_loaded), silent(true)]),
+                   Reason),
+    unload_file(File).
+
+test(circular,
+     [ Reason == loading,
+       setup(write_file_named('tlc_circular.pl',
+                              ":- module(tlc_circular, []).\n", File)),
+       cleanup(( end_circular,
+                 remove_files([File])
+               ))
+     ]) :-
+    start_circular(File),
+    file_name_extension(Spec, pl, File),  % not the absolute file name
+    load_files(tlc_a:Spec, [silent(true)]),
+    circular_reason(Reason),
+    unload_file(File).
+
+:- end_tests(non_module).
+
+%   Load the file again, into another module, before its module header
+%   is processed.
+
+:- dynamic circular_file/1, circular_reason/1.
+
+start_circular(File) :-
+    assertz(circular_file(File)).
+
+end_circular :-
+    retractall(circular_file(_)),
+    retractall(circular_reason(_)).
+
+:- multifile user:term_expansion/2.
+user:term_expansion(begin_of_file, _) :-
+    prolog_load_context(source, File),
+    retract(circular_file(File)),
+    file_name_extension(Spec, pl, File),
+    refused_reason(load_files(tlc_b:Spec, [if(not_loaded), silent(true)]),
+                   Reason),
+    assertz(circular_reason(Reason)),
+    fail.
+
+%!  refused_reason(:Load, -Reason) is det.
+%
+%   Run Load, which must raise the permission error, and tell from its
+%   message which case was detected.
+
+refused_reason(Load, Reason) :-
+    catch(Load, error(permission_error(load, source, _),
+                      context(_, Msg)), true),
+    (   var(Msg)
+    ->  Reason = loaded
+    ;   sub_atom(Msg, _, _, _, 'circular load')
+    ->  Reason = loading
+    ;   sub_atom(Msg, _, _, _, 'starts with a module header')
+    ->  Reason = module
+    ;   sub_atom(Msg, 0, _, _, 'Non-module file')
+    ->  Reason = non_module
+    ;   Reason = unknown(Msg)
+    ).
+
+write_file_named(Base, Text, Path) :-
+    tmp_file_name(Base, Path),
+    write_file(Path, Text).
 
 %!  write_files(-Parent, -Part) is det.
 %
