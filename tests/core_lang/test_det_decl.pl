@@ -99,6 +99,36 @@ test(fail_2, error(determinism_error(_:np2/1,det,fail,property))) :-
 test(fail_3, error(determinism_error(_:np/1,det,fail,property))) :-
     with_debug(np(3)).
 
+% No clause matches through indexing.  The failure must be reported
+% once.
+
+:- det(idx/1).
+idx(a).
+idx(c).
+
+test(fail_idx, error(determinism_error(_:idx/1,det,fail,property))) :-
+    idx(b).
+test(fail_idx_warning, Count == 1) :-
+    count_det_warnings(\+ idx(b), Count).
+
+:- meta_predicate
+    count_det_warnings(0, -).
+
+count_det_warnings(Goal, Count) :-
+    current_prolog_flag(determinism_error, Old),
+    flag(det_warnings, _, 0),
+    setup_call_cleanup(
+        ( set_prolog_flag(determinism_error, warning),
+          asserta((user:message_hook(Term, warning, _) :-
+                       Term = error(determinism_error(_,_,_,_),_),
+                       flag(det_warnings, N, N+1)), Ref)
+        ),
+        Goal,
+        ( set_prolog_flag(determinism_error, Old),
+          erase(Ref)
+        )),
+    flag(det_warnings, Count, Count).
+
 % det/1 resets the supervisor of a thread-local predicate.  The
 % single-threaded version then ran the (empty) global definition.
 :- thread_local tl_det/1.
