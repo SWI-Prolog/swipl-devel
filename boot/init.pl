@@ -1,9 +1,9 @@
 /*  Part of SWI-Prolog
 
     Author:        Jan Wielemaker
-    E-mail:        J.Wielemaker@vu.nl
+    E-mail:        jan@swi-prolog.org
     WWW:           http://www.swi-prolog.org
-    Copyright (c)  1985-2025, University of Amsterdam
+    Copyright (c)  1985-2026, University of Amsterdam
 			      VU University Amsterdam
 			      CWI, Amsterdam
 			      SWI-Prolog Solutions b.v.
@@ -2767,7 +2767,23 @@ load_files(Module:Files, Options) :-
 
 '$ctx_load_file'(File, FullFile, Module, Options) :-
     '$assert_load_context_module'(FullFile, Module, Options),
-    '$qdo_load_file'(File, FullFile, Module, Options).
+    '$push_loading_file'(FullFile),
+    '$qdo_load_file'(File, FullFile, Module, Options),
+    '$pop_loading_file'.
+
+'$push_loading_file'(File) :-
+    (   nb_current('$loading_files', Loading0)
+    ->  Loading = Loading0
+    ;   Loading = []
+    ),
+    b_setval('$loading_files', [File|Loading]).
+
+'$pop_loading_file' :-
+    nb_current('$loading_files', [_|Old]),
+    (   Old == []
+    ->  nb_delete('$loading_files')
+    ;   b_setval('$loading_files', Old)
+    ).
 
 :- if(current_prolog_flag(threads, true)).
 '$mt_start_load'(FullFile, queue(Queue), _) :-
@@ -3309,10 +3325,12 @@ load_files(Module:Files, Options) :-
 '$load_ctx_option'(reexport(_)).
 
 
-%!  '$check_load_non_module'(+File) is det.
+%!  '$check_load_non_module'(+File, +Module) is det.
 %
 %   Test  that  a  non-module  file  is  not  loaded  into  multiple
-%   contexts.
+%   contexts.  A file is a module file  only after its module header
+%   is processed.  If the check fails before  that, the message tells
+%   why, rather than claiming File is not a module file.
 
 '$check_load_non_module'(File, _) :-
     '$current_module'(_, File),
@@ -3321,13 +3339,59 @@ load_files(Module:Files, Options) :-
     '$load_context_module'(File, OldModule, _),
     Module \== OldModule,
     !,
-    format(atom(Msg),
-	   'Non-module file already loaded into module ~w; \c
-	       trying to load into ~w',
-	   [OldModule, Module]),
+    '$non_module_reason'(File, Reason),
+    '$non_module_message'(Reason, OldModule, Module, Msg),
     throw(error(permission_error(load, source, File),
 		context(load_files/2, Msg))).
 '$check_load_non_module'(_, _).
+
+'$non_module_reason'(File, loading) :-
+    nb_current('$loading_files', Loading),
+    memberchk(File, Loading),
+    !.
+'$non_module_reason'(File, module) :-
+    '$starts_with_module_header'(File),
+    !.
+'$non_module_reason'(_, non_module).
+
+'$non_module_message'(loading, OldModule, Module, Msg) :-
+    format(string(Msg),
+	   'File is being loaded into module ~w and has not yet \c
+	    declared its module; trying to load it into ~w. \c
+	    This is a circular load: something needed while loading \c
+	    the file loads the file itself',
+	   [OldModule, Module]).
+'$non_module_message'(module, OldModule, Module, Msg) :-
+    format(string(Msg),
+	   'File starts with a module header, but it was loaded \c
+	    into module ~w without defining a module; trying to \c
+	    load it into ~w. Did an earlier load of this file fail, \c
+	    or was the module header added later?',
+	   [OldModule, Module]).
+'$non_module_message'(non_module, OldModule, Module, Msg) :-
+    format(string(Msg),
+	   'Non-module file already loaded into module ~w; \c
+	    trying to load into ~w',
+	   [OldModule, Module]).
+
+%!  '$starts_with_module_header'(+File) is semidet.
+%
+%   True if the first term of File is a module/2,3 declaration.
+
+'$starts_with_module_header'(File) :-
+    catch(setup_call_cleanup(
+              '$open_source'(File, In, []),
+              ( '$skip_script_line'(In, []),
+                read_term(In, Term, [syntax_errors(quiet)])
+              ),
+	      close(In)),
+	  error(_,_),
+          fail),
+    '$is_module_header'(Term).
+
+'$is_module_header'((:- module(_,_))) => true.
+'$is_module_header'((:- module(_,_,_))) => true.
+'$is_module_header'(_) => fail.
 
 %!  '$load_file'(+Path, +Id, -Module, +Options)
 %
