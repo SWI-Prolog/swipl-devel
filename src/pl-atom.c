@@ -1806,6 +1806,7 @@ pl_garbage_collect_atoms(void)
   collectFunctors();			/* unregisters their names */
   oldcollected = GD->atoms.collected;
   reclaimed = collectAtoms();
+  GD->atoms.local_hole_scan = 0;	/* see holeLocalChunk() */
   GD->atoms.collected += reclaimed;
   ATOMIC_SUB(&GD->statistics.atoms, reclaimed);
   t = CpuTime(CPU_USER) - t;
@@ -2038,6 +2039,107 @@ newLocalChunk(void)
 }
 
 
+/* Claim a chunk from the holes in the atom array, returning its number
+ * or 0.  Slots of local atoms that were promoted leave their chunk and
+ * become holes when global AGC reclaims them.  Only ordinary atoms
+ * would reuse them, so a thread that creates local atoms that escape
+ * keeps extending the atom array (#1668).
+ *
+ * A chunk without owner and without slots is neither in the pool nor
+ * owned, so we can claim its free slots.  We skip chunks with few free
+ * slots.  The scan starts where the previous one stopped.  Global AGC
+ * resets that position.  Called with L_MISC held, which also excludes
+ * newLocalChunk(), whose chunk has no slots before it claims them.
+ */
+
+static size_t
+holeLocalChunk(void)
+{ size_t high  = __atomic_load_n(&GD->atoms.highest, __ATOMIC_ACQUIRE);
+  size_t end   = high>>LOCAL_CHUNK_BITS;	/* chunks below highest */
+  size_t chunk = GD->atoms.no_hole_before>>LOCAL_CHUNK_BITS;
+
+  if ( chunk < GD->atoms.local_hole_scan )
+    chunk = GD->atoms.local_hole_scan;
+  if ( chunk == 0 )
+    chunk = 1;				/* see promoteAtomIfLocal() */
+
+  for(; chunk < end; chunk++)
+  { local_atom_chunk *c = localChunk(chunk);
+    size_t base = chunk<<LOCAL_CHUNK_BITS;
+    unsigned int nfree = 0;
+
+    if ( c && (__atomic_load_n(&c->owner, __ATOMIC_ACQUIRE) || c->avail) )
+      continue;
+    for(size_t i=0; i<LOCAL_CHUNK_SIZE; i++)
+    { if ( ATOM_IS_FREE(fetchAtomArray(base+i)->references) )
+	nfree++;
+    }
+    if ( nfree < LOCAL_CHUNK_SIZE/4 )
+      continue;
+
+    uint64_t avail = 0;
+    for(size_t i=0; i<LOCAL_CHUNK_SIZE; i++)
+    { if ( claimAtomSlot(base+i) )
+	avail |= (uint64_t)1<<i;
+    }
+    if ( !avail )			/* the hole scan was faster */
+      continue;
+    if ( !c )
+    { allocateLocalChunkBlock(MSB(chunk));
+      c = localChunk(chunk);
+    }
+    c->avail = avail;
+    GD->atoms.local_hole_scan = chunk+1;
+    return chunk;
+  }
+
+  GD->atoms.local_hole_scan = chunk;
+  return 0;
+}
+
+
+#define returnEmptyLocalChunks(keep) LDFUNC(returnEmptyLocalChunks, keep)
+static void returnEmptyLocalChunks(DECL_LD size_t keep);
+
+/* Remove the slots of the atoms we promoted from our chunks and return
+ * the chunks that became empty.  The slots of promoted atoms are in
+ * `used` until a sweep removes them.  If our local atoms escape, e.g.,
+ * because we send them to another thread, `live` does not grow and we
+ * do not sweep.  Our chunks then fill with promoted atoms, so we keep
+ * claiming new chunks (#1668).  Chunks without slots go and become
+ * holes when global AGC reclaims their atoms (see holeLocalChunk()).
+ *
+ * This needs no marking, so it is cheap.  We do it when we need a new
+ * chunk and we promoted a quarter of the slots we own since the last
+ * time.
+ */
+
+#define shedPromotedAtoms(_) LDFUNC(shedPromotedAtoms, _)
+static void
+shedPromotedAtoms(DECL_LD)
+{ for(size_t i=0; i<LD->atoms.local.count; i++)
+  { size_t chunk = LD->atoms.local.chunks[i];
+    local_atom_chunk *c = localChunk(chunk);
+    size_t base = chunk<<LOCAL_CHUNK_BITS;
+
+    for(uint64_t used = c->used; used; used &= used-1)
+    { unsigned int bit = LSB64(used);
+
+      if ( !ATOM_IS_LOCAL(fetchAtomArray(base+bit)->references) )
+      { uint64_t mask = (uint64_t)1<<bit;
+
+	c->used  &= ~mask;
+	c->avail &= ~mask;
+      }
+    }
+  }
+
+  LD->atoms.local.promoted = 0;
+  returnEmptyLocalChunks(LD->atoms.local.threshold);
+  LD->atoms.local.current = NULL;	/* caller resets the cursor */
+}
+
+
 /* Add a chunk to the chunks of this thread */
 
 #define getLocalChunk(_) LDFUNC(getLocalChunk, _)
@@ -2046,8 +2148,18 @@ getLocalChunk(DECL_LD)
 { size_t chunk;
   local_atom_chunk *c;
 
+  if ( LD->atoms.local.promoted &&
+       LD->atoms.local.promoted*4 >= LD->atoms.local.count*LOCAL_CHUNK_SIZE &&
+       !LD->atoms.local.sweeping )	/* the sweep walks chunks[] */
+  { shedPromotedAtoms();
+    LD->atoms.local.cursor = LD->atoms.local.count;
+  }
   if ( !(chunk=popLocalChunk()) )
-    chunk = newLocalChunk();
+  { PL_LOCK(L_MISC);
+    if ( !(chunk=holeLocalChunk()) )
+      chunk = newLocalChunk();
+    PL_UNLOCK(L_MISC);
+  }
   c = localChunk(chunk);
   c->used   = 0;
   c->marked = 0;
@@ -2371,10 +2483,13 @@ releaseLocalCandidates(local_atom_chunk *c, size_t chunk, uint64_t candidates,
 
 static void
 returnLocalChunk(local_atom_chunk *c, size_t chunk)
-{ c->owner = NULL;
-  c->avail &= ~c->used;
+{ uint64_t avail = c->avail & ~c->used;
+
+  c->avail = avail;
   c->used = 0;
-  if ( c->avail )
+  MEMORY_RELEASE();			/* holeLocalChunk() may take it */
+  c->owner = NULL;
+  if ( avail )
     pushLocalChunk(chunk);
 }
 
@@ -2386,7 +2501,6 @@ returnLocalChunk(local_atom_chunk *c, size_t chunk)
  * nothing, so it always goes.
  */
 
-#define returnEmptyLocalChunks(keep) LDFUNC(returnEmptyLocalChunks, keep)
 static void
 returnEmptyLocalChunks(DECL_LD size_t keep)
 { size_t capacity = 0;			/* slots of the chunks in use */
@@ -2500,6 +2614,7 @@ collectLocalAtoms(void)
   LD->atoms.local.units_due = false;
   LD->atoms.local.live = live;
   LD->atoms.local.created = 0;
+  LD->atoms.local.promoted = 0;
   LD->atoms.local.cursor = 0;
   LD->atoms.local.current = NULL;
   LD->atoms.local.threshold = live*2 > LOCAL_AGC_MIN ? live*2
@@ -2603,8 +2718,11 @@ static void
 promoted_atom(atom_t atom, PL_blob_t *type, size_t length, unsigned int nref)
 { GET_LD
 
-  if ( HAS_LD && LD->atoms.local.live && localAtomOwner(atom) == LD )
-    LD->atoms.local.live--;
+  if ( HAS_LD && LD->atoms.local.count && localAtomOwner(atom) == LD )
+  { if ( LD->atoms.local.live )
+      LD->atoms.local.live--;
+    LD->atoms.local.promoted++;		/* see shedPromotedAtoms() */
+  }
   ATOMIC_INC(&GD->statistics.atoms);
   if ( ison(type, PL_BLOB_UNIQUE) )
     ATOMIC_DEC(&GD->atoms.local_unique);

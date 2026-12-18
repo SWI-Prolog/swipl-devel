@@ -259,6 +259,7 @@ struct PL_global_data
       size_t	count;			/* entries in chunks[] */
       size_t	size;			/* allocated entries of chunks[] */
     } local_pool;
+    size_t	local_hole_scan;	/* holeLocalChunk() scans from here */
     size_t	local_unique;		/* # local atoms in the table */
 #endif
     atom_t     *for_code[256];		/* code --> one-char-atom */
@@ -748,6 +749,7 @@ struct PL_local_data
       local_atom_chunk *current;	/* = chunks[cursor] or NULL */
       size_t	live;			/* # live local atoms */
       size_t	created;		/* # created since the last sweep */
+      size_t	promoted;		/* # we promoted since the last shed */
       size_t	threshold;		/* sweep when live reaches this */
       size_t	units;			/* gc_margin units of live atoms */
       size_t	units_kept;		/* units after the last sweep */
