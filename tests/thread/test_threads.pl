@@ -67,8 +67,32 @@ test(anonymous) :-
 	assertion(current_blob(Id, thread)),
 	thread_join(Id, Status),
 	assertion(Status == true).
+test(detached_exit_status, Status == exited(done)) :-
+	detached_exit_status(thread_exit(done), Status).
+test(detached_exception_status, Status == exception(stopit)) :-
+	detached_exit_status(throw(stopit), Status).
 
 :- end_tests(thread_create).
+
+%   The at_exit goal of a detached thread sees its status, also if the
+%   thread ended with an exception.  The status was exception(_).
+
+detached_exit_status(Goal, Status) :-
+	thread_self(Me),
+	thread_create(Goal, _,
+		      [ detached(true),
+			at_exit(send_status(Me))
+		      ]),
+	thread_get_message(Me, exit_status(Status), [timeout(10)]).
+
+send_status(To) :-
+	thread_self(Me),
+	thread_property(Me, status(Status)),
+	thread_send_message(To, exit_status(Status)).
+
+:- multifile user:message_hook/3.
+user:message_hook(abnormal_thread_completion(_, exception(stopit)),
+		  warning, _).
 
 :- begin_tests(thread_output).
 
