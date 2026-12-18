@@ -69,6 +69,10 @@ test(phrase) :-
 	safe_goal(phrase("hello", `hello`, [])).
 test(apply) :-
 	safe_goal(forall(true,true)).
+test(dollar) :-
+	safe_goal($(true)).
+test(dollar, error(permission_error(call, sandboxed, _))) :-
+	safe_goal($(shell(ls))).
 test(aggregate) :-
 	safe_goal(aggregate(count, between(1,10,_), _Count)).
 test(aggregate) :-
