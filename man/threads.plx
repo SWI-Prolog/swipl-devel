@@ -225,7 +225,14 @@ below.
     \termitem{alias}{+Atom}
     Set the alias name of the thread. An error is raised if \arg{Thread}
     already has an alias or \arg{Alias} is in use for a thread or message
-    queue.
+    queue.  If \arg{Atom} is \const{[]}, the calling thread gives up its
+    alias.  This is allowed for the calling thread only, except for the
+    thread \const{main}.  It allows an \term{at_exit}{Goal} handler (see
+    thread_create/3) to create a replacement thread using the same alias.
+    After this, the thread can no longer be addressed by its alias,
+    including an alias that was returned as thread identifier by
+    thread_create/3.  thread_self/1 returns the thread's handle, which
+    may be used to join a thread that is not detached.
     \termitem{debug}{+Bool}
     Set whether \arg{Thread} can be debugged. See also thread_create/3
     and thread_property/2.

@@ -112,6 +112,42 @@ test(detached_exit_status, Status == exited(done)) :-
 	detached_exit_status(thread_exit(done), Status).
 test(detached_exception_status, Status == exception(stopit)) :-
 	detached_exit_status(throw(stopit), Status).
+test(unalias_self, Alias == none) :-
+	thread_self(Me),
+	thread_create(( set_thread(self, alias([])),
+			thread_self(Self),
+			(   thread_property(Self, alias(A))
+			->  thread_send_message(Me, alias(Self, A))
+			;   thread_send_message(Me, alias(Self, none))
+			)
+		      ), _, [alias(unalias_self_test)]),
+	thread_get_message(Me, alias(Handle, Alias), [timeout(10)]),
+	thread_join(Handle).
+test(unalias_at_exit, Status == true) :-
+	thread_self(Me),
+	thread_create(true, _,
+		      [ alias(unalias_restart_test),
+			detached(true),
+			at_exit(( set_thread(self, alias([])),
+				  thread_create(true, New,
+						[alias(unalias_restart_test)]),
+				  thread_send_message(Me, new(New))
+				))
+		      ]),
+	thread_get_message(Me, new(New), [timeout(10)]),
+	thread_join(New, Status).
+test(unalias_other, error(permission_error(unalias, thread, _))) :-
+	thread_self(Me),
+	thread_create(thread_get_message(Me, done), Id,
+		      [alias(unalias_other_test)]),
+	call_cleanup(set_thread(Id, alias([])),
+		     ( thread_send_message(Me, done),
+		       thread_join(Id)
+		     )).
+test(unalias_main, error(permission_error(unalias, thread, main))) :-
+	thread_create(set_thread(main, alias([])), Id, []),
+	thread_join(Id, exception(E)),
+	throw(E).
 test(status) :-
 	thread_create(true, Id, []),
 	between(0, 100, _),

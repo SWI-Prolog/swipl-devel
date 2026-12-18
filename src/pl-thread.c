@@ -3295,6 +3295,30 @@ PRED_IMPL("thread_exit", 1, thread_exit, 0)
   }
 }
 
+/* set_thread(self, alias([])): the calling thread gives up its alias,
+   e.g., in an at_exit goal, so it can create its replacement under the
+   same alias.  Only the thread itself may do so, as other code may
+   address a running thread by its alias, and not the main thread.
+*/
+
+#define unalias_self(info, id) LDFUNC(unalias_self, info, id)
+static bool
+unalias_self(DECL_LD PL_thread_info_t *info, term_t id)
+{ thread_handle *th;
+
+  if ( info != LD->thread.info || info->pl_tid == 1 )	/* not `main` */
+    return PL_permission_error("unalias", "thread", id);
+
+  PL_LOCK(L_THREAD);
+  simpleMutexLock(&handle_mutex);	/* see free_thread_info() */
+  if ( info->symbol && (th=symbol_thread_handle(info->symbol)) )
+    unalias_thread(th);
+  simpleMutexUnlock(&handle_mutex);
+  PL_UNLOCK(L_THREAD);
+
+  return true;
+}
+
 static
 PRED_IMPL("set_thread", 2, set_thread, 0)
 { PRED_LD
@@ -3314,6 +3338,8 @@ PRED_IMPL("set_thread", 2, set_thread, 0)
 
     if ( name == ATOM_alias )
     { atom_t alias;
+      if ( PL_get_nil(arg) )
+	return unalias_self(info, A1);
       if ( PL_get_atom_ex(arg, &alias) )
       { if ( info_alias(info) )
 	  return PL_permission_error("re-alias", "thread", A1);
