@@ -239,6 +239,13 @@ b(_,_,_,[_|_],_).
 pa(_, _).
 pa(_, x).
 
+mc(200, ok).                            % mode/1 changed at runtime
+mc(404, not_found).
+mc(500, server_error).
+
+lc([], nil).
+lc([_|_], list).
+
 ix1386(real,    (-1.0e+16, 1.0e+16)).
 ix1386(boolean, (0, 1)).
 
@@ -295,6 +302,10 @@ test(m) :-				% may not use S_LIST (test mode/1)
     call_cleanup(m(_,_,_,_,[]), Det=true),
     assertion(var(Det)),
     !.
+test(mode_change, Dets == [true, false, true]) :-
+    maplist(mode_det(mc, 200), [?,-,?], Dets).
+test(mode_change_list, Dets == [true, false, true]) :-
+    maplist(mode_det(lc, []), [?,-,?], Dets).
 test(pa) :-                             % primary index should be on arg 2
     pa(_,y).
 test(bintree, Realised == [1]) :-     % arg 1 is a candidate if arg 2 is
@@ -330,6 +341,21 @@ test(ix1386) :-                         % Issue #1386: primary must win over
     call_cleanup(ix1386(real, (_,_)),   % a shallow-useless deep list index
                  Det=true),
     assertion(Det == true).
+
+%   mode_det(+Name, +Key, +Mode, -Det) declares the first argument of
+%   Name/2 with Mode and tells whether Name(Key, _) succeeds
+%   deterministically.
+
+mode_det(Name, Key, Mode, Det) :-
+    Head =.. [Name, Mode, ?],
+    mode(Head),
+    Goal =.. [Name, Key, _],
+    call_cleanup(Goal, Det0=true),
+    (   Det0 == true
+    ->  Det = true
+    ;   Det = false
+    ),
+    !.
 
 :- end_tests(jit_static).
 
