@@ -7305,17 +7305,11 @@ next_choice:
 	    Sdprintf("    REDO #%zd: %s: DEBUG\n",
 		     loffset(FR),
 		     predicateName(DEF)));
-      if ( ison(FR, FR_SSU_DET|FR_DET|FR_DETGUARD) &&
-	   BFR->frame == FR )
-      { bool rc;
-	SAVE_REGISTERS(QID);
-	rc = ssu_or_det_failed(FR);
-	LOAD_REGISTERS(QID);
-	if ( !rc )
-	{ assert(exception_term);
-	  THROW_EXCEPTION;
-	}
-      }
+      /* If FR is det or SSU, LEAVE_FAILED_FRAME() at next_choice raises
+	 the error.  This choicepoint must be gone by then: otherwise
+	 the debugger takes it as the start of FR and traps the
+	 exception there.
+       */
       DiscardMark(BFR->mark);
       BFR = BFR->parent;
       goto next_choice;
