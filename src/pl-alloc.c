@@ -633,8 +633,11 @@ push_overflow_context(Stack stack, int extra)
     dict_order(dict, NULL);
 
     return consCompound(dict);
+  } else if ( stack->name )
+  { return PL_new_atom(stack->name); /* The stack names are built-in atoms */
   } else
-    return PL_new_atom(stack->name); /* The stack names are built-in atoms */
+  { return ATOM_stack;
+  }
 }
 
 
