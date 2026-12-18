@@ -146,6 +146,12 @@ in_thread(Goal) :-                      % single threaded: use an engine
     engine_create(Goal, Goal, E),
     call_cleanup(engine_next(E, Goal), engine_destroy(E)).
 
+%   Stop the gc thread, so garbage_collect_atoms/0 does the work.
+
+stop_gc_thread(Old) :-
+    current_prolog_flag(gc_thread, Old),
+    set_prolog_gc_thread(false).
+
 :- begin_tests(local_blobs, [cleanup(local_blobs_cleanup)]).
 
 local_blobs_cleanup :-
@@ -230,6 +236,43 @@ test(pool_reuse, [condition(current_prolog_flag(threads, true)),
     hold_in_thread(20_000, Id2),
     release_thread(Id2),
     '$local_atoms'(pool, Pool2).
+%   #1668: a thread sends all blobs it creates to us.  Promotion lowers
+%   its `live`, so it never sweeps.  It must still drop the slots of the
+%   promoted blobs and reuse them after global AGC reclaimed them, so
+%   neither its chunks nor the atom array grow with each batch.
+test(promoted_reused, [ condition(current_prolog_flag(threads, true)),
+                        setup(stop_gc_thread(Old)),
+                        cleanup(set_prolog_gc_thread(Old)),
+                        true(Chunks < 100), true(Grown < 10_000)
+                      ]) :-
+    thread_self(Me),
+    thread_create(produce_batches(Me), Id),
+    get_batches(Id, 10),
+    '$local_atoms'(highest, H0),
+    get_batches(Id, 40),
+    '$local_atoms'(highest, H1),
+    thread_send_message(Id, stop),
+    thread_get_message(chunks(Chunks)),
+    thread_join(Id),
+    Grown is H1-H0.
+
+get_batches(Id, N) :-
+    forall(between(1, N, _),
+           ( thread_send_message(Id, batch),
+             thread_get_message(batch(_)),
+             garbage_collect_atoms
+           )).
+
+produce_batches(To) :-
+    thread_get_message(Request),
+    (   Request == stop
+    ->  '$local_atoms'(chunks, Chunks),
+        thread_send_message(To, chunks(Chunks))
+    ;   length(L, 1_000),
+        maplist('$local_test_blob', L),
+        thread_send_message(To, batch(L)),
+        produce_batches(To)
+    ).
 test(findall, Type == local_test) :-
     findall(B, '$local_test_blob'(B), [B1]),
     churn(20_000),
@@ -897,10 +940,6 @@ cgc_in_sig_atomic(Collections) :-
 
 %   Without a gc thread, SIG_CLAUSE_GC may also ask for the global clause
 %   GC, which must wait until the critical section ends.
-
-stop_gc_thread(Old) :-
-    current_prolog_flag(gc_thread, Old),
-    set_prolog_gc_thread(false).
 
 %   Run clause and atom GC until at least Min more local atoms have been
 %   collected since C0.  Freeing retracted clauses may take more than
