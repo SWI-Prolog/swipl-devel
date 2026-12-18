@@ -2273,9 +2273,7 @@ set_thread_completion(PL_thread_info_t *info, int rc, term_t ex)
   } else
   { if ( ex )
     { GET_LD
-      if ( info->detached )
-      { info->return_value = 0;
-      } else if ( classify_exception(ex) == EXCEPT_THREAD_EXIT &&
+      if ( classify_exception(ex) == EXCEPT_THREAD_EXIT &&
 		  PL_get_arg(1, ex, ex) &&	/* get rid of unwind() */
 		  PL_get_arg(1, ex, ex) )	/* get rid of thread_exit() */
       { info->return_value = PL_record(ex);
