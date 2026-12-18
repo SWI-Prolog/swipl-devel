@@ -1176,6 +1176,7 @@ safe_meta((0,0)).
 safe_meta((0;0)).
 safe_meta((0->0)).
 safe_meta(system:(0*->0)).
+safe_meta(system:($(0))).
 safe_meta(findall(*,0,*)).
 safe_meta('$bags':findall(*,0,*,*)).
 safe_meta(setof(*,^,*)).
