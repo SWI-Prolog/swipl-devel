@@ -4712,6 +4712,36 @@ GC.
 
 #define GEN_REMEMBERED_MAX (1<<20)
 
+static int // cmp_t, but that does not satisfy qsort()
+cmp_word_ptr(const void *p1, const void *p2)
+{ Word w1 = *(Word*)p1;
+  Word w2 = *(Word*)p2;
+
+  return SCALAR_TO_CMP(w1, w2);
+}
+
+/* Sort the remembered set and delete duplicates.  Repeated stores into
+   the same few old cells, e.g., using nb_setarg/3, add an entry for
+   each store.
+*/
+
+#define gen_compact_remembered(_) LDFUNC(gen_compact_remembered, _)
+static void
+gen_compact_remembered(DECL_LD)
+{ size_t n = LD->gc.remembered.count;
+
+  if ( n > 1 )
+  { Word *a = LD->gc.remembered.addrs;
+    size_t o = 1;
+
+    qsort(a, n, sizeof(Word), cmp_word_ptr);
+    for(size_t i=1; i<n; i++)
+    { if ( a[i] != a[o-1] )
+	a[o++] = a[i];
+    }
+    LD->gc.remembered.count = o;
+  }
+}
 
 void
 gen_remember(DECL_LD Word p)
@@ -4720,16 +4750,27 @@ gen_remember(DECL_LD Word p)
   if ( c > 0 && LD->gc.remembered.addrs[c-1] == p )
     return;
   if ( c == LD->gc.remembered.size )
-  { size_t nsize = c ? c*2 : 256;
-    Word *n;
+  { size_t size = c;
 
-    if ( nsize > GEN_REMEMBERED_MAX ||
-	 !(n = realloc(LD->gc.remembered.addrs, nsize*sizeof(Word))) )
-    { LD->gc.remembered.overflow = true;
-      return;
+    if ( c > 0 )
+    { gen_compact_remembered();
+      c = LD->gc.remembered.count;
     }
-    LD->gc.remembered.addrs = n;
-    LD->gc.remembered.size = nsize;
+    if ( size == 0 || c > size/2 )	/* compaction did not pay off */
+    { size_t nsize = size ? size*2 : 256;
+      Word *n;
+
+      if ( nsize > GEN_REMEMBERED_MAX ||
+	   !(n = realloc(LD->gc.remembered.addrs, nsize*sizeof(Word))) )
+      { if ( c == size )
+	{ LD->gc.remembered.overflow = true;
+	  return;
+	}
+      } else
+      { LD->gc.remembered.addrs = n;
+	LD->gc.remembered.size = nsize;
+      }
+    }
   }
   LD->gc.remembered.addrs[c] = p;
   LD->gc.remembered.count = c+1;
@@ -4815,14 +4856,6 @@ gen_scan_roots(DECL_LD bool collect)
 }
 
 #ifdef O_DEBUG
-static int // cmp_t, but that does not satisfy qsort()
-cmp_word_ptr(const void *p1, const void *p2)
-{ Word w1 = *(Word*)p1;
-  Word w2 = *(Word*)p2;
-
-  return SCALAR_TO_CMP(w1, w2);
-}
-
 /* Verify that all old cells that point into the young generation are
    in LD->gc.gen_roots.  Must be called after collecting the roots and
    before marking.
@@ -4970,7 +5003,13 @@ gen_remember_trailed_assignments(DECL_LD)
 /* Write the relocated values back into the old cells.  If the young
    generation is not promoted (keep is true), the GC may have deleted
    the trail entries for some of these cells.  Hence, we must add them
-   to the remembered set.
+   to the remembered set.  The roots include all old cells from the
+   remembered set that point into the young generation, so we rebuild
+   the remembered set from the roots rather than appending to it.  The
+   remaining old cells do not point into the young generation.  Only
+   backtracking can change that without passing the write barrier, and
+   gen_remember_trailed_assignments() deals with that.  Appending made
+   the remembered set double with each minor GC (GitHub issue #1669).
 */
 
 #define gen_term_refs_to_roots(fid, keep) \
@@ -4983,6 +5022,8 @@ gen_term_refs_to_roots(DECL_LD fid_t fid, bool keep)
     size_t n = LD->gc.gen_roots.count;
 
     assert(fr->size == n);
+    if ( keep )
+      gen_forget();
     for(size_t i=0; i<n; i++)
     { Word p = LD->gc.gen_roots.addrs[i];
 
@@ -4990,6 +5031,8 @@ gen_term_refs_to_roots(DECL_LD fid_t fid, bool keep)
       if ( keep && gen_points_young(p) )
 	gen_remember(p);
     }
+    if ( keep )
+      gen_compact_remembered();
 
     PL_close_foreign_frame(fid);
   }
@@ -5094,6 +5137,8 @@ garbageCollect(gc_reason_t reason)
   get_vmi_state(LD->query, &state);
   safeLTop = lTop;
   minor = gen_minor_gc(reason);
+  if ( minor )
+    gen_compact_remembered();
   LD->gc.young_base = minor ? LD->gen_bar : gBase;
   if ( (rc=gcEnsureSpace(&state)) < 0 )
   { LD->gc.young_base = NULL;

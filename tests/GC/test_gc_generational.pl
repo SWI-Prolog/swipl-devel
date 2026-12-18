@@ -237,6 +237,8 @@ test(untrailed_binding, X == bound) :-
     gen(untrailed_binding(X)).
 test(frozen_bar, true(Minor > 0)) :-
     gen(frozen_bar(Minor)).
+test(remembered_set, true(Local < 1 000 000)) :-
+    gen(remembered_set(Local)).
 
 :- end_tests(gc_generational).
 
@@ -278,6 +280,33 @@ frozen_bar_loop(N, M0) :-
         N1 is N-1,
         frozen_bar_loop(N1, M0)
     ).
+
+%   remembered_set(-Local)
+%
+%   Repeatedly update two old cells while GC happens during term
+%   construction, so a minor GC cannot promote the survivors.  This
+%   used to re-add the remembered set to itself on each minor GC,
+%   doubling it and the local stack needed to hold the roots.  Local
+%   is the size of the local stack after the loop (GitHub #1669).
+
+remembered_set(Local) :-
+    Keep = pair(a,b),
+    garbage_collect,
+    trim_stacks,
+    remembered_set_loop(80 000, Keep),
+    Keep == pair(f(1),g(1)),
+    statistics(local, Local).
+
+remembered_set_loop(0, _) :- !.
+remembered_set_loop(N, K) :-
+    nb_linkarg(1, K, f(N)),
+    nb_linkarg(2, K, g(N)),
+    sink(x(a(N),b(N),c(N),d(N),e(N),f(N),g(N),h(N),
+           i(N),j(N),k(N),l(N),m(N),n(N),o(N),p(N))),
+    M is N-1,
+    remembered_set_loop(M, K).
+
+sink(_).
 
 % Must be a clause rather than a meta-called conjunction: in the
 % latter, T is a variable of the goal term, which is older than the
