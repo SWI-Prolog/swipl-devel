@@ -3335,18 +3335,33 @@ isTransparentMetamask(Definition def, const arg_info *args)
 }
 
 
+/* setMetapredicateMask() sets the meta  or mode declaration.  If this
+ * changes which  arguments have mode `-`, we must  reset the supervisor
+ * and  reconsider the  indexes,  as both  ignore  such arguments  (see
+ * mode_arg_is_unbound()).
+ */
+
 void
 setMetapredicateMask(Definition def, const arg_info *args)
 { size_t i, arity = def->functor->arity;
+  bool unbound_changed = false;
 
   for(i=0; i<arity; i++)
+  { if ( (def->impl.any.args[i].meta == MA_VAR) != (args[i].meta == MA_VAR) )
+      unbound_changed = true;
     def->impl.any.args[i].meta = args[i].meta;
+  }
 
   if ( isTransparentMetamask(def, args) )
     set(def, P_TRANSPARENT);
   else
     clear(def, P_TRANSPARENT);
   set(def, P_META);
+
+  if ( unbound_changed )
+  { reconsiderIndexes(def);
+    freeCodesDefinition(def, true);	/* reset to S_VIRGIN */
+  }
 }
 
 
