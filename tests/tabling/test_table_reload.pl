@@ -37,6 +37,9 @@
           [ test_table_reload/0
           ]).
 :- use_module(library(plunit)).
+:- if(exists_source(library(process))).
+:- use_module(library(process)).
+:- endif.
 
 /** <module> Test abolishing tables when reloading a file
 
@@ -169,5 +172,38 @@ test(batch, [Before, After, Count] == [[1-1], [2-2], 1]) :-
     findall(X-Y, (trl_b1(X), trl_b2(Y)), After),
     delete_file(F1),
     delete_file(F2).
+
+%   Loading a library while tables exist must not autoload a library
+%   into module `system`.  Reloading used call_cleanup/3 from
+%   library(backcomp), so autoloading backcomp itself raised a
+%   permission error.  Runs in a fresh process: backcomp may already
+%   be loaded here.
+
+:- if(current_predicate(process_create/3)).
+
+test(autoload_backcomp, Status-Err == exit(0)-"") :-
+    tmp_pl(File),
+    write_file(File,
+               ":- module(trl_autoload, [run/0]).\n\c
+                :- autoload(library(backcomp), [thread_at_exit/1]).\n\c
+                :- table t/1.\n\c
+                t(1).\n\c
+                run :- t(_), thread_at_exit(true).\n"),
+    process_create(
+        prolog(swipl),
+        [ '-f', 'none', '--no-packs', '-q',
+          '-g', 'trl_autoload:run',
+          '-t', 'halt',
+          file(File)
+        ],
+        [ process(Pid),
+          stderr(pipe(ErrStream))
+        ]),
+    read_string(ErrStream, _, Err),
+    close(ErrStream),
+    process_wait(Pid, Status),
+    delete_file(File).
+
+:- endif.
 
 :- end_tests(table_reload).

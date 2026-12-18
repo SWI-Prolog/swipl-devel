@@ -3147,7 +3147,9 @@ load_files(Module:Files, Options) :-
     '$reload_tables_start'(File, State),
     (   State == (-)
     ->  call(Goal)
-    ;   call_cleanup(Goal, Catcher, '$reload_tables_cleanup'(Catcher, State)),
+    ;   setup_call_catcher_cleanup(
+	    true, Goal, Catcher,
+	    '$reload_tables_cleanup'(Catcher, State)),
 	'$tabling':'$tbl_reload_end'(State)
     ).
 
