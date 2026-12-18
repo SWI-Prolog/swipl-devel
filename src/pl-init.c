@@ -1926,8 +1926,6 @@ PL_cleanup(int status)
   if ( GD->halt.cleaning != CLN_NORMAL )
     return PL_CLEANUP_RECURSIVE;
 
-  checkPrologFlagsAccess();
-
 #ifdef __WINDOWS__
   if ( rval != 0 && !hasConsole() )
     PlMessage("Exit status is %d", rval);
@@ -1958,6 +1956,7 @@ PL_cleanup(int status)
 
     if ( LD->outofstack )
       emptyStacks();
+    checkPrologFlagsAccess();		/* needs usable stacks */
 
     PL_set_prolog_flag("exit_status", PL_INTEGER, (intptr_t)rval);
     if ( query_loop(PL_new_atom("$run_at_halt"), false) == false &&

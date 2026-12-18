@@ -3577,7 +3577,7 @@ checkPrologFlagsAccess(void)
   if ( GD->prolog_flag.table )
   { if ( HAS_LD )
     { GET_LD
-      fid_t fid = PL_open_foreign_frame();
+      fid_t fid = lBase ? PL_open_foreign_frame() : 0; /* no stacks */
 
       if ( fid )
       { term_t list = PL_new_term_ref();
