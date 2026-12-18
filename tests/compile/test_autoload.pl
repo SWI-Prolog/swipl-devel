@@ -53,4 +53,25 @@ test(not_from_user) :-
     day_of_the_year(date(1952, 03, 11), Day),
     assertion(integer(Day)).
 
+%   An exception while autoloading must not make the predicate undefined
+%   for good: the next call autoloads it.  The exception is raised from
+%   the user:exception/3 hook, which the autoloader calls first.
+
+test(retry_after_exception, [E, X] == [autoload_test_error, 3]) :-
+    set_module(tlu_module:base(system)), % not found through `user`
+    assertz(tlu_module:(tlu_sum(S) :- sum_list([1,2], S))),
+    throw_once,
+    catch(tlu_module:tlu_sum(_), E, true),
+    tlu_module:tlu_sum(X).
+
 :- end_tests(autoload).
+
+:- dynamic throw_next/0.
+
+throw_once :-
+    assertz(throw_next).
+
+:- multifile user:exception/3.
+user:exception(undefined_predicate, tlu_module:sum_list/2, _) :-
+    retract(throw_next),
+    throw(autoload_test_error).

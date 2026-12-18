@@ -3083,6 +3083,8 @@ PL_open_query(Module ctx, int flags, Procedure proc, term_t args)
 
 					/* resolve can call-back */
   def = getProcDefinedDefinition(proc->definition);
+  if ( exception_term )			/* the autoloader raised */
+    return 0;
   arity = def->functor->arity;
 
 #ifdef QUERY_FRAME_ALIGNMENT
