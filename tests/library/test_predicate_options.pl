@@ -97,7 +97,7 @@ test_predicate_options :-
 test(good_option) :-
     catch(check_predicate_option(system:open/4, 4, type(text)), E, true),
     var(E).
-test(bad_option_value, error(type_error(_, _), _)) :-
+test(bad_option_value, error(domain_error(_, _), _)) :-
     check_predicate_option(system:open/4, 4, type(no_such_type_value)).
 test(bad_option_name, error(existence_error(option, _), _)) :-
     check_predicate_option(system:open/4, 4, no_such_option(x)).

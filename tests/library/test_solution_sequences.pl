@@ -99,7 +99,7 @@ test(reduced_nodes, all(X == [f(a,b),f(c,d),f(a,b),f(c,d)])) :-
 		[node_limit(7)]).
 test(reduced_goal, all(X-Y == [a-1,b-1])) :-
 	reduced(member(X-Y, [a-1,b-1,a-1])).
-test(reduced_error, error(type_error(positive_integer, 0))) :-
+test(reduced_error, error(domain_error(positive_integer, 0))) :-
 	reduced(X, member(X, [a]), [size_limit(0)]).
 test(reduced_error, error(type_error(positive_integer, foo))) :-
 	reduced(X, member(X, [a]), [node_limit(foo)]).

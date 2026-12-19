@@ -256,6 +256,9 @@ resource_error(Resource) :-
 %
 %   @error instantiation_error if Term is insufficiently
 %   instantiated and type_error(Type, Term) if Term is not of Type.
+%   @error domain_error(Type, Term) if Type  is a range type (`nonneg`,
+%   `positive_integer`,   `negative_integer`,   between/2   or   oneof/1)
+%   and Term has the proper base type, but is outside the range.
 
 must_be(Type, X) :-
     (   nonvar(Type),
@@ -303,10 +306,28 @@ is_not(Type, X) :-
     ->  instantiation_error(X)
     ;   ground_type(Type), \+ ground(X)
     ->  instantiation_error(X)
+    ;   not_in_domain(Type, X)
+    ->  domain_error(Type, X)
     ;   type_error(Type, X)
     ).
 is_not(Type, _) :-
     existence_error(type, Type).
+
+%!  not_in_domain(+Type, @Term) is semidet.
+%
+%   True when Term has the  base  type   of  the  range  type Type, but
+%   is out of range.  For example,  -1   is  an  integer,  but  not  of
+%   type `nonneg`.
+
+not_in_domain(nonneg, X)           :- integer(X).
+not_in_domain(positive_integer, X) :- integer(X).
+not_in_domain(negative_integer, X) :- integer(X).
+not_in_domain(between(L,_), X)     :-
+    (   integer(L)
+    ->  integer(X)
+    ;   number(X)
+    ).
+not_in_domain(oneof(_), X)         :- atomic(X).
 
 ground_type(ground).
 ground_type(oneof(_)).
