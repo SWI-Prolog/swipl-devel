@@ -1621,7 +1621,7 @@ the number of indexable entries that have been removed from the bucket.
 static int
 gcClauseBucket(Definition def, ClauseBucket ch,
 	       unsigned int dirty, int is_list, DirtyDefInfo ddi,
-	       gen_t start, Buffer tr_starts)
+	       gen_t start, Buffer tr_starts, Buffer agenda)
 { ClauseRef cref = ch->head, prev = NULL;
   int deleted = 0;
 
@@ -1636,6 +1636,8 @@ gcClauseBucket(Definition def, ClauseBucket ch,
 
 	if ( cl->first_clause == NULL )
 	  goto delete;
+	if ( cl->clause_indexes )	/* deep indexes */
+	  addBuffer(agenda, cl, ClauseList);
       }
     } else
     { Clause cl = cref->value.clause;
@@ -1697,7 +1699,8 @@ See also deleteActiveClauseFromIndexes() comment
 
 static void
 cleanClauseIndex(Definition def, ClauseList cl, ClauseIndex ci,
-		 DirtyDefInfo ddi, gen_t start, Buffer tr_starts)
+		 DirtyDefInfo ddi, gen_t start, Buffer tr_starts,
+		 Buffer agenda)
 { if ( cl->number_of_clauses < ci->resize_below ||
        ( ci->keeps_erased &&		/* dimensioned for erased clauses */
 	 ci->buckets > 64 &&
@@ -1711,7 +1714,7 @@ cleanClauseIndex(Definition def, ClauseList cl, ClauseIndex ci,
       for(; n; n--, ch++)
       { if ( ch->dirty )
 	{ ci->size -= gcClauseBucket(def, ch, ch->dirty, ci->is_list,
-				     ddi, start, tr_starts);
+				     ddi, start, tr_starts, agenda);
 	  if ( !ch->dirty && --ci->dirty == 0 )
 	    break;
 	}
@@ -1725,26 +1728,38 @@ cleanClauseIndex(Definition def, ClauseList cl, ClauseIndex ci,
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 cleanClauseIndexes() is called from cleanDefinition()   to remove clause
-references erased before generation `active` from the indexes.
+references erased before generation `active` from the indexes.  This
+includes the indexes  of the clause lists  of list indexes (deep
+indexing), which are processed using an agenda.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 void
 cleanClauseIndexes(Definition def, ClauseList cl, DirtyDefInfo ddi,
 		   gen_t start, Buffer tr_starts)
-{ ClauseIndex *cip;
+{ tmp_buffer agenda;
 
   if ( cl == &def->impl.clauses )	/* old goals counted the removed */
     clear_erased_assessments(def);	/* clauses */
 
-  if ( (cip=cl->clause_indexes) )
-  { for(; *cip; cip++)
-    { ClauseIndex ci = *cip;
+  initBuffer(&agenda);
+  for(;;)
+  { ClauseIndex *cip;
 
-      if ( UNUSABLECI(ci) )
-	continue;
-      cleanClauseIndex(def, cl, ci, ddi, start, tr_starts);
+    if ( (cip=cl->clause_indexes) )
+    { for(; *cip; cip++)
+      { ClauseIndex ci = *cip;
+
+	if ( UNUSABLECI(ci) )
+	  continue;
+	cleanClauseIndex(def, cl, ci, ddi, start, tr_starts,
+			 (Buffer)&agenda);
+      }
     }
+    if ( isEmptyBuffer(&agenda) )
+      break;
+    cl = popBuffer(&agenda, ClauseList);
   }
+  discardBuffer(&agenda);
 }
 
 
@@ -1842,11 +1857,13 @@ shrunkpow2(Definition def)
 deleteActiveClauseFromBucket() maintains dirty  count   on  the  bucket,
 which expresses the number of clause-references  in the chain that needs
 updating. All clause-references are clause-lists   and thus we increment
-the erased_clauses count thereof.
+the erased_clauses count thereof.  A clause list  may have indexes of its
+own (deep indexing).  Such lists are pushed onto `agenda`, such that the
+caller can update their indexes too.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 static void
-deleteActiveClauseFromBucket(ClauseBucket cb, word key)
+deleteActiveClauseFromBucket(ClauseBucket cb, word key, Buffer agenda)
 { if ( !key )
   { ClauseRef cref;
 
@@ -1857,6 +1874,8 @@ deleteActiveClauseFromBucket(ClauseBucket cb, word key)
 	cb->dirty++;
       MEMORY_RELEASE();			/* see no_visible_clause() */
       cl->number_of_clauses--;
+      if ( cl->clause_indexes )
+	addBuffer(agenda, cl, ClauseList);
     }
   } else
   { ClauseRef cref;
@@ -1887,6 +1906,8 @@ deleteActiveClauseFromBucket(ClauseBucket cb, word key)
 	  assert(count  == cl->number_of_clauses);
 	}
 #endif
+	if ( cl->clause_indexes )
+	  addBuffer(agenda, cl, ClauseList);
 	return;
       }
     }
@@ -1945,7 +1966,7 @@ bucket.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 static void
-deleteActiveClauseFromIndex(ClauseIndex ci, Clause cl)
+deleteActiveClauseFromIndex(ClauseIndex ci, Clause cl, Buffer agenda)
 { word key = indexKeyFromClause(ci, cl, NULL);
 
   if ( key == 0 )			/* not indexed */
@@ -1956,7 +1977,7 @@ deleteActiveClauseFromIndex(ClauseIndex ci, Clause cl)
     { if ( cb->dirty == 0 )
 	ci->dirty++;
       if ( ci->is_list )
-	deleteActiveClauseFromBucket(cb, key);
+	deleteActiveClauseFromBucket(cb, key, agenda);
       else
 	cb->dirty++;
     }
@@ -1968,7 +1989,7 @@ deleteActiveClauseFromIndex(ClauseIndex ci, Clause cl)
     if ( cb->dirty == 0 )
       ci->dirty++;
     if ( ci->is_list )
-      deleteActiveClauseFromBucket(cb, key);
+      deleteActiveClauseFromBucket(cb, key, agenda);
     else
       cb->dirty++;
     assert(cb->dirty>0);
@@ -1984,15 +2005,17 @@ removeClausesPredicate(), which is called when reloading a source file.
 
 For dynamic predicates, the predicate is  locked. L_PREDICATE is held if
 def is static.
+
+The clause lists of a list index may have indexes  of their own.  These
+are updated as well, using an agenda rather than recursion.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-void
-deleteActiveClauseFromIndexes(Definition def, Clause cl)
+static void
+deleteActiveClauseFromListIndexes(Definition def, ClauseList clist,
+				  Clause cl, Buffer agenda)
 { ClauseIndex *cip;
 
-  shrunkpow2(def);
-
-  if ( (cip=def->impl.clauses.clause_indexes) )
+  if ( (cip=clist->clause_indexes) )
   { for(; *cip; cip++)
     { ClauseIndex ci = *cip;
 
@@ -2005,19 +2028,36 @@ deleteActiveClauseFromIndexes(Definition def, Clause cl)
 	continue;
 
       if ( ison(def, P_DYNAMIC) )
-      { if ( def->impl.clauses.number_of_clauses < ci->resize_below )
+      { if ( clist->number_of_clauses < ci->resize_below )
 	{ DEBUG(MSG_JIT_DELINDEX,
 		Sdprintf("Deleted index %d from %s (shrunk too much)\n",
 			 (int)ci->args[0], predicateName(def)));
-	  deleteIndexP(def, &def->impl.clauses, cip);
+	  deleteIndexP(def, clist, cip);
 	} else
-	{ deleteActiveClauseFromIndex(ci, cl);
+	{ deleteActiveClauseFromIndex(ci, cl, agenda);
 	}
       } else
-      { deleteIndexP(def, &def->impl.clauses, cip);
+      { deleteIndexP(def, clist, cip);
       }
     }
   }
+}
+
+void
+deleteActiveClauseFromIndexes(Definition def, Clause cl)
+{ ClauseList clist = &def->impl.clauses;
+  tmp_buffer agenda;
+
+  shrunkpow2(def);
+
+  initBuffer(&agenda);
+  for(;;)
+  { deleteActiveClauseFromListIndexes(def, clist, cl, (Buffer)&agenda);
+    if ( isEmptyBuffer(&agenda) )
+      break;
+    clist = popBuffer(&agenda, ClauseList);
+  }
+  discardBuffer(&agenda);
 }
 
 
