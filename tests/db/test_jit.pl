@@ -219,6 +219,38 @@ test(depth_exceeded, nondet) :-
     p2(a(b(c(d(e(f(g(h(1))))))))),
     p2(a(b(c(d(e(f(g(h(2))))))))).
 
+% Issue #1671: retracting clauses must remove them from the indexes of
+% the clause lists of a list index (deep indexing).  Clause GC reclaimed
+% none of them, so lookups slowed down.
+
+:- dynamic
+    owner/2.
+
+test(deep_retract, [ setup(set_prolog_gc_thread(false)),
+                     cleanup(( retractall(owner(_,_)),
+                               set_prolog_gc_thread(true) )),
+                     true(Growth < 300)
+                   ]) :-
+    forall(between(1, 3, I), assertz(owner(I, ctx(scope(s(7)), 1)))),
+    owner_churn(1, 10),
+    garbage_collect_clauses,
+    statistics(clauses, C0),
+    owner_churn(11, 210),
+    garbage_collect_clauses,
+    statistics(clauses, C1),
+    Growth is C1-C0.
+
+owner_churn(From, To) :-
+    forall(between(From, To, N),
+           (   A is N*10+1, B is A+8,
+               forall(between(A, B, I),
+                      assertz(owner(I, ctx(scope(s(7)), 1)))),
+               forall(between(A, B, I),
+                      ( once(owner(I, _)),
+                        findall(K, owner(K, ctx(scope(s(7)), _)), _) )),
+               forall(between(A, B, I), retractall(owner(I, _)))
+           )).
+
 :- end_tests(jit).
 
 :- begin_tests(jit_static).
