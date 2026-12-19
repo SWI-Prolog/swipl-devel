@@ -54,6 +54,9 @@ test(interpolate, error(existence_error(template_var, 'ToX'))) :-
 test(interpolate, A == "hello world") :-
     To = no_world,
     A = {|string(To)||hello {ToX,world}|}.
+test(interpolate_det, A-Det == "hello world"-true) :-
+    call_cleanup(interpolate_string("hello {To}", A, ['To'=world], []),
+                 Det = true).
 test(dedent, A == "hello\n  world\n") :-
     A = {|string||
 	 | hello

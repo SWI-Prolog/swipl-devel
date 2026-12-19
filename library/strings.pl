@@ -47,7 +47,9 @@
 :- autoload(library(quasi_quotations),
             [quasi_quotation_syntax/1, with_quasi_quotation_input/3]).
 :- autoload(library(dcg/basics),
-            [string/3, prolog_var_name/3, string_without/4, eos//0]).
+            [ string/3, prolog_var_name/3, string_without/4,
+              remainder//1
+            ]).
 
 :- meta_predicate
     interpolate_string(:, -, +, +),
@@ -138,7 +140,7 @@ qq_var(Vars, _=Var) :- member(V, Vars), V == Var, !.
 _Dict.exec(Compiled, Map) := String :-
     exec_interpolate(Compiled, String, Map).
 
-%!  interpolate_string(:In, -Out, +Map, +Options)
+%!  interpolate_string(:In, -Out, +Map, +Options) is det.
 %
 %   Establish a string from a template  by replacing patterns. Supported
 %   patterns are:
@@ -170,8 +172,7 @@ interpolate([PreS,Action|T0], T, Map, Options) -->
     { string_codes(PreS, Pre) },
     interpolate(T0, T, Map, Options).
 interpolate(T0, T, _Map, _Options) -->
-    string(Pre),
-    eos,
+    remainder(Pre),
     (   { Pre == [] }
     ->  { T0 = T }
     ;   { string_codes(PreS, Pre),
