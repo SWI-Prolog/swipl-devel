@@ -478,7 +478,11 @@ create_table(Trie, SCC, WorkList, Skeleton, Wrapper, Worker) :-
 %   setup_call_catcher_cleanup/4, where callCleanupHandler() detects
 %   this predicate by its arity.  The setup need not be atomic: the
 %   current IDG node is a backtrackable assignment, so an exception
-%   before the cleanup is active restores it.
+%   before the cleanup is active restores it.  The component and
+%   worklist of the fresh table, created by '$tbl_variant_table'/6
+%   and friends, are discarded by the VM if an exception is raised
+%   before '$call_cleanup' is reached (see
+%   tbl_discard_fresh_component() in pl-tabling.c).
 
 '$tbl_leader'(_SCC, _Goal, _Wrapper, OldCurrent, Trie) :-
     '$idg_set_current'(OldCurrent, Trie),

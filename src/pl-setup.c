@@ -510,6 +510,7 @@ dispatch_signal(int sig, int sync)
   term_t lTopSave;
   int saved_current_signal;
   int saved_sync;
+  struct tbl_component *saved_fresh;
 
 #ifdef O_PLMT
   if ( !LD )
@@ -572,6 +573,8 @@ dispatch_signal(int sig, int sync)
     blockGC(0);
   LD->signal.current = sig;
   LD->signal.is_sync = sync;
+  saved_fresh = LD->tabling.fresh_component; /* see pl-tabling.c */
+  LD->tabling.fresh_component = NULL;
 
   DEBUG(MSG_SIGNAL,
 	Sdprintf("Handling signal %d, pred = %p, handler = %p\n",
@@ -630,6 +633,7 @@ dispatch_signal(int sig, int sync)
 
   LD->signal.current = saved_current_signal;
   LD->signal.is_sync = saved_sync;
+  LD->tabling.fresh_component = saved_fresh;
   if ( sync )
     PL_close_foreign_frame(fid);
   else

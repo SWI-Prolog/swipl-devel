@@ -6072,6 +6072,8 @@ VMI(I_CALLCLEANUP, 0, 0, ())
 
   newChoice(CHP_CATCH, FR);
   setLocal(FR, FR_CLEANUP);
+  if ( arity == 5 )		/* '$tbl_leader'/5: the leader is protected */
+    LD->tabling.fresh_component = NULL;
 
   p = argFrameP(FR, arg_goal-1);
   if ( isVar(*p) )
@@ -6209,6 +6211,11 @@ VMH(b_throw, 0, (), ())
   QF  = QueryFromQid(QID);
   aTop = QF->aSave;
   assert(exception_term);
+  if ( unlikely(LD->tabling.fresh_component != NULL) )
+  { SAVE_REGISTERS(QID);
+    tbl_discard_fresh_component();
+    LOAD_REGISTERS(QID);
+  }
   outofstack = LD->outofstack;
   LD->outofstack = NULL;
   fid_t fid;

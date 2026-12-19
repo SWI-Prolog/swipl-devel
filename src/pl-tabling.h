@@ -104,6 +104,7 @@ typedef struct tbl_status
   int		 hsc;				/* We have an active SCC */
   int		 iac;				/* We are in answer completion */
   int		 iap;				/* We are in assert propagation */
+  tbl_component *fresh;				/* Fresh, leader not running */
 } tbl_status;
 
 void save_tabling_status(tbl_status *stat);
@@ -453,6 +454,7 @@ typedef struct tbl_commit_update
 #define		put_supervisor_goal(t, def, abstract)	LDFUNC(put_supervisor_goal, t, def, abstract)
 #define		tbl_leader_finished(old, catcher, scc, wrapper) \
 		LDFUNC(tbl_leader_finished, old, catcher, scc, wrapper)
+#define		tbl_discard_fresh_component(_)		LDFUNC(tbl_discard_fresh_component, _)
 #define		tbl_reset_add_answer(fr)		LDFUNC(tbl_reset_add_answer, fr)
 #define		tbl_illegal_cut(fr)			LDFUNC(tbl_illegal_cut, fr)
 #define		tbl_log_update(cl, action, gen)	LDFUNC(tbl_log_update, cl, action, gen)
@@ -492,6 +494,7 @@ trie_node *tbl_single_answer(trie *atrie);
 void	tbl_release_node(trie *trie, trie_node *n);
 bool	tbl_leader_finished(term_t old, term_t catcher,
 			    term_t scc, term_t wrapper);
+void	tbl_discard_fresh_component(void);
 bool	tbl_reset_add_answer(LocalFrame fr);
 bool	tbl_illegal_cut(LocalFrame fr);
 bool	put_supervisor_goal(term_t t, Definition def, bool abstract);

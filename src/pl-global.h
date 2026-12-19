@@ -848,6 +848,7 @@ struct PL_local_data
     size_t dyn_orphan_events;		/* Dynamic nodes that lost a dependent */
     size_t concurrent_idg_nodes;	/* Private IDG nodes with shared children */
     int	has_scheduling_component;	/* A leader was created */
+    struct tbl_component *fresh_component; /* Created, leader not running */
     int in_answer_completion;		/* Running answer completion */
     int in_assert_propagation;		/* Running propagate_assert/1 */
     unsigned int flags;			/* Global flags (TF_*) */
