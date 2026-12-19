@@ -801,6 +801,8 @@ free_component(tbl_component *c, int flags)
     if ( c->merged )
       push_component_set(&stack, c->merged);
 
+    if ( c == LD->tabling.fresh_component )
+      LD->tabling.fresh_component = NULL;
     release_component_handle(c);
     tbl_free(TBL_FREE_COMPONENT, c);
   }
@@ -2830,6 +2832,7 @@ save_tabling_status(tbl_status *state)
   state->hsc = LD->tabling.has_scheduling_component;
   state->iac = LD->tabling.in_answer_completion;
   state->iap = LD->tabling.in_assert_propagation;
+  state->fresh = LD->tabling.fresh_component;
   state->prev = LD->tabling.saved_status;
 
   LD->tabling.saved_status             = state;
@@ -2837,6 +2840,7 @@ save_tabling_status(tbl_status *state)
   LD->tabling.has_scheduling_component = false;
   LD->tabling.in_answer_completion     = false;
   LD->tabling.in_assert_propagation    = false;
+  LD->tabling.fresh_component          = NULL;
 }
 
 
@@ -2848,6 +2852,7 @@ restore_tabling_status(tbl_status *state)
   LD->tabling.has_scheduling_component = state->hsc;
   LD->tabling.in_answer_completion     = state->iac;
   LD->tabling.in_assert_propagation    = state->iap;
+  LD->tabling.fresh_component          = state->fresh;
   LD->tabling.saved_status             = state->prev;
 }
 
@@ -4793,6 +4798,7 @@ unify_fresh(DECL_LD term_t t, trie *atrie, Definition def, int create)
       return false;
 
     tbl_component *scc = tbl_create_subcomponent(atrie);
+    LD->tabling.fresh_component = scc;	/* see tbl_discard_fresh_component() */
     worklist *wl = tbl_add_worklist(atrie, scc);
 
     if ( wl )
@@ -7496,6 +7502,38 @@ tbl_leader_finished(DECL_LD term_t old, term_t catcher,
 			PL_FUNCTOR_CHARS, "unexpected_result", 2,
 			  PL_TERM, wrapper,
 			  PL_TERM, catcher);
+}
+
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+The component and worklist of a fresh table are created by
+'$tbl_variant_table'/6 and friends, but the cleanup that discards them
+if the leader raises an exception is only armed when '$tbl_leader'/5
+reaches '$call_cleanup' (I_CALLCLEANUP), several Prolog calls later.  An
+exception that arrives in between, notably from a signal handled at
+one of these call ports (thread_signal/2, call_with_time_limit/2,
+abort/0), used to leave the table incomplete and owned by the thread
+for good (Issue #1670).
+
+LD->tabling.fresh_component is the component that is created but not
+yet protected.  I_CALLCLEANUP for '$tbl_leader'/5 clears it and if an
+exception is thrown while it is set, tbl_discard_fresh_component() is
+called from B_THROW to discard the tables of the component, as
+tbl_leader_finished() does for an exception of the leader.  Signal
+handlers and break levels (save_tabling_status()) hide the component,
+so they do not discard it.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+void
+tbl_discard_fresh_component(DECL_LD)
+{ tbl_component *c = LD->tabling.fresh_component;
+
+  LD->tabling.fresh_component = NULL;
+  if ( c && c == LD->tabling.component )
+  { DEBUG(MSG_TABLING_EXCEPTION,
+	  Sdprintf("Discarding fresh component %p\n", c));
+    table_discard_all(c);
+  }
 }
 
 
