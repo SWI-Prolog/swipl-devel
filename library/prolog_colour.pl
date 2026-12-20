@@ -45,9 +45,9 @@
           ]).
 :- use_module(library(record),[(record)/1, op(_,_,record)]).
 :- use_module(library(debug),[debug/3]).
-:- autoload(library(apply),[maplist/3]).
+:- autoload(library(apply),[maplist/3,maplist/4]).
 :- autoload(library(error),[is_of_type/2]).
-:- autoload(library(lists),[member/2,append/3]).
+:- autoload(library(lists),[member/2,append/3,same_length/2]).
 :- autoload(library(operators),
 	    [push_operators/1,pop_operators/0,push_op/3]).
 :- autoload(library(option),[option/3]).
@@ -1261,16 +1261,43 @@ colourise_meta_arg(_, Arg, TB, Pos) :-
 %
 %   E.g. meta_args(maplist(foo,x,y), X) --> X = maplist(2,_,_)
 %
+%   The meta-arguments are found by  calling   xref_meta/3  on  the most
+%   general goal. The number of extra arguments  may depend on the other
+%   arguments,  e.g.,  for  prolog_listen/2.  We  therefore  take  these
+%   numbers from calling xref_meta/3 on Goal.
+%
 %   NOTE: this could be cached if performance becomes an issue.
 
 meta_args(Goal, TB, VarGoal) :-
     colour_state_source_id(TB, SourceId),
-    xref_meta(SourceId, Goal, _),
+    xref_meta(SourceId, Goal, Specs),
     !,
-    compound_name_arity(Goal, Name, Arity),
-    compound_name_arity(VarGoal, Name, Arity),
-    xref_meta(SourceId, VarGoal, MetaArgs),
-    instantiate_meta(MetaArgs).
+    compound_name_arguments(Goal, Name, Args),
+    same_length(Args, Vars),
+    compound_name_arguments(VarGoal0, Name, Vars),
+    xref_meta(SourceId, VarGoal0, MetaArgs),
+    instantiate_meta(MetaArgs),
+    maplist(actual_meta(Specs), Args, Vars, MetaSpecs),
+    compound_name_arguments(VarGoal, Name, MetaSpecs).
+
+%   actual_meta(+Specs, +Arg, +MetaSpec0, -MetaSpec)
+%
+%   If Arg is a meta-argument (MetaSpec0 is not   a variable) and Specs
+%   from xref_meta/3 on the actual goal  has   a  specification for it,
+%   use this.
+
+actual_meta(Specs, Arg, Spec0, Spec) :-
+    nonvar(Spec0),
+    member(S, Specs),
+    meta_spec(S, G, Spec1),
+    G == Arg,
+    !,
+    Spec = Spec1.
+actual_meta(_, _, Spec, Spec).
+
+meta_spec(G+N, G, N) :- !.
+meta_spec(//(G), G, //) :- !.
+meta_spec(G, G, 0).
 
 instantiate_meta([]).
 instantiate_meta([H|T]) :-
