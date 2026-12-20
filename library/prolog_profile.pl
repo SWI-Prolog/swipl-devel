@@ -3,7 +3,7 @@
     Author:        Jan Wielemaker
     E-mail:        jan@swi-prolog.org
     WWW:           http://www.swi-prolog.org
-    Copyright (c)  2023-2025, SWI-Prolog Solutions b.v.
+    Copyright (c)  2023-2026, SWI-Prolog Solutions b.v.
     All rights reserved.
 
     Redistribution and use in source and binary forms, with or without
@@ -39,10 +39,10 @@
             profile_data/1,             % -Dict
             profile_procedure_data/2    % :PI, -Data
           ]).
-:- autoload(library(error),[must_be/2]).
+:- autoload(library(error), [must_be/2]).
 :- autoload(library(lists), [member/2, append/3]).
 :- autoload(library(apply), [foldl/4]).
-:- autoload(library(option), [option/3]).
+:- autoload(library(option), [option/3, option/2]).
 :- autoload(library(pairs), [map_list_to_pairs/3, pairs_values/2]).
 :- autoload(library(prolog_code), [predicate_sort_key/2, predicate_label/2]).
 
@@ -141,8 +141,10 @@ profile(Goal0, Options) :-
     option(sample_rate(Rate), Options, DefRate),
     must_be(between(1.0,1000), Rate),
     expand_goal(Goal0, Goal),
-    call_cleanup('$profile'(Goal, How, Ports, Rate), Catcher,
-                 show_profile_after(Catcher, Options)).
+    setup_call_catcher_cleanup(
+        true,
+        '$profile'(Goal, How, Ports, Rate), Catcher,
+        show_profile_after(Catcher, Options)).
 
 %   If another thread is profiling, '$profile'/4 raises a permission
 %   error before it runs Goal.  There is no profile to show then, and
@@ -196,6 +198,8 @@ time_name(Time, _) :-
 %     the predicate.  For example, for `p :- \+ \+ q`, q allocates
 %     and p discards.  The predicates are sorted on the allocated
 %     memory.
+%     * gui(+Bool)
+%     If `false`, use textual output, even if there is a gui.
 
 show_profile(N) :-
     integer(N),
@@ -207,6 +211,7 @@ show_profile(Options) :-
     profiler(_, Old).
 
 show_profile_(Options) :-
+    \+ option(gui(false), Options),
     prolog:show_profile_hook(Options),
     !.
 show_profile_(Options) :-
