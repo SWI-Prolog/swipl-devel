@@ -467,25 +467,33 @@ install_index(Out, Catcher, StagedIndex, Index) :-
 
 index_files([], _, _).
 index_files([File|Files], DirS, Fd) :-
-    (   catch(exports(File, Module, Exports, Meta, Public), E,
+    (   catch(exports(File, Module, Exports, Meta, Public, Reexport), E,
               print_message(warning, E)),
         nonvar(Module)
     ->  atom_concat(DirS, Local, File),
         file_name_extension(Base, _, Local),
-        forall(index_term(Exports, Meta, Public, Term),
+        forall(index_term(Exports, Meta, Public, Reexport, Term),
                format(Fd, 'index(~k, ~k, ~k).~n',
                       [Term, Module, Base]))
     ;   true
     ),
     index_files(Files, DirS, Fd).
 
-index_term(Exports, Meta, _Public, Term) :-
+%   index_term(+Exports, +Meta, +Public, +Reexport, -Term) is nondet.
+%
+%   Term is a term for the index. Reexported predicates are not in the
+%   index. If the module reexports, the term reexport:true tells tools
+%   such as xref_public_list/3 that the index does not provide all
+%   exports of the module.
+
+index_term(Exports, Meta, _Public, _Reexport, Term) :-
     '$member'(Export, Exports),
     ground(Export),
     export_term(Export, Meta, Term).
-index_term(_Exports, _Meta, Publics, (public):Head) :-
+index_term(_Exports, _Meta, Publics, _Reexport, (public):Head) :-
     '$member'(Public, Publics),
     '$pi_head'(Public, Head).
+index_term(_Exports, _Meta, _Publics, true, reexport:true).
 
 export_term(Op, _Meta, Term) :-
     Op = op(_Pri,_Type,_Name),
@@ -527,13 +535,16 @@ exports(File, Module, Exports) :-
     exports(File, Module, Exports, _Meta, _Public).
 
 exports(File, Module, Exports, Meta, Public) :-
+    exports(File, Module, Exports, Meta, Public, _Reexport).
+
+exports(File, Module, Exports, Meta, Public, Reexport) :-
     setup_call_cleanup(
         push_prolog_flag(xref, true),
-        snapshot(exports_(File, Module, Exports, Meta, Public)),
+        snapshot(exports_(File, Module, Exports, Meta, Public, Reexport)),
         pop_prolog_flag(xref)).
 
-exports_(File, Module, Exports, Meta, Public) :-
-    State = state(true, _, [], [], []),
+exports_(File, Module, Exports, Meta, Public, Reexport) :-
+    State = state(true, _, [], [], [], false),
     (   '$source_term'(File,
                        _Read,_RLayout,
                        Term,_TermLayout,
@@ -566,6 +577,10 @@ exports_(File, Module, Exports, Meta, Public) :-
             arg(4, State, M0),
             '$append'(M0, M1, M2),
             nb_setarg(4, State, M2)
+        ;   Term = (:- Reexport),
+            reexport_directive(Reexport)
+        ->  nb_setarg(6, State, true),
+            fail
         ;   Term = (:- use_foreign_library(Lib)),
             nonvar(Lib),
             arg(2, State, M),
@@ -584,7 +599,11 @@ exports_(File, Module, Exports, Meta, Public) :-
     arg(2, State, Module),
     arg(3, State, Exports),
     arg(4, State, Meta),
-    arg(5, State, Public).
+    arg(5, State, Public),
+    arg(6, State, Reexport).
+
+reexport_directive(reexport(_)).
+reexport_directive(reexport(_,_)).
 
 export_pi(Var) -->
     { var(Var) },
