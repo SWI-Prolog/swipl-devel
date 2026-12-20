@@ -642,6 +642,9 @@ load_qq_and_retry(_Pos, Syntax, Module, Context, _Stream, _Term, _Options) :-
 
 prolog:quasi_quotation_syntax(html,       library(http/html_write)).
 prolog:quasi_quotation_syntax(javascript, library(http/js_write)).
+prolog:quasi_quotation_syntax(string,     library(strings)).
+prolog:quasi_quotation_syntax(json,       library(json)).
+prolog:quasi_quotation_syntax(graphql,    library(http/graphql)).
 
 
 %!  prolog_file_directives(+Input, -Directives, +Options) is det.
