@@ -105,14 +105,20 @@ broken(G, Limits) :-
             ), Limits).
 
 %   Interrupt computing p/1 by a signal from another thread, after a
-%   number of spins that varies with I.
+%   number of spins that varies with I.  The thread waits for `go`,
+%   which we send inside catch/3, so the signal cannot arrive before
+%   we are ready to catch it.
 
 signal_round(Me, I, R) :-
     abolish_private_tables,
     Spins is I*10,
-    thread_create(( spin(Spins), thread_signal(Me, throw(cut_off)) ),
+    thread_create(( thread_get_message(go),
+                    spin(Spins),
+                    thread_signal(Me, throw(cut_off))
+                  ),
                   Id, []),
-    catch(( findall(X, p(X), _),
+    catch(( thread_send_message(Id, go),
+            findall(X, p(X), _),
             thread_get_message(no_such_message) % wait for the signal
           ), cut_off, true),
     thread_join(Id, _),
