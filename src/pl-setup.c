@@ -1760,6 +1760,12 @@ freeStacks(DECL_LD)
     LD->gc.remembered.size = 0;
     LD->gc.remembered.count = 0;
   }
+  if ( LD->gc.gen_roots.addrs )		/* see gen_roots_to_term_refs() */
+  { free(LD->gc.gen_roots.addrs);
+    LD->gc.gen_roots.addrs = NULL;
+    LD->gc.gen_roots.size = 0;
+    LD->gc.gen_roots.count = 0;
+  }
 }
 
 
