@@ -3392,7 +3392,7 @@ get_quasi_quotation(term_t t, unsigned char **here, unsigned char *ein,
 		    ReadData _PL_rd)
 { unsigned char *in, *start = *here;
 
-  for(in=start+1; in <= ein; in++)	/* the | of |} must be in the text */
+  for(in=start+1; in < ein; in++)	/* the | of |} must be in the text */
   { if ( in[0] == '}' &&
 	 in[-1] == '|' )
     { *here = in+1;			/* after } */
