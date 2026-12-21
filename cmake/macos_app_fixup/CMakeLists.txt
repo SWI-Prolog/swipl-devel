@@ -36,6 +36,7 @@ if(BUILD_MACOS_BUNDLE)
   # fixup script which has to see the combined tree (framework + app)
   # to rewrite cross-component install_names.
   set(component_pkg ${CMAKE_BINARY_DIR}/swipl-component.pkg)
+  set(component_plist ${CMAKE_BINARY_DIR}/swipl-component.plist)
   if(MACOS_UNIVERSAL_BINARY)
     # CMAKE_SYSTEM_PROCESSOR only reflects the build host; for a fat
     # build the pkg ships binaries for both arm64 and x86_64.
@@ -92,8 +93,12 @@ if(BUILD_MACOS_BUNDLE)
     COMMAND ${CMAKE_COMMAND} -E rm -f
             ${CMAKE_INSTALL_PREFIX}/Readme.html
             ${CMAKE_INSTALL_PREFIX}/License.html
+    COMMAND sh ${CMAKE_SOURCE_DIR}/scripts/macosx_component_plist.sh
+            ${CMAKE_INSTALL_PREFIX}
+            ${component_plist}
     COMMAND /usr/bin/pkgbuild
             --root ${CMAKE_INSTALL_PREFIX}
+            --component-plist ${component_plist}
             --install-location /
             --identifier org.swi-prolog.swipl-win.pkg
             --version ${SWIPL_VERSION_STRING}
