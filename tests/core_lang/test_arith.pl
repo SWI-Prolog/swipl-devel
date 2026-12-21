@@ -1195,8 +1195,8 @@ test(cmp_cond, L == [lt,eq,gt,lt]) :-
 
 % A variable rounding mode is compiled to A_ROUNDTOWARDS_V
 
-test(roundtoward_var,			% WASM has no rounding modes
-     condition(\+ current_prolog_flag(emscripten, true))) :-
+test(roundtoward_var,
+     condition(rounding_modes)) :-
 	round_var(to_positive, P),
 	round_var(to_negative, N),
 	P > N.
@@ -1209,6 +1209,18 @@ test(roundtoward_var_type, error(type_error(atom, 1))) :-
 
 round_var(Mode, Y) :-
 	Y is roundtoward(1.0/3, Mode).
+
+%   rounding_modes
+%
+%   True if roundtoward/2 with a constant mode (A_ROUNDTOWARDS_A)
+%   honours the mode.  WASM has no rounding modes and valgrind rounds
+%   SSE floats to nearest, whatever the mode.
+
+rounding_modes :-
+	X = 1.0,
+	P is roundtoward(X/3, to_positive),
+	N is roundtoward(X/3, to_negative),
+	P > N.
 
 cmp_vv(lt, X, Y) :- X < Y.
 cmp_vv(gt, X, Y) :- X > Y.

@@ -50,7 +50,8 @@ thread_property_race :-
 :- begin_tests(thread_property_race).
 
 test(detached) :-
-	thread_create(forall(between(1, 20000, _),
+	detached_count(N),
+	thread_create(forall(between(1, N, _),
 			     thread_create(true, _, [detached(true)])),
 		      C, []),
 	enum(4000, _),
@@ -67,6 +68,17 @@ test(engines) :-
 	assertion(Status == true).
 
 :- end_tests(thread_property_race).
+
+%   detached_count(-N)
+%
+%   Valgrind supports at most 500 threads by default.  As it runs one
+%   thread at a time, the detached threads may all be alive.
+
+detached_count(N) :-
+	(   current_prolog_flag(valgrind, true)
+	->  N = 400
+	;   N = 20000
+	).
 
 enum(N, P) :-
 	forall(between(1, N, _),

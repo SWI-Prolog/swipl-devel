@@ -63,9 +63,23 @@ tagc(N) :-
 	thread_join(Id, Status),
 	Status == exception(stop).
 
+%   call_loop
+%
+%   Do callbacks until signalled.  sleep(0) every 1000 iterations
+%   yields the CPU: valgrind runs one thread at a time and this thread
+%   may otherwise starve the main thread.
+
 call_loop :-
+	call_loop(1).
+
+call_loop(I) :-
 	sig_atomic(member(x, [a,b,c,d,x])),
-	call_loop.
+	(   I mod 1000 =:= 0
+	->  sleep(0)
+	;   true
+	),
+	I2 is I+1,
+	call_loop(I2).
 
 graph :-
 	pce_dispatch([]),

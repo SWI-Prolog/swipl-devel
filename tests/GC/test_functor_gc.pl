@@ -193,11 +193,15 @@ join(T) :-
     thread_join(T, Status),
     assertion(Status == true).
 
+%   sleep(0) yields the CPU: valgrind runs one thread at a time and
+%   this loop never blocks, so it may otherwise starve the others.
+
 agc_loop :-
     thread_self(Me),
     (   thread_get_message(Me, done, [timeout(0)])
     ->  true
     ;   garbage_collect_atoms,
+        sleep(0),
         agc_loop
     ).
 

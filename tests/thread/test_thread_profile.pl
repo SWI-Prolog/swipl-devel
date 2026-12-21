@@ -49,7 +49,14 @@ test_thread_profile :-
 
 :- begin_tests(thread_profile).
 
-test(profiler_samples, true(Samples > 0)) :-
+% Under valgrind, a profiled thread gets no samples if there are many
+% other threads, such as when running the whole test suite.  Natively
+% it gets its samples, so we assume valgrind does not forward SIGPROF
+% the way it is forwarded natively.
+
+test(profiler_samples, [ condition(\+ current_prolog_flag(valgrind, true)),
+                         true(Samples > 0)
+                       ]) :-
     thread_self(Me),
     thread_create(send_samples(Me), Id),
     thread_get_message(samples(Samples)),

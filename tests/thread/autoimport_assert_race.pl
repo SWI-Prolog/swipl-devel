@@ -125,7 +125,9 @@ result(I, Result) :-
 
 %   barrier(+Round)
 %
-%   Let both threads start round Round at the same time.
+%   Let both threads start round Round at the same time.  sleep(0)
+%   yields the CPU: valgrind runs one thread at a time and a spinning
+%   thread may otherwise starve the other.
 
 barrier(I) :-
     flag(aiar_arrived, V0, V0+1),
@@ -134,8 +136,11 @@ barrier(I) :-
     ->  true
     ;   repeat,
         flag(aiar_arrived, V, V),
-        V >= Need,
-        !
+        (   V >= Need
+        ->  !
+        ;   sleep(0),
+            fail
+        )
     ).
 
 %   spin(+Max)

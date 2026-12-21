@@ -175,13 +175,26 @@ no_duplicate_temp_loop(snapshot) :-
     ->  true
     ;   flag(illegal_state, C, C+1)
     ),
+    valgrind_yield,
     no_duplicate_temp_loop(snapshot).
 no_duplicate_temp_loop(call) :-
     (   no_duplicate_temp(verify)
     ->  true
     ;   flag(illegal_state, C, C+1)
     ),
+    valgrind_yield,
     no_duplicate_temp_loop(call).
+
+%   valgrind_yield
+%
+%   Yield the CPU under valgrind.  Valgrind runs one thread at a time
+%   and a thread that never blocks may starve the others.
+
+valgrind_yield :-
+    (   current_prolog_flag(valgrind, true)
+    ->  sleep(0)
+    ;   true
+    ).
 
 :- else.
 

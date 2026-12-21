@@ -425,7 +425,19 @@ reader(Q) :-
         include([X]>>(X mod 2 =:= 0), D, E),
         P == D, Qs == E
     ;   ps(_), qs(_),
+        valgrind_yield,
         reader(Q)
+    ).
+
+%   valgrind_yield
+%
+%   Yield the CPU under valgrind.  Valgrind runs one thread at a time
+%   and a thread that never blocks may starve the others.
+
+valgrind_yield :-
+    (   current_prolog_flag(valgrind, true)
+    ->  sleep(0)
+    ;   true
     ).
 
 

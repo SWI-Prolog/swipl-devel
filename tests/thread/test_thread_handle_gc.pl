@@ -57,7 +57,7 @@ test_thread_handle_gc :-
                ]).
 
 test(concurrent, Status == [true,true,true,true,true]) :-
-    N = 1000,
+    spawn_count(N),
     thread_create(spawn(N), W1, []),
     thread_create(spawn(N), W2, []),
     thread_create(enumerate(N), E1, []),
@@ -67,6 +67,17 @@ test(concurrent, Status == [true,true,true,true,true]) :-
     garbage_collect_atoms.
 
 :- end_tests(thread_handle_gc).
+
+%   spawn_count(-N)
+%
+%   Valgrind supports at most 500 threads by default and the threads
+%   we create may live long as valgrind runs one thread at a time.
+
+spawn_count(N) :-
+    (   current_prolog_flag(valgrind, true)
+    ->  N = 200
+    ;   N = 1000
+    ).
 
 % The threads are never joined, so their C stacks remain allocated
 % until atom-GC reclaims the handles.  Use small stacks to avoid running

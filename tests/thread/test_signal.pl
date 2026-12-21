@@ -45,6 +45,12 @@ processed.
 @see Commit ca2af3256187464e305b6d2325ced0405cb713eb
 */
 
+%   Skipped under valgrind: its scheduler may let the tight loops below
+%   starve the main thread for minutes in each round.
+
+test_signal :-
+	current_prolog_flag(valgrind, true),
+	!.
 test_signal :-
 	test_signal(true, 1000).
 

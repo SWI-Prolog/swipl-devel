@@ -261,8 +261,12 @@ module_op(9, M, _) :- catch(call(M:mgc_undefined),
 gc_loop :-
     catch(gc_loop_, stop, true).
 
+%   sleep(0) yields the CPU: valgrind runs one thread at a time and
+%   this loop never blocks, so it may otherwise starve the others.
+
 gc_loop_ :-
     garbage_collect_clauses,
+    sleep(0),
     gc_loop_.
 
 %   Procedure and module GC require the flag gc_code to be `module`.

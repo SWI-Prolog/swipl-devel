@@ -102,7 +102,8 @@ wait_completed(_).
 
 detach_completed :-
 	findall(T, thread_property(T, status(_)), Before),
-	forall(between(1, 500, _),
+	detach_count(N),
+	forall(between(1, N, _),
 	       ( thread_create(true, T, []),
 		 thread_detach(T)
 	       )),
@@ -110,6 +111,17 @@ detach_completed :-
 	wait_completed(T1),
 	thread_detach(T1),
 	wait_threads(Before, 100).
+
+%   detach_count(-N)
+%
+%   Valgrind supports at most 500 threads by default.  As it runs one
+%   thread at a time, the detached threads may all be alive.
+
+detach_count(N) :-
+	(   current_prolog_flag(valgrind, true)
+	->  N = 200
+	;   N = 500
+	).
 
 wait_threads(Before, N) :-
 	findall(T, thread_property(T, status(_)), Now),

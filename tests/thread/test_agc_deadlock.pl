@@ -67,8 +67,20 @@ join(Thread) :-
 sender(Client) :-
     numlist(1, 1000, L),
     maplist(atom_concat(x), L, Message),
-    forall(between(1, 50000, _), thread_send_message(Client, Message)),
+    messages(Count),
+    forall(between(1, Count, _), thread_send_message(Client, Message)),
     thread_send_message(Client, done).
+
+%   messages(-Count)
+%
+%   Number of messages to send.  Under valgrind, 50,000 messages take
+%   15 minutes.
+
+messages(Count) :-
+    (   current_prolog_flag(valgrind, true)
+    ->  Count = 5000
+    ;   Count = 50000
+    ).
 
 receiver :-
     receive(_).
@@ -80,11 +92,22 @@ receive([H|T]) :-
     ;   receive(T)
     ).
 
+%   agc
+%
+%   Create atoms until aborted.  sleep(0) every 100 atoms yields the
+%   CPU: valgrind runs one thread at a time and these threads may
+%   otherwise starve the sender and receiver.
+
 agc :-
     thread_self(Me),
     thread_property(Me, id(Id)),
     atom_concat(a, Id, Prefix),
     forall(between(1, infinite, X),
-           atom_concat(Prefix, X, _)).
+           (   atom_concat(Prefix, X, _),
+               (   X mod 100 =:= 0
+               ->  sleep(0)
+               ;   true
+               )
+           )).
 
 

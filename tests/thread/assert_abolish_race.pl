@@ -166,7 +166,9 @@ abolish_import_n(M, N) :-
 %
 %   Busy wait until Flag reaches Min, such that both threads start to
 %   abolish at the same time.  Raises an exception if Flag is negative
-%   (the test is stopped) or after 10 seconds.
+%   (the test is stopped) or after 10 seconds.  sleep(0) yields the
+%   CPU: valgrind runs one thread at a time and a spinning thread may
+%   otherwise starve the others.
 
 wait_flag(Flag, Min) :-
 	get_time(T0),
@@ -180,5 +182,6 @@ wait_flag(Flag, Min) :-
 	  ;   get_time(Now),
 	      Now > Deadline
 	  ->  throw(timeout(Flag, Min))
-	  ;   fail
+	  ;   sleep(0),
+	      fail
 	  ).

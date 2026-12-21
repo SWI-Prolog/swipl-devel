@@ -64,9 +64,13 @@ test_clean_local(N) :-
     garbage_collect_clauses,
     mem(final).
 
+%   sleep(0) yields the CPU: valgrind runs one thread at a time and
+%   this loop never blocks, so it may otherwise starve the others.
+
 collector:-
     repeat,
     garbage_collect_clauses,
+    sleep(0),
     fail.
 
 clause_maker(_) :-
