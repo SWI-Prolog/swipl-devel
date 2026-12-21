@@ -3864,11 +3864,19 @@ static vmi_instr jmp_table[] =
 					goto helper_ ## n;
 #define _SOLUTION_RETURN		return
 
+/* On WASM, fetch the opcode at the end of each instruction.  Sharing
+   the fetch would give the switch two entry points (NEXT_INSTRUCTION
+   and D_BREAK), causing an extra loop and stack check for every VMI. */
+#if VMCODE_IS_ADDRESS || O_WASM_SWITCH
+#define _NEXT_INSTRUCTION		DbgPrintInstruction(FR, PC); \
+					_VMI_GOTO_CODE(*PC++)
+#else
+#define _NEXT_INSTRUCTION		goto next_instruction
+#endif
+
 #if VMCODE_IS_ADDRESS
 
 #define _VMI_DECLARATION(Name,f,na,a)	Name ## _LBL:
-#define _NEXT_INSTRUCTION		DbgPrintInstruction(FR, PC); \
-					_VMI_GOTO_CODE(*PC++)
 #define _VMI_GOTO(n)			goto n ## _LBL
 #define _VMI_GOTO_CODE(c)		goto *code2ptr(void *, c)
 #undef SEPARATE_VMI1
@@ -3893,9 +3901,8 @@ static vmi_instr jmp_table[] =
 #endif
 
 #define _VMI_DECLARATION(Name,f,na,a)	case Name: case_ ## Name: UNUSED_LABEL
-#define _NEXT_INSTRUCTION		goto next_instruction
 #define _VMI_GOTO(n)			goto case_ ## n
-#define _VMI_GOTO_CODE(c)		thiscode = (c); goto resumebreak;
+#define _VMI_GOTO_CODE(c)		thiscode = (c); goto dispatch
 
 #endif /* VMCODE_IS_ADDRESS */
 #endif /* O_VMI_FUNCTIONS */
@@ -4145,11 +4152,13 @@ initialised properly.
   }
 #else /* O_VMI_FUNCTIONS */
 #if !VMCODE_IS_ADDRESS			/* no goto *ptr; use a switch */
+#if !O_WASM_SWITCH
 next_instruction:
   DbgPrintInstruction(FR, PC);
   thiscode = *PC++;
-#ifdef O_DEBUGGER
-resumebreak:
+#endif
+#if O_WASM_SWITCH || defined(O_DEBUGGER)
+dispatch:
 #endif
   switch( thiscode )
 #endif

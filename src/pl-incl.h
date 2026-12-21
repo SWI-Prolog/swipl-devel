@@ -360,6 +360,10 @@ these need more than word alignment.
 #define VMCODE_IS_ADDRESS	1
 #endif
 
+#if defined(__EMSCRIPTEN__) && !O_VMI_FUNCTIONS && !VMCODE_IS_ADDRESS
+#define O_WASM_SWITCH 1
+#endif
+
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 Runtime version.  Uses somewhat less memory and has no tracer.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
@@ -3059,6 +3063,10 @@ typedef struct redir_context
 		*        FAST DISPATCHING	*
 		********************************/
 
+#if VMCODE_IS_ADDRESS || (O_WASM_SWITCH && VMI_FUSED_COUNT)
+#define O_VMI_FUSE 1
+#endif
+
 #if VMCODE_IS_ADDRESS
 #define encode(wam) (wam_table[wam])		/* WAM --> internal */
 						/* internal --> WAM */
@@ -3066,7 +3074,21 @@ typedef struct redir_context
 					 dewam_table_offset]))
 #else /* VMCODE_IS_ADDRESS */
 #define encode(wam) (wam)
+#if O_VMI_FUSE
+/* The switch dispatches on the stored opcode.  Code walkers see the
+   original instruction, as with dewam_table.  mkvmi appends the fused
+   opcodes in FOREACH_FUSED_CALL order. */
+extern const code fused_first[VMI_FUSED_COUNT];
+
+static inline code
+decode(code op)
+{ code i = op - (I_HIGHEST - VMI_FUSED_COUNT);
+
+  return i < VMI_FUSED_COUNT ? fused_first[i] : op;
+}
+#else
 #define decode(wam) (wam)
+#endif
 #endif /* VMCODE_IS_ADDRESS */
 
 		/********************************

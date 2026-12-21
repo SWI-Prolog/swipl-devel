@@ -49,8 +49,14 @@ test_d_break :-
 		  ]).
 
 
-% D_BREAK tests fail on signal-free systems. Not sure why yet.
-:- begin_tests(d_break, [sto(rational_trees), condition(current_prolog_flag(signals, true))]).
+% Some signal-free systems fail these tests.  WASM has no signals, but
+% supports breakpoints, including inside fused instructions.
+:- begin_tests(d_break,
+	       [ sto(rational_trees),
+		 condition(( current_prolog_flag(signals, true)
+			   ; current_prolog_flag(emscripten, true)
+			   ))
+	       ]).
 
 %%	break_me(?Instruction)
 %
