@@ -394,7 +394,7 @@ void cleanupTerm(void)
 #endif
 
 #if !defined(HAVE_PL_TTY_SIZE) && \
-    !defined(EMSCRIPTEN) && \
+    !defined(__EMSCRIPTEN__) && \
     defined(HAVE_SYS_IOCTL_H) && \
     (defined(TIOCGSIZE) || defined(TIOCGWINSZ) || defined(HAVE_TGETENT))
 
