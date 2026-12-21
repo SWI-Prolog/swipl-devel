@@ -120,9 +120,8 @@ option(ENGINES
 option(VMI_FUNCTIONS
        "Create a function for each VM instruction"
        ${DEFAULT_VMI_FUNCTIONS})
-# WASM: fused instructions make the VM slower and larger (see
-# src/wasm/README.md)
-if(EMSCRIPTEN)
+# The WASM switch VM benefits from fusion (see src/wasm/README.md).
+if(EMSCRIPTEN AND VMI_FUNCTIONS)
   set(DEFAULT_VMI_FUSE_LEVEL 0)
 else()
   set(DEFAULT_VMI_FUSE_LEVEL max)

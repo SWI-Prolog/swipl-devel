@@ -73,7 +73,7 @@
 #define valHandleP(h)		valTermRef(h)
 
 static void	initVMIMerge(void);
-#if VMCODE_IS_ADDRESS
+#if O_VMI_FUSE
 static void	initFused(void);
 #endif
 static void	cleanupMerge(void);
@@ -200,9 +200,21 @@ separate_vmi(int nop)
 
 #else /* VMCODE_IS_ADDRESS */
 
+#if O_VMI_FUSE
+const code fused_first[VMI_FUSED_COUNT] =
+{
+#define FUSED_FIRST(f, n, a, ...) a,
+  FOREACH_FUSED_CALL(FUSED_FIRST)
+#undef FUSED_FIRST
+};
+#endif
+
 void
 initWamTable(DECL_LD)
 { checkCodeTable();
+#if O_VMI_FUSE
+  initFused();
+#endif
   initSupervisors();
   initVMIMerge();
 }
@@ -2541,7 +2553,7 @@ pushTargetModule(target_module *tm, CompileInfo ci)
  * Loading thus does not pay for predicates that never run.
  */
 
-#if VMCODE_IS_ADDRESS
+#if O_VMI_FUSE
 typedef struct
 { vmi	f;				/* Fused instruction */
   int	count;				/* Instructions in the chain */
@@ -2555,8 +2567,6 @@ static const fused_vmi fused_vmis[] =
 #undef FUSED_ENTRY
   { I_HIGHEST, 0, { 0 } }
 };
-
-#define FUSED_COUNT (sizeof(fused_vmis)/sizeof(fused_vmis[0]) - 1)
 
 /* For each instruction, the chains that start with it, longest first */
 
@@ -2572,7 +2582,7 @@ cmp_fused_length(const void *p1, const void *p2)
 
 static void
 initFused(void)
-{ static const fused_vmi *index[FUSED_COUNT + I_HIGHEST];
+{ static const fused_vmi *index[VMI_FUSED_COUNT + I_HIGHEST];
   size_t n = 0;
 
   for(vmi op = 0; op < I_HIGHEST; op++)
@@ -2669,7 +2679,7 @@ fusedChainLength(code op)
   return 1;
 }
 
-#else /*VMCODE_IS_ADDRESS*/
+#else /*O_VMI_FUSE*/
 
 void
 fuseClauseCodes(Code PC, Code end)
@@ -2688,7 +2698,7 @@ fusedChainLength(code op)
   return 1;
 }
 
-#endif /*VMCODE_IS_ADDRESS*/
+#endif /*O_VMI_FUSE*/
 
 
 		 /*******************************

@@ -8,7 +8,11 @@ version, see https://www.swi-prolog.org/build/WebAssembly.md.
 Using node.js, we  can benchmark from the build directory  in the same
 way as we can benchmark any version.
 
-   node src/swipl.js -O ../bench/run.pl -s 10
+    node src/swipl.js -O ../bench/run.pl -s 10
+
+Omit `-s 10` to run the full iteration counts (`run(1)`).  Use `--csv`
+and add the `time` and `gc` columns for each program.  To check the
+answers instead of timing them, use `--verify`.
 
 To benchmark  inside the browser,  we can  compile the benchmark  to a
 self contained .qlf file using these commands in the `bench` directory:
@@ -57,8 +61,8 @@ By default the WASM version compiles the VM as a single function using
 a `switch`.  `-DWASM_TAIL_CALL=ON` compiles each VM instruction into a
 function that calls the next using a guaranteed tail call
 (`-mtail-call`, requiring Chrome 112, Firefox 121, Safari 18.2 or
-Node 20).  With optimized code, bench/ `run(1)` takes (Emscripten
-4.0.15) relative to the switch:
+Node 20).  Before the switch changes below, bench/ `run(1)` took the
+following times relative to the switch (Emscripten 4.0.15 unless noted):
 
 | Engine                       | Tail calls |
 |------------------------------|-----------:|
@@ -72,27 +76,37 @@ each instruction and is 14 times slower than the switch (Emscripten
 7.0.4).  Label addresses (`goto *p`) are compiled into a switch by
 Clang and make no difference.
 
-Fused instructions (`VMI_FUSE_LEVEL`, see `FUSE()` in pl-vmi.c) do not
-help.  Relative to all fused instructions (`max`), Emscripten 7.0.4,
-Node 24, `-Os`:
+### Switch dispatch and fused instructions
 
-| VMI_FUSE_LEVEL | Optimized | Tiered | .wasm |  brotli |
-|----------------|----------:|-------:|------:|--------:|
-| max            |      100% |   100% | 2.19M |    655K |
-| 4              |      100% |    99% | 2.19M |    655K |
-| 3              |      101% |    99% | 2.18M |    654K |
-| 2              |      104% |   104% | 2.15M |    651K |
-| 1              |      108% |   107% | 2.13M |    648K |
-| 0 (default)    |       98% |    97% | 2.12M |    647K |
+The switch VM uses `VMI_FUSE_LEVEL=max` by default.  Set
+`-DVMI_FUSE_LEVEL=0` for a smaller VM, or `-DVMI_FUSE_LEVEL=max` to
+update a build directory that cached the old default of `0`.
 
-The effect is not monotonic, probably because V8's register allocation
-and code layout for the VM function change with the number of cases.
-Re-measure after changing the VM.
+Previously, `mkvmi` generated switch cases for fused instructions but
+only the address-based VM rewrote clauses to use them.  The switch now
+dispatches on the fused opcode while `decode()` returns the first
+instruction of the chain for the debugger, GC and saved code.  The
+remaining instructions keep their positions and the VM signature does
+not change.  See `FUSE()` in pl-vmi.c and `fuseClauseCodes()` in pl-comp.c.
+
+Fetching the next opcode before jumping to the switch avoids a nested
+loop for resuming a breakpoint.  Inlining the common call path avoids
+another dispatch through the entry point shared with the first call
+of a query.  See `O_WASM_SWITCH` in pl-wam.c and pl-vmi.c.
+
+Compared with 485284f31 on an Apple M1 Max, the median total time for
+all 46 programs including GC fell from 29.855 to 22.277 seconds (-25.4%).
+The geometric mean speedup using the best time per program was 1.33x.
+These measurements used three interleaved runs per build of
+`node src/swipl.js -O ../bench/run.pl --csv` with Node 24.22.3 (default
+tiering) and Emscripten 7.0.4 (`-Os -DNDEBUG`).  The Node `swipl.wasm`
+grew from 1,712,588 to 1,824,543 bytes (+6.5%, without PCRE or utf8proc).
 
 ### Compiler and Emscripten options
 
-Measured with Emscripten 7.0.4 and Node 24, bench/ `run(1)`, best of 3
-per program, geometric mean relative to `-O3 -DNDEBUG` with `-O2` for
+Measured before the switch dispatch changes above, with Emscripten
+7.0.4 and Node 24, bench/ `run(1)`, best of 3 per program, geometric
+mean relative to `-O3 -DNDEBUG` with `-O2` for
 pl-wam.c (the defaults until December 2026).  "Tiered" is a run with
 the baseline compiler enabled, both with `O_VM_REENTER`.  Sizes are of
 src/swipl.wasm.
@@ -102,7 +116,7 @@ src/swipl.wasm.
 | `-O3 -DNDEBUG`, pl-wam.c `-O2`   |      100% |   100% | 2.56M |    715K |
 | `-O3 -DNDEBUG`, pl-wam.c `-Os`   |       94% |    93% | 2.55M |    714K |
 | `-O2 -DNDEBUG`, pl-wam.c `-Os`   |       96% |    97% | 2.52M |    701K |
-| `-Os -DNDEBUG` (default, fused)  |       95% |    95% | 2.19M |    655K |
+| `-Os -DNDEBUG` (default)         |       95% |    95% | 2.19M |    655K |
 | `-Oz -DNDEBUG`, pl-wam.c `-Os`   |      101% |   101% | 2.05M |    624K |
 | `-Oz -DNDEBUG`                   |      124% |   116% | 2.03M |    622K |
 | `-O3`, pl-wam.c `-O2` (assert()) |       96% |    96% | 2.59M |    732K |

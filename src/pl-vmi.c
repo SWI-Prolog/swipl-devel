@@ -2048,6 +2048,25 @@ END_VMI
 		 *	       CALLING		*
 		 *******************************/
 
+/* The first call of a query enters depart_or_retry_continue from
+   outside the dispatch loop.  On WASM, jumping there from every call
+   forces a second dispatch to select the entry into the loop.  Keep
+   the common calls inside the loop, sharing the alerted path. */
+#define DEPART_BODY() \
+	do \
+	{ LD->statistics.inferences++; \
+	  if ( unlikely(LD->alerted) ) \
+	    VMH_GOTO(depart_alerted); \
+	  PC = DEF->codes; \
+	  NEXT_INSTRUCTION; \
+	} while(0)
+
+#if O_WASM_SWITCH && !defined(O_DEBUGLOCAL)
+#define DEPART() DEPART_BODY()
+#else
+#define DEPART() VMH_GOTO(depart_or_retry_continue)
+#endif
+
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 I_CALL forms the normal  code  generated   by  the  compiler for calling
 predicates. The arguments are already written   in the frame starting at
@@ -2070,7 +2089,7 @@ VMI(I_CALL, VIF_BREAK, 1, (CA1_LPROC))
   if ( unlikely(!hasLocalSpace(LOCAL_MARGIN)) )
     VMH_GOTO(normal_call_grow);
 
-  VMH_GOTO(depart_or_retry_continue);
+  DEPART();
 }
 END_VMI
 
@@ -2312,8 +2331,7 @@ VMH(normal_call_grow, 0, (), ())
 END_VMH
 
 VMH(depart_or_retry_continue, 0, (), ())
-{ LD->statistics.inferences++;
-
+{
 #ifdef O_DEBUGLOCAL
 { Word ap = argFrameP(FR, DEF->functor->arity);
   int n;
@@ -2323,11 +2341,7 @@ VMH(depart_or_retry_continue, 0, (), ())
 }
 #endif
 
-  if ( unlikely(LD->alerted) )
-    VMH_GOTO(depart_alerted);
-
-  PC = DEF->codes;
-  NEXT_INSTRUCTION;
+  DEPART_BODY();
 }
 END_VMH
 
@@ -2509,7 +2523,7 @@ VMI(I_DEPART, VIF_BREAK, 1, (CA1_LPROC))
     setFramePredicate(FR, DEF);
     copyFrameArguments(lTop, FR, DEF->functor->arity);
 
-    VMH_GOTO(depart_or_retry_continue);
+    DEPART();
   }
 
   NFR = lTop;
@@ -3031,7 +3045,7 @@ VMI(I_LCALL, 0, 1, (CA1_LPROC))
     setLocal(FR, FR_HIDE_CHILDS);
 
   setFramePredicate(FR, DEF);
-  VMH_GOTO(depart_or_retry_continue);
+  DEPART();
 }
 END_VMI
 
@@ -3044,7 +3058,7 @@ VMI(I_TCALL, 0, 0, ())
   if ( ison(DEF, HIDE_CHILDS) )
     setLocal(FR, FR_HIDE_CHILDS);
 
-  VMH_GOTO(depart_or_retry_continue);
+  DEPART();
 }
 END_VMI
 

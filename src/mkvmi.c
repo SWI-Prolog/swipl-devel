@@ -647,6 +647,7 @@ emit_vmi_hdr(const char *to)
   PRINT_LIST(FOREACH_VMI_CALL, !vmi_list[i].is_vmh);
   PRINT_LIST(FOREACH_VMH_CALL, vmi_list[i].is_vmh);
 
+  fprintf(out, "#define VMI_FUSED_COUNT %d\n", fuse_count);
   fprintf(out, "#define FUSED_MAX_CHAIN %d\n", MAX_CHAIN);
   fprintf(out, "#define FOREACH_FUSED_CALL(f)");	/* f(F, Count, A, B, ...) */
   for(i=0; i<vmi_count; i++)
