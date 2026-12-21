@@ -252,6 +252,16 @@ test(true, Result == [true]) :-
           run_state(Exe, [], Result)
         ),
         remove_state(Exe)).
+test(runtime_options, Result == [true]) :-
+    state_output(4, Exe),
+    call_cleanup(
+        ( create_state('input/plain.pl', Exe,
+                       [ '--sigalert=0', '--no-tty', '--quiet',
+                         '-g', echo_true
+                       ]),
+          run_state(Exe, [], Result)
+        ),
+        remove_state(Exe)).
 
 :- end_tests(saved_state).
 

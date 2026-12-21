@@ -1435,6 +1435,7 @@ qsave_options([O|T0], Files, [Option|T]) :-
     split_string(Opt, =, '', [NameS|Rest]),
     split_string(NameS, '-', '', NameParts),
     atomic_list_concat(NameParts, '_', Name),
+    \+ runtime_option(Name),
     qsave_option(Name, OptName, Rest, Value),
     !,
     Option =.. [OptName, Value],
@@ -1448,6 +1449,35 @@ argv_files([H|T], [H|T], Files, Files) :-
     !.
 argv_files([H|T0], T, [H|Files0], Files) :-
     argv_files(T0, T, Files0, Files).
+
+%!  runtime_option(+Name) is semidet.
+%
+%   True when `--Name` is a command line option  that is processed by
+%   the C option parser and only affects the process that compiles the
+%   state, e.g., `--sigalert=0`.  These are not passed to
+%   qsave_program/2.
+
+runtime_option(Name) :-
+    runtime_option_(Name),
+    !.
+runtime_option(Name) :-
+    (   atom_concat(no_, Base, Name)
+    ;   atom_concat(no, Base, Name)
+    ),
+    runtime_option_(Base),
+    !.
+
+runtime_option_(quiet).
+runtime_option_(debug).
+runtime_option_(debug_on_interrupt).
+runtime_option_(signals).
+runtime_option_(sigalert).
+runtime_option_(threads).
+runtime_option_(tty).
+runtime_option_(pldoc).
+runtime_option_(table_space).
+runtime_option_(shared_table_space).
+runtime_option_(win_app).
 
 %!  qsave_option(+Name, +ValueStrings, -Value) is semidet.
 
