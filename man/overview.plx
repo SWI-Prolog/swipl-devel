@@ -1193,6 +1193,13 @@ qsave_program/2.
 \verb$--${\em option-name}\verb$=$\em{option-value}
 \end{quote}
 
+Command line options that are not related to saved states, such as
+\cmdlineoption{--sigalert}, \cmdlineoption{--no-signals},
+\cmdlineoption{--no-threads}, \cmdlineoption{--no-tty} or
+\cmdlineoption{--table-space}, are accepted and apply to the Prolog
+process that compiles the state.  They are not passed to
+qsave_program/2.
+
 For example, to create a stand-alone executable that starts by executing
 \nopredref{main}{0} and for which the source is loaded through
 \file{load.pl}, use the command
