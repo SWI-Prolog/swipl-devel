@@ -2655,6 +2655,27 @@ requested via getenv/2 from Prolog. Functions
     value, or NULL if the variable did not exist.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
+/* RunningOnValgrind() is true if we run under valgrind.  Without
+ * valgrind.h, use that valgrind preloads its vgpreload_* libraries.
+ */
+
+#ifdef HAVE_VALGRIND_VALGRIND_H
+#include <valgrind/valgrind.h>
+#endif
+
+bool
+RunningOnValgrind(void)
+{
+#ifdef RUNNING_ON_VALGRIND
+  return RUNNING_ON_VALGRIND != 0;
+#else
+  const char *s = getenv("LD_PRELOAD");
+
+  return s && strstr(s, "vgpreload");
+#endif
+}
+
+
 size_t
 getenv3(const char *name, char *buf, size_t len)
 {

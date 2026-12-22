@@ -3451,6 +3451,8 @@ initPrologFlags(void)
 #ifdef __SANITIZE_ADDRESS__
   setPrologFlag("asan", FT_BOOL|FF_READONLY, true, 0);
 #endif
+  if ( RunningOnValgrind() )
+    setPrologFlag("valgrind", FT_BOOL|FF_READONLY, true, 0);
 }
 
 

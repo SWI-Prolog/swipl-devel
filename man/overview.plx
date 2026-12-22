@@ -2879,6 +2879,13 @@ flag to \const{true}.  Like most flags, the value is local to a thread
 and inherited by threads it creates.  The flag is read-only and
 \const{false} if the system was built without \const{VALIDATE_API}.
 
+    \prologflagitem{valgrind}{bool}{r}
+Present and \const{true} if Prolog runs under
+\href{https://valgrind.org}{valgrind}.  Valgrind runs one thread at a
+time and its default scheduler may let a thread that does not block
+starve the others.  Tests use this flag to reduce the work of such
+tests.
+
     \prologflagitem{var_prefix}{atom}{rw}
 If \const{false} (default), use standard variable syntax.  Otherwise the
 value is a character and variables must start with this character.  The

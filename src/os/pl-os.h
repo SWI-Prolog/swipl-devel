@@ -174,6 +174,7 @@ int		hasConsole(void);
 
 bool		ChDir(const char *path);
 size_t		getenv3(const char *, char *buf, size_t buflen);
+bool		RunningOnValgrind(void);
 char *		Getenv(const char *, char *buf, size_t buflen);
 int		Setenv(char *name, char *value);
 int		Unsetenv(char *name);

@@ -178,13 +178,6 @@ should not so so
     that calls into a removed DLL.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-#ifdef HAVE_VALGRIND_VALGRIND_H
-#include <valgrind/valgrind.h>
-#endif
-#ifndef RUNNING_ON_VALGRIND
-#define RUNNING_ON_VALGRIND (getenv("VALGRIND_OPTS") != NULL)
-#endif
-
 static bool
 blocked_unload_shared_objects(void)
 { static int vg = -1;
@@ -201,7 +194,7 @@ blocked_unload_shared_objects(void)
     }
 #endif
 
-    if ( RUNNING_ON_VALGRIND )
+    if ( RunningOnValgrind() )
     { vg = true;
       return vg;
     }
