@@ -10453,6 +10453,12 @@ PRED_IMPL("$clause_term_position", 3, clause_term_position, 0)
 	add_node(tail, 2);
 	PC = nextpc;
 	continue;
+      case I_LCALL:			/* last call from lco().  This is */
+      case I_TCALL:			/* followed by the I_DEPART version */
+	if ( loc == nextpc )
+	  return PL_unify_nil(tail);
+	PC = nextpc;
+	continue;
       default:
 	if ( loc == nextpc )
 	{ add_1_if_not_at_end(nextpc, end, tail);
