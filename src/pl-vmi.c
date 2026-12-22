@@ -2683,7 +2683,8 @@ END_VMH
    resuming the profiler. */
 
 VMH(exit_det_error, 0, (), ())
-{ SAVE_REGISTERS(QID);
+{ ARGP = argFrameP(lTop, 0);		/* see I_EXITFACT */
+  SAVE_REGISTERS(QID);
   determinism_error(FR, BFR, ATOM_nondet);
   LOAD_REGISTERS(QID);
   if ( exception_term )
@@ -2697,6 +2698,7 @@ END_VMH
 VMH(exit_watched, 0, (), ())
 { LocalFrame leave = FR;
 
+  ARGP = argFrameP(lTop, 0);		/* see I_EXITFACT */
   FR->clause = NULL;			/* leaveDefinition() destroys clause */
   leaveDefinition(DEF);			/* dynamic pred only */
   lTop = FR;
@@ -2728,11 +2730,17 @@ interception. Second, there should be some room for optimisation here.
 The exit_checking_wakeup is referenced from I_FEXITNDET.   If there is a
 wakeup and our current goal is  deterministic,   we  first pop it (i.e.,
 some sort of last-call optimization).
+
+If the last head argument is a compound, ARGP points after its last
+argument, which is gTop if the compound was just created.  I_ENTER resets
+ARGP, but there is no I_ENTER here.  We must reset ARGP before calling
+anything that may run GC because GC considers ARGP a root.  We only do so
+in the slow paths: here and in exit_det_error and exit_watched.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 VMI(I_EXITFACT, 0, 0, ())
 { if ( unlikely(LD->alerted) )
-  {
+  { ARGP = argFrameP(lTop, 0);
 #if O_DEBUGGER
     if ( debugstatus.debugging )
     { int action;
