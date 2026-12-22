@@ -11,7 +11,7 @@ your environment.
 Hints for using CMake to configure SWI-Prolog are in CMAKE.md.
 
 Installing from source is typically  a  good   idea  on  Linux  and *BSD
-systems. On MacOS it is adviced to   use the binary installer or install
+systems. On MacOS it is advised to   use the binary installer or install
 from  source  using  Macports  or  Homebrew.   The  Windows  version  is
 cross-compiled on a Linux machine  using   MinGW.  We  provide a [Docker
 recipe                                                               for
