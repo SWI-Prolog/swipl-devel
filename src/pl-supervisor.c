@@ -428,6 +428,7 @@ chainPredicateSupervisor(Definition def, Code post)
       freeCodesMem(post);	/* atoms are copied into new buffer */
       codes = allocCodes(entriesBuffer(&buf, code));
       copyCodes(codes, baseBuffer(&buf, code), entriesBuffer(&buf, code));
+      discardBuffer(&buf);
 
       return codes;
     } else
