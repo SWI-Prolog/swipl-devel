@@ -136,6 +136,7 @@ freeCodesDefinition(Definition def, bool do_linger)
 Foreign supervisors.  Creates one of:
 
 DET code:  I_FCALLDETVA
+LIGHT:     S_LIGHT
 DET code:  I_FOPEN,     I_FCALLDETVA|I_FCALLDET<N>,   I_FEXITDET
 NDET code: I_FOPENNDET, I_FCALLNDETVA|I_FCALLNDET<N>, I_FEXITNDET, I_FREDO
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
@@ -155,7 +156,7 @@ createForeignSupervisor(Definition def, Func f)
 
     if ( ison(def, P_VARARG) )
     { codes = allocCodes(2);
-      codes[0] = encode(I_FCALLDETVA);
+      codes[0] = encode(ison(def, P_LIGHT) ? S_LIGHT : I_FCALLDETVA);
       codes[1] = ptr2code(f);
     } else
     { codes = allocCodes(3);

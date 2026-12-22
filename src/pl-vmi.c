@@ -2182,9 +2182,10 @@ END_VMH
 I_CALLLIGHT: call a light foreign predicate (P_LIGHT, see PL_FA_LIGHT).
 
 If the engine is not alerted (no debugger, profiler, coverage, signals,
-pending wakeup, ...) and  the  predicate  is   still  a  light  VARARGS
-foreign predicate, call it without creating a  local frame. Otherwise
-behave as I_CALL.
+pending wakeup, ...) and  the  supervisor  still  starts with S_LIGHT,
+call the predicate without creating a  local frame. Otherwise behave as
+I_CALL.  Wrapping, redefinition and a  local   definition  replace  the
+S_LIGHT supervisor, so the opcode check is enough.
 
 The arguments are  pushed  at  lTop.  We   use  the  same  setup  as
 callBreakHook() to make GC and stack shifts  safe: next_environment is
@@ -2200,9 +2201,10 @@ VMI(I_CALLLIGHT, VIF_BREAK, 1, (CA1_LPROC))
 { Procedure proc = code2ptr(Procedure, *PC);
   Definition def = proc->definition;
 
-  if ( unlikely(LD->alerted || isoff(def, P_LIGHT) ||
-		def->codes[0] != encode(I_FCALLDETVA)) )
+  if ( unlikely(LD->alerted ||
+		def->codes[0] != encode(S_LIGHT)) )
     VMI_GOTO(I_CALL);
+  DEBUG(CHK_SECURE, assert(ison(def, P_LIGHT)));
 
   typedef foreign_t (*va_func)(term_t av, size_t ac, control_t ctx);
   va_func f = code2ptr(va_func, def->codes[1]);
@@ -5622,6 +5624,17 @@ NO_VMI(I_FOPEN, 0, 0, ())
 }
 END_VMI
 #endif
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+S_LIGHT: Supervisor of a light VARARGS deterministic foreign predicate.
+Same body as I_FCALLDETVA.  The distinct opcode lets I_CALLLIGHT decide
+with a single compare that the predicate is still light and unwrapped.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+VMI(S_LIGHT, 0, 1, (CA1_FOREIGN))
+{ VMI_GOTO(I_FCALLDETVA);
+}
+END_VMI
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 I_FCALLDETVA:  Call  deterministic  foreign    function  using  P_VARARG

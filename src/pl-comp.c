@@ -4409,10 +4409,10 @@ callatmv(code call)
 
 
 /* True if a call to proc can be compiled to I_CALLLIGHT, which checks
-   at runtime that the predicate is still light.  If proc is not yet
-   defined, the first call is likely to import it from `system`; after
-   that, I_CALLLIGHT finds the light system definition.  If the flag
-   vmi_builtin is false, we compile normal calls.
+   at runtime that the supervisor still starts with S_LIGHT.  If proc is
+   not yet defined, the first call is likely to import it from `system`;
+   after that, I_CALLLIGHT finds the light system definition.  If the
+   flag vmi_builtin is false, we compile normal calls.
 */
 
 static bool
@@ -9464,6 +9464,7 @@ vm_list(Code start, Code end)
 	case I_FEXITDET:
 	case I_FEXITNDET:
 	case I_FCALLDETVA:
+	case S_LIGHT:
 	case I_FREDO:
 	case S_TRUSTME:
 	case S_LIST:

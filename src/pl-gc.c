@@ -1437,6 +1437,7 @@ clearUninitialisedVarsFrame(LocalFrame fr, Code PC)
 	case I_FEXITDET:
 	case I_FEXITNDET:
 	case I_FCALLDETVA:
+	case S_LIGHT:
 	case I_FREDO:
 	case S_TRUSTME:
 	case S_LIST:
@@ -2093,6 +2094,7 @@ walk_and_mark(DECL_LD walk_state *state, Code PC, code end)
       case I_EXITQUERY:
       case I_EXITFACT:
       case I_FCALLDETVA:
+      case S_LIGHT:
       case I_FEXITDET:
       case I_FEXITNDET:
       case S_TRUSTME:			/* Consider supervisor handling! */

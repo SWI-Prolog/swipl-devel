@@ -31,8 +31,10 @@ frame, saving 49 instructions per call.
     The Prolog flag `vmi_builtin` (false in debug mode) disables this.
   - **Runtime gate.**  I_CALLLIGHT continues as I_CALL if
     `LD->alerted` is set (debugger, profiler, signals, wakeup, limits,
-    ...), if the definition is not P_LIGHT (e.g., redefined locally) or
-    if `codes[0]` is not I_FCALLDETVA (wrapped, locked supervisor).
+    ...) or if `codes[0]` is not S_LIGHT.  Light VARARGS predicates get
+    an S_LIGHT supervisor (same body as I_FCALLDETVA).  Wrapping,
+    redefinition and a local definition replace that supervisor, so the
+    opcode check replaces the old P_LIGHT and I_FCALLDETVA tests.
   - **GC and shift safety.**  This reuses the mechanism of the break
     hook: `LD->query->next_environment` points at the pushed
     arguments, the registers are saved with ARGP past the arguments,
@@ -136,6 +138,16 @@ Bench suite (103 predicates): -0.32% instructions (geometric mean),
 I_CALLLIGHT itself costs about 74 instructions, about 40 of which make
 the call GC-safe (next_environment, FLI frame, register save/load).
 
+S_LIGHT (2026-12-22, `build.check-native`, Apple M1 Max, VMI_FUNCTIONS,
+-O3 -march=native): the I_CALLLIGHT gate dropped the `P_LIGHT` load and
+bit test.  On ARM64 that is two instructions (`ldrb` + `tbz`);
+`instr_S_LIGHT` is a single branch to `instr_I_FCALLDETVA`.  CPU times
+of the light-call loops (5e6 iterations, best of 7) stayed within noise
+of the pre-S_LIGHT run, e.g. `compare/3` on integers 0.110 s either
+way and `succ/2` 0.065 s.  That matches the survey note that removing
+a few VMI instructions does not show in timings unless it breaks a
+stall.
+
 ## 5. Rejected
 
   - **Forbidding GC and shifts during a light call** would save about
@@ -156,5 +168,3 @@ the call GC-safe (next_environment, FLI frame, register save/load).
 
   - Public `PL_FA_LIGHT` for user foreign predicates (old calling
     convention; would need an arity switch).
-  - A separate supervisor opcode for light predicates would make the
-    gate a single compare (~3 instructions).

@@ -155,4 +155,9 @@ dc(X, Y, O) :- compare(O, X, Y).
 test(decompile, Body == compare(O, X, Y)) :-
     clause(dc(X, Y, O), Body).
 
+% Light VARARGS predicates use the S_LIGHT supervisor.
+
+test(supervisor, I = s_light(_)) :-
+    '$fetch_vm'(system:succ/2, 0, _, I).
+
 :- end_tests(light_call).
