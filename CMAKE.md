@@ -224,7 +224,7 @@ explicitly as indicated above.
 
 Cross  building  for  Windows  is  supported    by  means  of  a  Docker
 specification that can be found at the  location below. We advice to use
-the docker. Of course you can  use   the  recipies  in the Dockerfile to
+the docker. Of course you can  use   the  recipes  in the Dockerfile to
 perform the process on your host Linux system.
 
     https://github.com/SWI-Prolog/docker-swipl-build-mingw
