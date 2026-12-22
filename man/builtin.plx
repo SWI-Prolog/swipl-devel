@@ -3838,10 +3838,11 @@ option \cmdlineoption{--no-signals} is specified:
     \definition{int}
 Prompts the user, allowing to inspect the current state of the process
 and start the tracer.
-    \definition{usr2}
+    \definition{urg}
 Bound to an empty signal handler used to make blocking system calls
 return.  This allows thread_signal/2 to interrupt threads blocked in
-a system call.  See also prolog_alert_signal/2.
+a system call.  See also prolog_alert_signal/2 and
+\cmdlineoption{--sigalert}.
     \definition{pipe}
 Ignored.
     \definition{hup, term, abrt, quit}
@@ -3862,7 +3863,8 @@ is the currently defined handler (see on_signal/3).
     \predicate{prolog_alert_signal}{2}{?Old, +New}
 Query or set the signal used to unblock blocking system calls on
 Unix(-like) systems and process pending Prolog signals. The default is
-\const{SIGUSR2}. See also \cmdlineoption{--sigalert}.  \arg{New} can
+\const{SIGURG} (\const{SIGUSR2} if \const{SIGURG} does not exist).
+See also \cmdlineoption{--sigalert}.  \arg{New} can
 be a signal name or number.  See on_signal/3 for how the Prolog signal
 name is defined.  The \arg{Old} argument is unified to the signal name
 if known and the number otherwise.  Notably the value 0 (zero)

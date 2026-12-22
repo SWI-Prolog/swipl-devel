@@ -5729,22 +5729,27 @@ On Unix systems, SWI-Prolog installs handlers for the following
 signals:
 
 \begin{description}
-    \item[SIGUSR2] has an empty signal handler.   This signal is
+    \item[SIGURG] has an empty signal handler.   This signal is
     sent to a thread after sending a thread-signal (see
     thread_signal/2).  It causes blocking system calls to return
     with \const{EINTR}, which gives them the opportunity to react
-    to thread-signals.
+    to thread-signals.  The default action for \const{SIGURG} is
+    to ignore it and it is only raised for out-of-band socket data
+    if the process requested this.  This makes it unlikely to
+    conflict with the embedding system.  Versions up to 11.1.2
+    used \const{SIGUSR2}, which conflicts with, for example, R.
+    The alert signal is changed using \cmdlineoption{--sigalert}.
 
     In some cases the embedded system and SWI-Prolog may both use
-    \const{SIGUSR2} without conflict. If the embedded system redefines
-    \const{SIGUSR2} with a handler that runs quickly and no harm is
+    the alert signal without conflict. If the embedded system redefines
+    it with a handler that runs quickly and no harm is
     done in the embedded system due to spurious wakeup when initiated
     from Prolog, there is no problem.  If SWI-Prolog is initialised
     \emph{after} the embedded system it will call the handler set by
     the embedded system and the same conditions as above apply.
     SWI-Prolog's handler is a simple function only chaining a possibly
     previously registered handler.  SWI-Prolog can handle spurious
-    \const{SIGUSR2} signals.
+    alert signals.
 
     \item[SIGINT] is used by the top level to activate the tracer
     (typically bound to control-C).  The first control-C posts a
@@ -5765,9 +5770,9 @@ signals:
 \end{description}
 
 The \cmdlineoption{--no-signals} option can be used to inhibit all signal
-processing except for \const{SIGUSR2}. The handling of \const{SIGUSR2}
+processing except for the alert signal. The handling of the alert signal
 is vital for dealing with blocking system call in threads. The used
-signal may be changed using the \cmdlineoption{--sigalert=NUM} option or
+signal may be changed using the \cmdlineoption{--sigalert=SIG} option or
 disabled using \verb$--sigalert=0$.
 
 

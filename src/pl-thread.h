@@ -51,7 +51,11 @@
 #endif
 
 #ifndef __WINDOWS__
+#ifdef SIGURG				/* default is ignore and unused */
+#define SIG_ALERT  SIGURG		/* by commonly embedding hosts */
+#else
 #define SIG_ALERT  SIGUSR2
+#endif
 #if HAVE_STDC_THREADS
 /* Use a C11 condition variable to do cross-thread alerting, if signal
  * support is compiled out (!O_SIGNALS) or disabled (--sigalert=0)

@@ -478,14 +478,18 @@ the user's browser on \verb$http://localhost:$\arg{port}. If
 \arg{port} is specified, the server is started at the given port and the
 browser is \emph{not} launched.
 
-    \cmdlineoptionitem{--sigalert=NUM}{}
-Use signal \arg{NUM} (1\ldots{}31) for alerting a thread. This is needed
-to make thread_signal/2, and derived Prolog signal handling act
-immediately when the target thread is blocked on an interruptible
-system call (e.g., sleep/1, read/write to most devices).  The default is
-to use \const{SIGUSR2}.  If \arg{NUM} is 0 (zero), this handler is not
-installed.  See prolog_alert_signal/2 to query or modify this value at
-runtime.
+    \cmdlineoptionitem{--sigalert=SIG}{}
+Use signal \arg{SIG} for alerting a thread. \arg{SIG} is either a
+signal number (1\ldots{}31) or a signal name as used by on_signal/3,
+optionally with the \const{SIG} prefix, e.g., \exam{--sigalert=urg}
+or \exam{--sigalert=SIGUSR2}. This is needed to make thread_signal/2,
+and derived Prolog signal handling act immediately when the target
+thread is blocked on an interruptible system call (e.g., sleep/1,
+read/write to most devices).  The default is to use \const{SIGURG}, a
+signal that is ignored by default and rarely used, or \const{SIGUSR2}
+on systems without \const{SIGURG}.  If \arg{SIG} is 0 (zero), this
+handler is not installed.  See prolog_alert_signal/2 to query or
+modify this value at runtime.
 
     \cmdlineoptionitem{--no-tty}{}
 Unix only.  Switches controlling the terminal for allowing

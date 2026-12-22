@@ -25,6 +25,7 @@ end
 handle SIGPIPE noprint nostop pass
 handle SIGUSR1 noprint nostop pass
 handle SIGUSR2 noprint nostop pass
+handle SIGURG  noprint nostop pass
 handle SIGTERM noprint nostop pass
 
 # Be silent on threads and processes created.

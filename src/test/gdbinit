@@ -6,6 +6,7 @@ set breakpoint pending off
 handle SIGPIPE noprint nostop pass
 handle SIGUSR1 noprint nostop pass
 handle SIGUSR2 noprint nostop pass
+handle SIGURG  noprint nostop pass
 # Boehm-GC signals
 handle SIGPWR  noprint nostop pass
 handle SIGXCPU noprint nostop pass

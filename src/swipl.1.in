@@ -385,11 +385,13 @@ subdirectory will be created if it does not exist.
 Disable handling of signals.  Often used if SWI-Prolog is embedded in
 another application on Unix systems.
 .TP
-.BR \-\-sigalert= "NUM"
-Use
-.I NUM
+.BR \-\-sigalert= "SIG"
+Use signal
+.I SIG
+(a number or a name such as
+.BR urg )
 for unblocking system calls.  Default is
-.BR SIGUSR2 "."
+.BR SIGURG "."
 Using 0 disables installing a signal handler, delaying the delivery
 of thread signals until the blocking system call completes.
 .TP

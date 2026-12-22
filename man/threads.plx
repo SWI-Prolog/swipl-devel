@@ -909,10 +909,10 @@ first opportunity.  Defined opportunities are:
     \item Foreign predicates calling \jargon{blocking system calls}
           should attempt to make these system calls interruptible.
 	  To enable this on POSIX systems, SWI-Prolog sends a
-	  \const{SIGUSR2} to the signalled thread while the handler is
+	  \const{SIGURG} to the signalled thread while the handler is
 	  an empty function.  This causes most blocking system calls
 	  to return with \const{EINTR}. See also the commandline option
-	  \cmdlineoption{--sig-alert}. On Windows, PL_handle_signals()
+	  \cmdlineoption{--sigalert}. On Windows, PL_handle_signals()
 	  is called when the user processes Windows messages.
     \item For some blocking (thread) APIs we use a timed version with
           a 0.25 sec timeout to achieve a \jargon{polling loop}.
