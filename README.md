@@ -18,7 +18,7 @@ refactoring, network configuration,  security,   robotics,  reasoning in
 legal and medical domains,  graph   processing,  machine  learning (ILP,
 PLP), linked data (RDF), mathematical proofs, and much more.
 
-If you are interested in commercial   assistence to make SWI-Prolog work
+If you are interested in commercial   assistance to make SWI-Prolog work
 in   your   organization,   please     contact   [SWI-Prolog   Solutions
 b.v.](https://swi-prolog.com/).
 
