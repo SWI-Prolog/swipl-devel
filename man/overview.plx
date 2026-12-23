@@ -950,6 +950,8 @@ true.
 
 \input{textdebugger.tex}
 
+\input{ddebug.tex}
+
 \section{Loading and running projects}		\label{sec:compilation}
 
 Most Prolog programs are split over multiple files organized in a

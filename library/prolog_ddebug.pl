@@ -997,10 +997,11 @@ waiting(How, State, Goal) :-
 waiting(_, _, Goal) :-
     once(Goal).
 
-%!  epilog:tty_link_hook(+Terminal, +Link, -Label, -Goal, +Options)
-%!      is semidet.
+%   epilog:tty_link_hook(+Terminal, +Link, -Label, -Goal, +Options) is
+%   semidet.
 %
-%   Handle clicking `ddebug:` links in Epilog.
+%   Handle clicking `ddebug:` links in Epilog.  Not a PlDoc comment as this
+%   would add the hook to the manual.
 
 :- multifile
     epilog:tty_link_hook/5.

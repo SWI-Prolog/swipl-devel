@@ -135,12 +135,11 @@ record_proof(Goal, Proof, Options) :-
     ),
     Proof = '$proof'(Plain, M, [], 0, Tip, [], [], 0, 0, Calls).
 
-%!  proof_root(+MaxNodes, +Search, -Root) is det.
+%   proof_root(+MaxNodes, +Search, -Root) is det.
 %
 %   Root is the argument for '$proof_start'/1.  Search is `[]` to only
-%   record the proof.  This term is modified destructively.
-%
-%   @private
+%   record the proof.  This term is modified destructively.  Not a PlDoc
+%   comment as this is only exported for library(prolog_proof_search).
 
 proof_root(MaxNodes, Search, Root) :-
     MaxDepth = 1 000 000 000,
@@ -301,12 +300,11 @@ proof_property(Proof, Property) :-
     arg(10, Proof, Calls),
     proof_info_property(Property, Info, Id, Calls).
 
-%!  proof_info_property(?Property, +Info, +Id, +Calls) is nondet.
+%   proof_info_property(?Property, +Info, +Id, +Calls) is nondet.
 %
 %   Property is a property that follows from the depth and flags in Info,
-%   the number Id of a call and the number of calls it made.
-%
-%   @private
+%   the number Id of a call and the number of calls it made.  Not a PlDoc
+%   comment as this is only exported for library(prolog_proof_search).
 
 proof_info_property(trusted, Info, _, _) :-
     Info /\ 0b001 =\= 0.

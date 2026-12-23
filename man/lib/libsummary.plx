@@ -154,6 +154,12 @@
 \libsummary{prologcoverage}
 \input{summaries.d/prologcoverage.tex}
 
+\libsummary{prolog_ddebug}
+\input{summaries.d/prologddebug.tex}
+
+\libsummary{prolog_diagnose}
+\input{summaries.d/prologdiagnose.tex}
+
 \libsummary{prologdebug}
 \input{summaries.d/prologdebug.tex}
 
@@ -165,6 +171,12 @@
 
 \libsummary{prologjiti}
 \input{summaries.d/prologjiti.tex}
+
+\libsummary{prolog_proof}
+\input{summaries.d/prologproof.tex}
+
+\libsummary{prolog_proof_search}
+\input{summaries.d/prologproofsearch.tex}
 
 \libsummary{prologpack}
 \input{summaries.d/prologpack.tex}

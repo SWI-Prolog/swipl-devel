@@ -608,7 +608,8 @@ SWI-Prolog offers two debuggers.  One is the traditional text console-based
 4-port Prolog tracer and the other is a window-based source level
 debugger. The window-based debugger requires XPCE installed. It operates
 based on the prolog_trace_interception/4 hook and other low-level
-functionality described in \chapref{hack}.
+functionality described in \chapref{hack}.  See \secref{ddebug} for
+finding bugs by looking at the results of goals.
 
 Window-based tracing provides a much better overview due to the eminent
 relation to your source code, a clear list of named variables and their

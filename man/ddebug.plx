@@ -1,0 +1,272 @@
+\section{Declarative debugging}			\label{sec:ddebug}
+
+The tracer (\secref{debugoverview}) shows what Prolog \emph{does}.  The
+user must follow the execution, including backtracking, to find the step
+where it goes wrong.  \jargon{Declarative debugging}, also called
+\jargon{algorithmic debugging}, looks at \emph{results}: this goal has
+this answer, that goal has no answer.  The user tells whether these
+results are correct and Prolog finds the clause that is wrong.  This does
+not require knowing the order in which things happen, but does require
+knowing what the predicates are supposed to compute.
+
+The declarative debugger answers two questions:
+
+\begin{itemize}
+    \item Why does my goal have this answer?  The answer may be wrong or
+	  just surprising.
+    \item Why does my goal not have the answer I expect?
+\end{itemize}
+
+It is started using ddebug/1.  This runs the goal and records how it was
+proved.  Recording typically makes the program two to four times slower.
+There is no need to load the program in a special way or to set spy
+points.
+
+\subsection{Finding the cause of a wrong answer}
+\label{sec:ddebug-wrong}
+
+Consider this faulty program for sorting a list.
+
+\begin{code}
+isort([], []).
+isort([H|T], S) :-
+    isort(T, S0),
+    insert(H, S0, S).
+
+insert(X, [], [X]).
+insert(X, [H|T], [X,H|T]) :-
+    X =< H.
+insert(X, [H|T], [X|T1]) :-
+    X > H,
+    insert(X, T, T1).
+\end{code}
+
+\noindent
+Below we debug a wrong answer.  To save space, the lines that separate
+the goals and those that show the callers of the goal are left out.
+First, ddebug/1 shows the query and the goals that were used to prove it
+as if it were a clause.
+
+\begin{code}
+?- ddebug(isort([2,1,3],L)).
+% Proof of the query.  Clause: isort.pl:2
+isort([2, 1, 3], [2, 2, 3]) :-
+    [1] isort([1, 3], [1, 3]),
+    [2] insert(2, [1, 3], [2, 2, 3]).
+Browsing the query:
+\end{code}
+
+\noindent
+The answer is wrong.  We type \const{w} (wrong).  Prolog now moves to the
+goals of the clause and asks whether these are correct.
+
+\begin{code}
+Browsing the query: % Wrong
+% Proof of goal 1.  Clause: isort.pl:2
+isort([1, 3], [1, 3]) :-
+    [1] isort([3], [3]),
+    [2] insert(1, [3], [1, 3]).
+Is this correct?  (c)orrect, (w)rong, (i)nadmissible call
+Judging goal 1: % Correct
+% Proof of goal 2.  Clause: isort.pl:9
+insert(2, [1, 3], [2, 2, 3]) :-
+    [1] 2>1,
+    [2] insert(2, [3], [2, 3]).
+Is this correct?  (c)orrect, (w)rong, (i)nadmissible call
+Judging goal 2: % Wrong
+% Proof of goal 2.2.  Clause: isort.pl:7
+insert(2, [3], [2, 3]) :-
+    [1] 2=<3.
+Is this correct?  (c)orrect, (w)rong, (i)nadmissible call
+Judging goal 2.2: % Correct
+% Proof of goal 2.  Clause: isort.pl:9
+insert(2, [1, 3], [2, 2, 3]) :-  % wrong
+    [1] 2>1,
+    [2] insert(2, [3], [2, 3]).  % correct
+% Found the bug
+% This goal is wrong, but the goals it depends on are correct.
+Found the bug.  Browsing goal 2: % Quit
+L = [2, 2, 3] .
+\end{code}
+
+\noindent
+Inserting 2 into \exam{[1,3]} is wrong, while inserting 2 into \exam{[3]}
+is correct.  Thus, the clause on line~9 is wrong.  Indeed, the head should
+be \exam{insert(X, [H|T], [H|T1])}.  Note that there are no questions
+about \exam{2>1}: built-in and library predicates are trusted.
+
+Goals are identified by a \jargon{path}.  For example, goal \exam{2.2} is
+the second goal of the clause that was used to prove the second goal of
+the query.
+
+There are three possible judgements:
+
+\begin{description}
+    \definition{Correct}
+The answer is what the predicate is supposed to compute for these
+arguments.
+    \definition{Wrong}
+The answer is wrong.
+    \definition{Inadmissible}
+The goal should not have been called with these arguments, for example,
+because an argument has the wrong type.  In this case the goal itself
+cannot be blamed.  If the goals before it are correct, the clause that
+calls it is wrong.
+\end{description}
+
+\subsection{Finding the cause of a missing answer}
+\label{sec:ddebug-missing}
+
+If there are no (more) answers, there is no proof to look at.  In this
+case the goal is started again to record \emph{all} calls that were made,
+including those that failed, with all their answers.  This also happens
+if the goal raises an exception.  Below we use the correct version of the
+above program, but without the first clause of \nopredref{insert}{3}.
+
+\begin{code}
+?- ddebug(isort([2,1],L)).
+% No more answers
+% Recording all calls
+% All calls and answers of the query.  Predicate: isort.pl:1
+isort([2, 1], _) :-  % failed
+    [1] isort([1], _).  % failed
+Browsing the query: % Wrong
+% All calls and answers of goal 1.  Predicate: isort.pl:1
+isort([1], _) :-  % failed
+    [1] isort([], _),  % 1 answer
+    [2] insert(1, [], _).  % failed
+Should this fail?  (c)orrect, (w)rong, (i)nadmissible call
+Judging goal 1: % Wrong
+% All calls and answers of goal 1.1.  Predicate: isort.pl:1
+isort([], _).  % 1 answer
+% Answers
+    (1) isort([], [])
+Are the answers correct and complete?
+  (c)orrect, (w)rong, (i)nadmissible call
+Judging goal 1.1: % Correct
+% All calls and answers of goal 1.2.  Predicate: isort.pl:6
+insert(1, [], _).  % failed
+Should this fail?  (c)orrect, (w)rong, (i)nadmissible call
+Judging goal 1.2: % Wrong
+% All calls and answers of goal 1.2.  Predicate: isort.pl:6
+insert(1, [], _).  % wrong, failed
+% Found the bug
+% This call is wrong, but the calls it makes are correct.
+% A clause of this predicate is wrong or missing.
+Found the bug.  Browsing goal 1.2: % Quit
+false.
+\end{code}
+
+\noindent
+The goals are now shown as they were called.  Here, \emph{correct} means
+that all answers are correct \emph{and} that no answer is missing.
+
+A proof does not show everything an answer depends on.  Examples are a
+condition of an if-then-else that failed, \exam{\Snot Goal} and findall/3.
+If such a goal may be the cause, \program{ddebug} tells to use the command
+\const{s}.  This records all calls that were made to prove the goal.
+
+\subsection{Browsing}
+\label{sec:ddebug-browse}
+
+There is no need to judge goals.  One can also browse the goals in any
+order to understand an answer.  The commands are single keys.  Type
+\const{?} to get the commands that make sense for the current goal.
+
+\begin{center}
+\begin{tabular}{lp{0.7\linewidth}}
+\hline
+\bf Key & \bf Action \\
+\hline
+\const{c}, \const{w}, \const{i} & Judge the goal as correct, wrong or
+				  inadmissible \\
+\const{u} & Undo the last verdict \\
+Up, \const{k} & Go to the caller \\
+Down, \const{j} & Go to the first goal \\
+Left, \const{h} & Go to the previous goal of the same clause \\
+Right, \const{l} & Go to the next goal of the same clause \\
+\const{1}-\const{9} & Go to the goal with this number \\
+\const{d} & Go to a goal, asking for the number \\
+\const{t} & Go to the query \\
+\const{g} & Show the goals that lead here (backtrace) \\
+\const{/} & Find a goal below this one that contains some text \\
+\const{m} & Show more goals and answers \\
+\const{s} & Show all calls made by this goal, including failed ones \\
+\const{v} & Go to the proof of an answer \\
+\const{V} & Show the variables of the clause \\
+\const{F} & Toggle showing large terms that appear more than once only
+	    once \\
+\const{e} & Edit the source \\
+\const{L} & List the source \\
+\const{n} & Ask for the next answer of the query \\
+\const{b} & Run a nested toplevel \\
+\const{a} & Abort \\
+\const{q} & Quit.  This accepts the answer that is being shown \\
+\hline
+\end{tabular}
+\end{center}
+
+If the program runs in the Epilog terminal, the output has links.  The
+number before a goal goes to this goal, the goal itself opens the source
+where it is called and the verdicts below a question judge the goal.  Use
+Control-click (MacOS: Command-click) to follow a link.
+
+\subsection{What to be aware of}
+\label{sec:ddebug-limits}
+
+\begin{description}
+    \definition{Side effects}
+Goals may be started again, both for finding missing answers and because
+large proofs are only partially kept in memory.  They run in snapshot/1,
+so changes to the database are undone, and output is discarded.  If a
+goal in a proof depends on, for example, reading input or changing a
+global variable, ddebug/1 refuses to run it again.  See replay_hazard/2
+for telling the system about user predicates.  \emph{This check is not
+performed for finding missing answers}: ddebug/1 does run the query again
+after its last answer, unless the option \term{mode}{proof} is used.
+
+    \definition{Trusted predicates}
+Predicates that are defined in C or in a system or library module are
+trusted.  We do not record how they work, but we do record the calls they
+make to user predicates.  For example, the calls made by maplist/3 are its
+goals.
+
+    \definition{Tabling}
+A tabled goal is shown with its answer, but not how this answer was
+derived.  See \chapref{tabling}.
+
+    \definition{Constraints}
+Goals are shown using the values the variables have after completing the
+proof.  Remaining constraints are shown below the goals.
+
+    \definition{Threads and profiling}
+Only the calling thread is recorded.  Recording cannot be combined with
+profiling (\secref{profile}).
+\end{description}
+
+\subsection{Libraries for declarative debugging}
+\label{sec:ddebug-libs}
+
+The declarative debugger consists of several libraries that can be used to
+write other tools for explaining or testing programs:
+
+\begin{description}
+    \definition{\pllib{prolog_ddebug}}
+Provides ddebug/1 and ddebug/2.  See \secref{prologddebug}.
+
+    \definition{\pllib{prolog_proof}}
+Record how an answer was proved.  See record_proof/3 and
+\secref{prologproof}.
+
+    \definition{\pllib{prolog_proof_search}}
+Record all calls and answers.  See record_search/3 and
+\secref{prologproofsearch}.
+
+    \definition{\pllib{prolog_diagnose}}
+Uniform access to the above and finding bugs without a user, where another
+program tells what is correct.  See dd_diagnose/4 and
+\secref{prologdiagnose}.
+\end{description}
+
+The approach is described in ``On Feasibility of Declarative Diagnosis''
+by Wlodek Drabent, \url{https://doi.org/10.4204/EPTCS.385.20}.

@@ -13,6 +13,10 @@ available that build on this infrastructure: a [graphical
 debugger](https://www.swi-prolog.org/gtrace.html) and remote debugging
 in the web interface provided by [SWISH](https://swish.swi-prolog.org/).
 
+If a program gives a wrong answer or no answer, consider the
+[declarative debugger](#ddebug).  This finds the clause that is wrong by
+asking questions about the results of goals.
+
 Reference information to all predicates available for manipulating the
 debugger is in [the debugger section](#debugger).
 

@@ -68,8 +68,12 @@ documented at all.
 \input{prologautotable}
 \input{prologcallcycles}
 \input{prologcoverage}
+\input{prologddebug}
 \input{prologdebug}
+\input{prologdiagnose}
 \input{prologjiti}
+\input{prologproof}
+\input{prologproofsearch}
 \input{prologtrace}
 \input{prologversions}
 \input{prologxref}

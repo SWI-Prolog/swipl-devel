@@ -12365,6 +12365,7 @@ unifies \arg{File} with the current protocol output file.
 
 This section is a reference to the debugger interaction predicates. A
 more use-oriented overview of the debugger is in \secref{debugoverview}.
+See \secref{ddebug} for the declarative debugger.
 
 If you have installed XPCE, you can use the graphical front-end of the
 tracer.  This front-end is installed using the predicate guitracer/0.

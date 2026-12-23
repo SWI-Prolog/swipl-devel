@@ -28,7 +28,7 @@ set(DOC_CORE abstract.tex intro.tex overview.tex builtin.tex module.tex
     foreign.tex wasm.tex runtime.tex hack.tex summary.tex xpce.tex glossary.tex
     ide.tex license.tex threads.tex engines.tex streams.tex
     attvar.tex chr.tex xref.tex bit64.tex dialect.tex extensions.tex ssu.tex
-    tabling.tex packs.tex)
+    tabling.tex packs.tex ddebug.tex)
 if(MULTI_THREADED)
 list(APPEND DOC_CORE profile.tex)
 endif()
@@ -203,7 +203,8 @@ libsdoc(apply dicts error url pairs option optparse ordsets aggregate
         prolog_jiti tables listing strings terms ugraphs portray_text
         increval prolog_debug prolog_trace rbtrees statistics heaps fastrw gensym
         www_browser macros prolog_versions prolog_coverage exceptions
-	tableutil shell prolog_auto_table prolog_call_cycles)
+	tableutil shell prolog_auto_table prolog_call_cycles
+	prolog_ddebug prolog_diagnose prolog_proof prolog_proof_search)
 if(MULTI_THREADED)
   libsdoc(thread_pool thread rwlocks threadutil)
 endif()
