@@ -125,6 +125,12 @@ typedef struct cluster
   bool paired;				/* Suspensions met an answer cluster */
 } cluster;
 
+typedef struct late_delay		/* See add_to_wl_late_delays() */
+{ struct trie  *variant;		/* Table of the goal */
+  trie_node    *answer;			/* Its answer or NULL (negative) */
+  bool		instance;		/* Instance of an answer */
+} late_delay;
+
 typedef struct worklist
 { cluster      *head;			/* answer and dependency clusters */
   cluster      *tail;
@@ -149,7 +155,7 @@ typedef struct worklist
   Definition	predicate;		/* Predicate we are associated with */
 
   buffer	delays;			/* Delayed answers */
-  buffer	pos_undefined;		/* Positive undefined */
+  buffer	late_delays;		/* Propagate at completion (late_delay) */
 } worklist;
 
 
