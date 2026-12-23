@@ -83,6 +83,7 @@ void		freePrologLocalData(PL_local_data_t *ld);
 void		trim_stack(Stack s);
 bool		set_stack_limit(size_t limit);
 const char *	signal_name(int sig);
+int		signal_index(const char *name);
 
 #undef LDFUNC_DECLARATIONS
 

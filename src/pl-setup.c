@@ -221,8 +221,9 @@ initPrologLocalData(DECL_LD)
 SWI-Prolog catches a number of signals:
 
   - SIGINT is caught to allow the user to interrupt normal execution.
-  - SIGUSR2 is caught using an empty handler to break blocking system
-    calls and allow handling of Prolog signals from them.
+  - The alert signal (default SIGUSR2) is caught using an empty
+    handler to break blocking system calls and allow handling of
+    Prolog signals from them.  See --sigalert.
   - SIGTERM, SIGABRT and SIGQUIT are caught to cleanup before killing
     the process again using the same signal.
   - SIGSEGV, SIGILL, SIGBUS and SIGSYS are caught by
@@ -230,7 +231,8 @@ SWI-Prolog catches a number of signals:
   - SIGHUP is caught and causes the process to exit with status 2 after
     cleanup.
 
-If the system is started using --nosignals, only SIGUSR2 is modified.
+If the system is started using --nosignals, only the alert signal is
+modified.
 
 Note that library(time) uses SIGUSR1.
 
@@ -384,7 +386,7 @@ signal_name(int sig)
 }
 
 
-static int
+int
 signal_index(const char *name)
 { struct signame *sn = signames;
   char tmp[12];

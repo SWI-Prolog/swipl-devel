@@ -1199,7 +1199,9 @@ parseCommandLineOptions(int argc0, char **argv0, char **argvleft)
       { char *e;
 	long sig = strtol(optval, &e, 10);
 
-	if ( e > optval && *e == EOS && sig >= 0 && sig < 32 )
+	if ( !(e > optval && *e == EOS) )
+	  sig = signal_index(optval);	/* e.g., urg or SIGURG */
+	if ( sig >= 0 && sig < 32 )
 	  GD->signals.sig_alert = (int) sig;
 	else
 	  return -1;
@@ -1728,7 +1730,7 @@ usage(void)
     "    --tty[=bool]             (Dis)allow tty control\n",
     "    --packs[=bool]           Do (not) attach add-ons\n",
     "    --signals[=bool]         Do (not) modify signal handling\n",
-    "    --sigalert[=num]         Use signal num for alerting threads\n",
+    "    --sigalert[=sig]         Signal (number or name) for alerting threads\n",
     "    --threads[=bool]         Do (not) allow for threads\n",
     "    --debug[=bool]           Do (not) generate debug info\n",
     "    --debug-on-interrupt[=bool] Trap the debugger on interrupt\n",
