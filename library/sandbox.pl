@@ -1020,6 +1020,12 @@ safe_meta(prolog_debug:debug(_Term, Format, Args), Calls) :-
 safe_meta(system:set_prolog_flag(Flag, Value), []) :-
     atom(Flag),
     safe_prolog_flag(Flag, Value).
+safe_meta(system:push_prolog_flag(Flag, Value), []) :-
+    atom(Flag),
+    safe_prolog_flag(Flag, Value).
+safe_meta(system:pop_prolog_flag(Flag), []) :-
+    atom(Flag),
+    safe_prolog_flag(Flag, _).
 safe_meta('$attvar':freeze(_Var,Goal), [Goal]).
 safe_meta(phrase(NT,Xs0,Xs), [Goal]) :- % phrase/2,3 and call_dcg/2,3
     expand_nt(NT,Xs0,Xs,Goal).

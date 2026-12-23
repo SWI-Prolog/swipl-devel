@@ -93,6 +93,16 @@ test(flag, error(permission_error(call, sandboxed, _))) :-
 	safe_goal(set_prolog_flag(threads, false)).
 test(flag) :-
 	safe_goal(set_prolog_flag(double_quotes, chars)).
+test(push_flag) :-
+	safe_goal(( push_prolog_flag(double_quotes, chars),
+		    pop_prolog_flag(double_quotes)
+		  )).
+test(push_flag, error(permission_error(call, sandboxed, _))) :-
+	safe_goal(push_prolog_flag(unknown, fail)).
+test(push_flag, error(permission_error(call, sandboxed, _))) :-
+	safe_goal(push_prolog_flag(_, fail)).
+test(push_flag, error(permission_error(call, sandboxed, _))) :-
+	safe_goal(pop_prolog_flag(unknown)).
 test(portray_goal, error(permission_error(call, sandboxed, _))) :-
 	safe_goal(write_term(a, [portray_goal(shell)])).
 test(portray_goal, error(permission_error(call, sandboxed, _))) :-
