@@ -7038,6 +7038,9 @@ in an exception.  See format/2 for for valid format specifiers.
     \termitem{max_depth}{Integer}
 If the term is nested deeper than \arg{Integer}, print the remainder
 as ellipses (\ldots).  A 0 (zero) value (default) imposes no depth limit.
+Variables, small numbers and atoms and strings of at most 15 characters
+are written rather than replaced by an ellipsis.  This also holds for the
+last element of a list if this is the only element that exceeds the limit.
 This option also delimits the number of printed items in a list.  Example:
 
 \begin{code}
@@ -7215,8 +7218,33 @@ needed for proper tokenization by read_term/3.  Currently, the only
 other value is \const{next_argument}, adding a space after a comma
 used to separate arguments in a term or list.
 
+    \termitem{soft_max_depth}{Integer}
+If the term is nested deeper than \arg{Integer}, write an ellipsis that
+hides the remainder, which the user can expand by clicking the ellipsis.
+The hidden text is subject to \term{max_depth}{Depth}.  If it is deep, it
+contains ellipses for each further \arg{Integer} levels.  For example, the
+toplevel uses \exam{[soft_max_depth(10), max_depth(1000)]}.  A 0 (zero)
+value (default) or a value that is not below \const{max_depth} disables
+this option.
+
+The text is only hidden if the output stream is a terminal that supports
+this, i.e., the Prolog flag \prologflag{ellipsis_term} is \const{true},
+the encoding of the stream supports Unicode and the options
+\term{quoted}{true} and \term{character_escapes}{true} are active.
+Otherwise this option acts as \term{max_depth}{Integer}.  To avoid huge
+output, one ellipsis hides at most about 50,000 characters and one call
+hides at most about 500,000 characters.  What exceeds these limits is
+written as a normal ellipsis.
+
+    \termitem{soft_max_text}{Length}
+As \const{soft_max_depth}, but hides the middle of atoms and strings that
+are longer than \arg{Length} characters.  The text that is shown after
+expanding the ellipsis is subject to \term{max_text}{Max}.  The default is
+-1, which disables this option.
+
     \termitem{truncated}{-Bool}
-If \term{max_depth}{+Depth} and/or \term{max_text}{+Length} is
+If \const{max_depth}, \const{max_text}, \const{soft_max_depth} and/or
+\const{soft_max_text} is
 active and the limit has been exceeded, \arg{Bool} is unified to
 \const{true}. Else it is unified to \const{false}. This option is part
 of PIP-0105.

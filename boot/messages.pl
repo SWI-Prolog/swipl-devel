@@ -336,7 +336,10 @@ iso_message(occurs_check(Var, In)) -->
 
 culprit_write_options(Options) :-
     current_prolog_flag(print_write_options, Options0),
-    Options = [max_depth(10), max_text(100)|Options0].
+    Options = [ soft_max_depth(10), max_depth(100),
+                soft_max_text(100), max_text(10 000)
+              | Options0
+              ].
 
 %!  permission_error(Action, Type, Object)//
 %

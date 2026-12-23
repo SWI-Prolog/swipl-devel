@@ -73,6 +73,8 @@
                        pattern_syntax_solo(boolean),
 		       max_depth(nonneg),
 		       max_text(nonneg),
+		       soft_max_depth(nonneg),
+		       soft_max_text(nonneg),
                        truncated(-boolean),
 		       module(atom),
 		       numbervars(boolean),

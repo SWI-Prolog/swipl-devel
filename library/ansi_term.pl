@@ -40,12 +40,13 @@
             ansi_sgr/2,                 % +Attr, -Sequence
             ansi_get_color/2,           % +Which, -rgb(R,G,B)
             ansi_hyperlink/2,           % +Stream,+Location
-            ansi_hyperlink/3            % +Stream,+URL,+Label
+            ansi_hyperlink/3,           % +Stream,+URL,+Label
+            ansi_hyperlink/4            % +Stream,+URL,+Format,+Args
           ]).
 :- autoload(library(error), [domain_error/2, must_be/2, instantiation_error/1]).
 :- autoload(library(lists), [append/3, selectchk/3]).
 :- autoload(library(utf8), [utf8_codes/3]).
-:- autoload(library(apply), [maplist/2]).
+:- autoload(library(apply), [maplist/2, maplist/3]).
 
 /** <module> Print decorated text to ANSI consoles
 
@@ -68,6 +69,10 @@ The behavior of this library is controlled by two Prolog flags:
     elements of Prolog messages.  The default is `true` if the
     environment identifies a terminal known to support OSC 8
     hyperlinks.
+  - `ellipsis_term`
+    The terminal can expand the ellipses write_term/2 emits for the
+    options soft_max_depth(Depth) and soft_max_text(Length).  The
+    default is `true` in Epilog.
 
 @see    http://en.wikipedia.org/wiki/ANSI_escape_code
 */
@@ -92,17 +97,37 @@ color_term_flag_default(false).
 %   True when Bool tells whether  the  terminal   is  known  to support
 %   OSC 8 hyperlinks.  There is  no   escape  sequence  to ask whether a
 %   terminal supports them, so we  recognise   the  terminal  from the
-%   environment variables it sets.  A multiplexer (tmux, screen) hides
-%   the terminal it runs in and only  passes hyperlinks on if configured
-%   to do so, so we do not enable them inside one.
+%   environment variables it sets.
 
 hyperlink_term_flag_default(true) :-
-    color_term_flag_default(true),
-    \+ getenv('TMUX', _),
-    \+ getenv('STY', _),
+    direct_color_term,
     osc8_terminal,
     !.
 hyperlink_term_flag_default(false).
+
+%!  ellipsis_term_flag_default(-Bool) is det.
+%
+%   True when Bool tells whether the terminal can expand ellipses.  Only
+%   Epilog after version 11.1.2 does so.
+
+ellipsis_term_flag_default(true) :-
+    direct_color_term,
+    getenv('TERM_PROGRAM', 'Epilog'),
+    getenv('TERM_PROGRAM_VERSION', Version),
+    atomic_list_concat(Parts, '.', Version),
+    maplist(atom_number, Parts, Numbers),
+    Numbers @> [11,1,2],
+    !.
+ellipsis_term_flag_default(false).
+
+%   A multiplexer (tmux, screen) hides the  terminal it runs in and only
+%   passes escape sequences it does not  know   if  configured to do so.
+%   Therefore, we do not enable these inside one.
+
+direct_color_term :-
+    color_term_flag_default(true),
+    \+ getenv('TMUX', _),
+    \+ getenv('STY', _).
 
 osc8_terminal :-
     getenv('TERM_PROGRAM', Program),
@@ -146,7 +171,13 @@ init_color_term_flag :-
     create_prolog_flag(hyperlink_term, Hyperlink,
                        [ type(boolean),
                          keep(true)
-                       ]).
+                       ]),
+    ellipsis_term_flag_default(Ellipsis),
+    create_prolog_flag(ellipsis_term, Ellipsis,
+                       [ type(boolean),
+                         keep(true)
+                       ]),
+    '$update_debugger_write_options'.
 
 :- initialization
     init_color_term_flag.
@@ -227,8 +258,8 @@ format_content(Format, Args, HREF) :-
     !,
     format(Format, Args).
 format_content(Format, Args, HREF) :-
-    format(string(Label), Format, Args),
-    ansi_hyperlink(current_output, HREF, Label).
+    current_output(Out),
+    ansi_hyperlink(Out, HREF, Format, Args).
 
 %!  ansi_sgr(+ClassOrAttributes, -Sequence:string) is det.
 %
@@ -614,13 +645,12 @@ prolog:message_line_element(S, url(Location)) :-
 prolog:message_line_element(S, url(URL, Label)) :-
     link_label(Label, Class, Fmt, Args, Ctx),
     !,
-    format(string(Text), Fmt, Args),
     (   ansi_sgr_for(S, Class, Sequence)
     ->  write(S, Sequence),
-        ansi_hyperlink(S, URL, Text),
+        ansi_hyperlink(S, URL, Fmt, Args),
         write(S, '\e[0m'),
         reinstall_message_attrs(S, Ctx)
-    ;   ansi_hyperlink(S, URL, Text)
+    ;   ansi_hyperlink(S, URL, Fmt, Args)
     ).
 prolog:message_line_element(S, url(URL, Label)) :-
     ansi_hyperlink(S, URL, Label).
@@ -725,6 +755,7 @@ class_attrs(Attrs, Attrs).
 
 %!  ansi_hyperlink(+Stream, +Location) is det.
 %!  ansi_hyperlink(+Stream, +Location, +Label) is det.
+%!  ansi_hyperlink(+Stream, +Location, +Format, +Args) is det.
 %
 %   Create a hyperlink for  a  terminal   emulator  using  the ``OSC 8``
 %   escape sequence.  Location is one of
@@ -733,6 +764,10 @@ class_attrs(Attrs, Attrs).
 %     - An atom (interpreted as a file name)
 %     - A term `File:Line`
 %     - A term `File:Line:Column`
+%
+%   The version with four arguments writes the  label using format/3.  As
+%   this writes directly to Stream, ellipses in the label can be expanded.
+%   See the write_term/2 option soft_max_depth(Depth).
 %
 %   There is no official standard for  encoding the `Line` and `Column`.
 %   We emit
@@ -776,6 +811,23 @@ ansi_hyperlink(Stream, Location, Label) =>
         format(Stream, '\e]8;;\e\\', [])
     ;   format(Stream, '~w', [Label])
     ).
+
+ansi_hyperlink(Stream, Location, Format, Args) :-
+    predicate_property(hyperlink(_,_), number_of_clauses(N)),
+    N > 0,
+    !,
+    format(string(Label), Format, Args),
+    ansi_hyperlink(Stream, Location, Label).
+ansi_hyperlink(Stream, Location, Format, Args) :-
+    hyperlink_stream(Stream),
+    location_url(Location, URL),
+    !,
+    setup_call_cleanup(
+        format(Stream, '\e]8;;~w\e\\', [URL]),
+        format(Stream, Format, Args),
+        format(Stream, '\e]8;;\e\\', [])).
+ansi_hyperlink(Stream, _Location, Format, Args) :-
+    format(Stream, Format, Args).
 
 %!  hyperlink_stream(+Stream) is semidet.
 %

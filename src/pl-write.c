@@ -73,7 +73,15 @@ typedef struct
   int   max_depth;			/* depth limit */
   int   depth;				/* current depth */
   int	max_text;			/* Limit length for atoms/strings */
-  bool  truncated;			/* max_depth was exceeded */
+  int	soft_max_depth;			/* Hide what is deeper */
+  int	soft_max_text;			/* Hide text beyond this length */
+  bool  truncated;			/* one of the limits was exceeded */
+  struct				/* See open_ellipsis() */
+  { int		level;			/* nesting of soft ellipses */
+    int		max_depth;		/* current soft depth limit */
+    int64_t	start;			/* where the outermost started */
+    int64_t	total;			/* hidden by completed ones */
+  } soft;
   atom_t integer_format;		/* How to format integers */
   atom_t float_format;			/* How to format floats */
   atom_t spacing;			/* Where to insert spaces */
@@ -89,7 +97,8 @@ typedef struct
 	{ .spacing = ATOM_standard, \
 	  .integer_format = ATOM_int_format_specifier, \
 	  .float_format = ATOM_float_format_specifier, \
-	  .max_text = -1 \
+	  .max_text = -1, \
+	  .soft_max_text = -1 \
 	}
 
 #define W_OP_ARG	1		/* writeTerm() location argument */
@@ -140,7 +149,8 @@ typedef enum
   WF_INFIX_ARG1,			/* after the left arg of an infix op */
   WF_INFIX_BLOCK,			/* after the block of an infix op */
   WF_INFIX_ARG2,			/* after the right arg of an infix op */
-  WF_CANON_ARG				/* f(...): after an argument */
+  WF_CANON_ARG,				/* f(...): after an argument */
+  WF_ELLIPSIS				/* after a term hidden by `...' */
 } wf_kind;
 
 #define WF_SUB 2			/* write the subterm in `sub' */
@@ -163,12 +173,14 @@ typedef struct wframe
   unsigned char	op_type;
   unsigned	kind : 5;		/* wf_kind */
   unsigned	embrace : 1;		/* emit the closing brace */
+  unsigned	space : 1;		/* WF_ELLIPSIS: need a space */
   union
   { int		bclose;			/* WF_BRACKET: closing bracket */
     struct				/* WF_LIST_*, WF_DOT_* */
     { term_t	list;			/* remainder of the list */
       term_t	head;
       size_t	parens;			/* WF_DOT_*: parens to close */
+      size_t	ellipses;		/* WF_LIST_*: open soft ellipses */
     } list;
     struct				/* WF_DICT_* */
     { size_t   *order;			/* order of the pairs */
@@ -187,6 +199,7 @@ typedef struct wframe
 
 #define LDFUNC_DECLARATIONS
 
+static bool	is_short_term(term_t t, const write_options *options);
 static int	writeTerm2(term_t term, int prec,
 			   write_options *options, int flags,
 			   wframe *f, wsub *sub) WUNUSED;
@@ -864,6 +877,161 @@ PutElipsis(bool first, const write_options *options)
 }
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Soft ellipses
+
+A terminal for which the Prolog flag `ellipsis_term` is true can replace
+an ellipsis by the text it stands for.   To that end, what exceeds the
+options soft_max_depth(N) and soft_max_text(N) is written as
+
+    ESC ] 8230 ; <hidden> ESC \ <label> ESC ] 8230 ; ESC \
+
+Here, <label> is what the user sees and is replaced by <hidden>.  8230 is
+the Unicode code point of the ellipsis.   As ESC can not appear in the
+hidden text, an ellipsis inside <hidden> is written as
+
+    SO <hidden> US <label> SI
+
+This keeps the output linear in the size of  the term, regardless of the
+nesting.  Quoted output has no control characters, so these are
+unambiguous.
+
+The hidden text is written before the label by the state machine of
+writeTerm(), i.e., without buffering it or recursion.  Its size may be
+exponential in the depth limit.  Therefore, one ellipsis hides at most
+about MAX_HIDDEN characters and all ellipses of one write MAX_HIDDEN_TOTAL.
+Beyond that we write normal ellipses.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+#define OSC_ELLIPSIS	 "\033]8230;"
+#define OSC_ST		 "\033\\"
+#define SO_OPEN		 0x0e
+#define SO_LABEL	 0x1f
+#define SO_CLOSE	 0x0f
+#define MAX_HIDDEN	 50000
+#define MAX_HIDDEN_TOTAL 500000
+
+static bool
+soft_ellipsis_stream(const write_options *options)
+{ IOSTREAM *s = options->out;
+  bool enabled;
+
+  return ( ison(options, PL_WRT_QUOTED) &&
+	   ison(options, PL_WRT_CHARESCAPES) &&
+	   ison(s, SIO_ISATTY) &&
+	   s->position &&
+	   Scanrepresent(0x2026, s) == 0 &&
+	   Scanrepresent(0x1f600, s) == 0 &&	/* i.e., Unicode */
+	   PL_current_prolog_flag(ATOM_ellipsis_term, PL_BOOL, &enabled) &&
+	   enabled );
+}
+
+/* If we cannot write soft ellipses, the soft limits are the limits */
+
+static void
+init_soft_limits(write_options *options)
+{ int sdepth = options->soft_max_depth;
+  int stext  = options->soft_max_text;
+
+  if ( sdepth <= 0 || (options->max_depth && sdepth >= options->max_depth) )
+    sdepth = 0;
+  if ( stext < 0 || (options->max_text >= 0 && stext >= options->max_text) )
+    stext = -1;
+
+  if ( (sdepth || stext >= 0) && !soft_ellipsis_stream(options) )
+  { if ( sdepth )
+      options->max_depth = sdepth;
+    if ( stext >= 0 )
+      options->max_text = stext;
+    sdepth = 0;
+    stext  = -1;
+  }
+
+  options->soft_max_depth = sdepth;
+  options->soft_max_text  = stext;
+  options->soft.max_depth = sdepth;
+}
+
+/* Number of characters we may still hide.  Can be negative. */
+
+static int64_t
+hidden_room(const write_options *options)
+{ int64_t room = MAX_HIDDEN_TOTAL - options->soft.total;
+
+  if ( room > MAX_HIDDEN )
+    room = MAX_HIDDEN;
+  if ( options->soft.level )
+    room -= options->out->position->charno - options->soft.start;
+
+  return room;
+}
+
+static inline bool
+hidden_full(const write_options *options)
+{ return options->soft.level && hidden_room(options) <= 0;
+}
+
+/* Everything written until close_ellipsis() is hidden.  Preserves lastc,
+ * such that the hidden text has the spaces it needs when it replaces the
+ * label.  While writing hidden text the stream is not a terminal, which
+ * stops portray/1 and friends from emitting escape sequences.
+ */
+
+static bool
+open_ellipsis(write_options *options)
+{ IOSTREAM *s = options->out;
+  int lastc = s->lastc;
+
+  options->truncated = true;
+  if ( options->soft.level == 0 )
+  { TRY(PutString(OSC_ELLIPSIS, s));
+    options->soft.start = s->position->charno;
+    clear(s, SIO_ISATTY);
+  } else
+  { TRY(Putc(SO_OPEN, s));
+  }
+  options->soft.level++;
+  s->lastc = lastc;
+
+  return true;
+}
+
+static bool
+close_ellipsis(write_options *options, const char *prefix)
+{ IOSTREAM *s = options->out;
+  int lastc = s->lastc;
+  bool rc;
+
+  if ( --options->soft.level == 0 )
+  { options->soft.total += s->position->charno - options->soft.start;
+    set(s, SIO_ISATTY);
+    rc = ( PutString(OSC_ST, s) &&
+	   PutString(prefix, s) &&
+	   PutElipsis(false, options) &&
+	   PutString(OSC_ELLIPSIS OSC_ST, s) );
+  } else
+  { rc = ( Putc(SO_LABEL, s) &&
+	   PutString(prefix, s) &&
+	   PutElipsis(false, options) &&
+	   Putc(SO_CLOSE, s) );
+  }
+  s->lastc = lastc;
+
+  return rc;
+}
+
+/* Writing failed or raised.  Do not leave the terminal waiting for the
+ * end of the hidden text.
+ */
+
+static void
+abort_ellipsis(write_options *options)
+{ if ( options->soft.level )
+  { options->soft.level = 1;
+    (void)close_ellipsis(options, "");
+  }
+}
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 PutOpenBrace()/PutCloseBrace() are used to put  additional braces around
 a term to avoid an operator  precedence   problem.  If  the last emitted
 character  is  alphanumerical,  there  should  be  a  space  before  the
@@ -1177,6 +1345,49 @@ write_wchars(const wchar_t *s, size_t len, int quote, write_options *options)
 }
 
 
+/* write_hidden() writes the text of an atom or string that is hidden by
+ * a soft ellipsis: all but `pl' characters at the start and `sl' at the
+ * end.  If `max' >= 0, `max' is the limit for the entire text.
+ */
+
+static bool
+write_hidden(PL_chars_t *txt, size_t len, int pl, int sl, int64_t max,
+	     int quote, write_options *options)
+{ bool all = (max < 0 || (int64_t)len <= max);
+  size_t hsl = all ? 0 : (size_t)(max/2);	/* as in writeText() */
+  size_t hpl = all ? 0 : (size_t)max-hsl;
+
+  TRY(open_ellipsis(options));
+  if ( txt->encoding == ENC_ISO_LATIN_1 )
+  { const char *s = (const char*)txt->text.t;
+
+    if ( all )
+    { TRY(write_chars(s+pl, len-sl-pl, quote, options));
+    } else
+    { TRY(write_chars(s+pl, hpl-pl, quote, options) &&
+	  PutElipsis(false, options) &&
+	  write_chars(s+len-hsl, hsl-sl, quote, options));
+    }
+  } else
+  { const wchar_t *s = txt->text.w;
+    const wchar_t *e = &s[txt->length];
+    int c;
+
+    for(int i=0; i<pl; i++)
+      s = get_wchar(s, &c);
+    if ( all )
+    { TRY(write_wchars(s, len-sl-pl, quote, options));
+    } else
+    { TRY(write_wchars(s, hpl-pl, quote, options) &&
+	  PutElipsis(false, options) &&
+	  write_wchars(wcs_backskip(e, hsl), hsl-sl, quote, options));
+    }
+  }
+
+  return close_ellipsis(options, "");
+}
+
+
 static int					/* false, true, TRUE_WITH_SPACE */
 writeText(PL_chars_t *txt, int quote, write_options *options)
 { int rc = true;
@@ -1185,9 +1396,33 @@ writeText(PL_chars_t *txt, int quote, write_options *options)
   if ( len == 0 )
     return true;
 
-  if ( options->max_text >= 0 )
-  { if ( len > options->max_text )
-    { int mt = options->max_text;
+  int64_t max = options->max_text;
+  bool soft = false;
+
+  if ( options->soft.level )
+  { int64_t room = hidden_room(options);
+
+    if ( room < 0 )
+      room = 0;
+    if ( max < 0 || max > room )
+      max = room;
+  }
+  if ( options->soft_max_text >= 0 &&
+       (max < 0 || options->soft_max_text < max) &&
+       len > options->soft_max_text )
+  { int64_t room = hidden_room(options);
+
+    if ( room > 0 )
+    { soft = true;
+      if ( max < 0 || max > options->soft_max_text + room )
+	max = options->soft_max_text + room;
+    } else
+      max = options->soft_max_text;
+  }
+
+  if ( max >= 0 )
+  { if ( soft || len > max )
+    { int mt = soft ? options->soft_max_text : (int)max;
       int sl = min(mt, mt/2);		/* suffix len */
       int pl = mt-sl;			/* prefix len */
       bool quoted_ellipsis = false;
@@ -1208,10 +1443,13 @@ writeText(PL_chars_t *txt, int quote, write_options *options)
 	  { if ( !quote )
 	      TRY(rc=PutOpenToken((unsigned char)s[0], options));
 	    TRY(write_chars(s, pl, quote, options));
-	    TRY(PutElipsis(false, options));
-	  } else
-	  { TRY(rc=PutElipsis(true, options));
 	  }
+	  if ( soft )			/* implies quote */
+	    TRY(write_hidden(txt, len, pl, sl, max, quote, options));
+	  else if ( pl > 0 )
+	    TRY(PutElipsis(false, options));
+	  else
+	    TRY(rc=PutElipsis(true, options));
 	  TRY(write_chars(s+len-sl, sl, quote, options));
 	  break;
 	}
@@ -1226,10 +1464,13 @@ writeText(PL_chars_t *txt, int quote, write_options *options)
 	    if ( !quote )
 	      TRY(rc = PutOpenToken(c, options));
 	    TRY(write_wchars(s, pl, quote, options));
-	    TRY(PutElipsis(false, options));
-	  } else
-	  { TRY(rc=PutElipsis(true, options));
 	  }
+	  if ( soft )			/* implies quote */
+	    TRY(write_hidden(txt, len, pl, sl, max, quote, options));
+	  else if ( pl > 0 )
+	    TRY(PutElipsis(false, options));
+	  else
+	    TRY(rc=PutElipsis(true, options));
 	  TRY(write_wchars(suffix, sl, quote, options));
 	  break;
 	}
@@ -2116,6 +2357,7 @@ writeListStart(DECL_LD term_t list, write_options *options,
   f->u.list.head   = head;
   f->u.list.list   = l;
   f->u.list.parens = 0;
+  f->u.list.ellipses = 0;
 
   if ( isoff(options, PL_WRT_DOTLISTS|PL_WRT_NO_LISTS) )
   { if ( !Putc('[', options->out) )
@@ -2129,6 +2371,46 @@ writeListStart(DECL_LD term_t list, write_options *options,
 }
 
 
+/* True if the remainder of a list is not worth an ellipsis: the tail of a
+ * partial list or a single last element that is short.
+ */
+
+static bool
+is_short_tail(term_t l, const write_options *options)
+{ GET_LD
+
+  if ( PL_is_functor(l, FUNCTOR_dot2) )
+  { term_t tmp = PL_new_term_ref();
+    bool rc;
+
+    _PL_get_arg(2, l, tmp);
+    rc = PL_get_nil(tmp);
+    if ( rc )
+    { _PL_get_arg(1, l, tmp);
+      rc = is_short_term(tmp, options);
+    }
+    PL_reset_term_refs(tmp);
+
+    return rc;
+  }
+
+  return is_short_term(l, options);
+}
+
+
+/* Close the soft ellipses that hide the remainder of a list and the list */
+
+static bool
+writeListEnd(write_options *options, wframe *f)
+{ for( ; f->u.list.ellipses > 0; f->u.list.ellipses-- )
+  { options->soft.max_depth -= options->soft_max_depth;
+    TRY(close_ellipsis(options, "|"));
+  }
+
+  return Putc(']', options->out);
+}
+
+
 #define writeListElemDone(options, f, sub) \
 	LDFUNC(writeListElemDone, options, f, sub)
 
@@ -2138,13 +2420,27 @@ writeListElemDone(DECL_LD write_options *options, wframe *f, wsub *sub)
   term_t l    = f->u.list.list;
 
   if ( PL_get_nil(l) )
-    return Putc(']', options->out);
+    return writeListEnd(options, f);
 
-  if ( ++options->depth >= options->max_depth && options->max_depth )
+  options->depth++;
+  bool hard = ( options->max_depth &&
+		options->depth >= options->max_depth );
+  bool soft = ( options->soft.max_depth &&
+		options->depth >= options->soft.max_depth );
+  if ( (hard || soft) && is_short_tail(l, options) )
+    hard = soft = false;
+  if ( hard ||
+       hidden_full(options) ||
+       (soft && hidden_room(options) <= 0) )
   { options->truncated = true;
     return ( Putc('|', options->out) &&
 	     PutElipsis(false, options) &&
-	     Putc(']', options->out) );
+	     writeListEnd(options, f) );
+  }
+  if ( soft )
+  { TRY(open_ellipsis(options));
+    options->soft.max_depth += options->soft_max_depth;
+    f->u.list.ellipses++;
   }
 
   if ( !PL_is_functor(l, FUNCTOR_dot2) )
@@ -2193,7 +2489,8 @@ writeDotHeadDone(DECL_LD write_options *options, wframe *f, wsub *sub)
     return writeCloseParens(options, f);
   }
 
-  if ( ++options->depth >= options->max_depth && options->max_depth )
+  if ( ++options->depth >= options->max_depth && options->max_depth &&
+       !is_short_term(l, options) )
   { options->truncated = true;
     if ( !PutElipsis(true, options) )
       return false;
@@ -2201,7 +2498,9 @@ writeDotHeadDone(DECL_LD write_options *options, wframe *f, wsub *sub)
     return writeCloseParens(options, f);
   }
 
-  if ( !PL_is_functor(l, FUNCTOR_dot2) )
+  if ( !PL_is_functor(l, FUNCTOR_dot2) ||
+       (options->soft.max_depth &&	/* writeTerm() hides the tail */
+	options->depth >= options->soft.max_depth) )
     return sub_term(f, WF_DOT_TAIL, sub, l, 999, W_COMPOUND_ARG);
 
   return writeDotListHead(options, f, sub);
@@ -2569,7 +2868,7 @@ writeTermResume(write_options *options, wframe *f, wsub *sub)
     case WF_LIST_ELEM:
       return writeListElemDone(options, f, sub);
     case WF_LIST_TAIL:
-      return Putc(']', out);
+      return writeListEnd(options, f);
     case WF_DOT_HEAD:
       return writeDotHeadDone(options, f, sub);
     case WF_DOT_TAIL:
@@ -2601,6 +2900,9 @@ writeTermResume(write_options *options, wframe *f, wsub *sub)
       return f->embrace ? PutCloseBrace(out) : true;
     case WF_CANON_ARG:
       return writeCanonArg(options, f, sub);
+    case WF_ELLIPSIS:
+      options->soft.max_depth -= options->soft_max_depth;
+      return close_ellipsis(options, f->space ? " " : "");
     case WF_LEAF:
       break;
   }
@@ -2629,6 +2931,73 @@ discard_wframe(wframe *f)
 }
 
 
+/* True if `t' is written as a few characters.  There is no point in
+ * replacing such a term by an ellipsis if it exceeds the depth limit.
+ * This concerns variables, small numbers and short text.  '$VAR'(X) is
+ * a variable if it is written as such.  Attributed variables are not if
+ * we also write (portray) their attributes.
+ */
+
+#define MAX_SHORT_TEXT 15
+
+static bool
+is_short_term(term_t t, const write_options *options)
+{ GET_LD
+  PL_chars_t text;
+  int64_t i;
+  atom_t a;
+
+  switch(PL_term_type(t))
+  { case PL_VARIABLE:
+      return ( !PL_is_attvar(t) ||
+	       isoff(options, PL_WRT_ATTVAR_WRITE|PL_WRT_ATTVAR_PORTRAY) );
+    case PL_NIL:
+    case PL_FLOAT:
+      return true;
+    case PL_INTEGER:
+      return PL_get_int64(t, &i);
+    case PL_ATOM:
+    case PL_STRING:
+      return ( PL_get_text(t, &text, CVT_ATOM|CVT_STRING) &&
+	       PL_text_length(&text) <= MAX_SHORT_TEXT );
+    case PL_TERM:
+    { if ( ison(options, PL_WRT_NUMBERVARS|PL_WRT_VARNAMES) &&
+	   PL_is_functor(t, FUNCTOR_isovar1) )
+      { term_t arg = PL_new_term_ref();
+
+	_PL_get_arg(1, t, arg);
+	return ( PL_get_int64(arg, &i) ||
+		 (PL_get_atom(arg, &a) &&
+		  atomIsAnyVarName(a) &&
+		  is_short_term(arg, options)) );
+      }
+      return false;
+    }
+    default:				/* blobs, big numbers, dicts, ... */
+      return false;
+  }
+}
+
+
+static bool
+writeHardEllipsis(write_options *options)
+{ options->truncated = true;
+  TRY(PutOpenToken('.', options));
+  return PutElipsis(true, options);
+}
+
+
+/* True if the current depth exceeds `limit' and the term is worth an
+ * ellipsis.
+ */
+
+static inline bool
+too_deep(term_t t, int limit, const write_options *options)
+{ return ( limit && options->depth > limit &&
+	   !is_short_term(t, options) );
+}
+
+
 static bool
 writeTerm(term_t t, int prec, write_options *options, int flags)
 { GET_LD
@@ -2638,6 +3007,7 @@ writeTerm(term_t t, int prec, write_options *options, int flags)
   wframe  *fp;
   wsub	   sub;
   int	   rc;
+  bool	   soft;
 
   initSegStack(&stack, sizeof(wframe), sizeof(sbuf), sbuf);
 
@@ -2651,10 +3021,23 @@ new_level:
 
   if ( PL_handle_signals() < 0 )
   { rc = false;
-  } else if ( ++options->depth > options->max_depth && options->max_depth )
-  { options->truncated = true;
-    PutOpenToken('.', options);
-    rc = PutElipsis(true, options);
+  } else if ( options->depth++,
+	      (soft = too_deep(t, options->soft.max_depth, options)),
+	      ( hidden_full(options) ||
+		too_deep(t, options->max_depth, options) ||
+		(soft && hidden_room(options) <= 0) ) )
+  { rc = writeHardEllipsis(options);
+  } else if ( soft )
+  { int lastc = options->out->lastc;
+
+    frame.space = needSpace('.', options) || needSpace(0x2026, options);
+    options->out->lastc = lastc;
+    options->depth = frame.depth;	/* same term, inside the ellipsis */
+    options->soft.max_depth += options->soft_max_depth;
+    if ( open_ellipsis(options) )
+      rc = sub_term(&frame, WF_ELLIPSIS, &sub, t, prec, flags);
+    else
+      rc = false;
   } else
   { rc = writeTerm2(t, prec, options, flags, &frame, &sub);
   }
@@ -2795,6 +3178,7 @@ writeTopTerm(term_t term, int prec, write_options *options)
     rc = writeTerm(at_term, prec, options, wflags);
     PL_discard_foreign_frame(fid);
   }
+  abort_ellipsis(options);
   Sunlock(options->out);
 
   return rc;
@@ -2889,6 +3273,8 @@ static const PL_option_t write_term_options[] =
   { ATOM_character_escapes_unicode, OPT_BOOL },
   { ATOM_max_depth,		    OPT_INT  },
   { ATOM_max_text,		    OPT_INT  },
+  { ATOM_soft_max_depth,	    OPT_INT  },
+  { ATOM_soft_max_text,		    OPT_INT  },
   { ATOM_truncated,		    OPT_TERM },
   { ATOM_module,		    OPT_ATOM },
   { ATOM_back_quotes,		    OPT_ATOM },
@@ -2944,7 +3330,9 @@ pl_write_term3(term_t stream, term_t term, term_t opts)
 			&dotlists, &braceterms,
 			&numbervars, &portray, &portray, &gportray,
 			&charescape, &charescape_unicode,
-			&options.max_depth, &options.max_text, &truncated, &mname,
+			&options.max_depth, &options.max_text,
+			&options.soft_max_depth, &options.soft_max_text,
+			&truncated, &mname,
 			&bq, &attr, &priority, &partial, &options.spacing,
 			&blobs, &cycles, &varnames, &nl, &fullstop,
 			&no_lists,
@@ -3044,6 +3432,7 @@ pl_write_term3(term_t stream, term_t term, term_t opts)
     goto out;
 
   options.out = s;
+  init_soft_limits(&options);
   if ( !partial )
     PutOpenToken(EOF, &options);		/* reset this */
   if ( (options.flags & PL_WRT_QUOTED) && !(s->flags&(SIO_REPPL|SIO_REPPLU)) )

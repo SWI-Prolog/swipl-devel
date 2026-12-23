@@ -997,21 +997,64 @@ default_module(Me, Super) :-
 		       ], []).
 '$set_debugger_write_options'(print) :-
     !,
+    '$debugger_print_depth'(Depth),
     create_prolog_flag(debugger_write_options,
 		       [ quoted(true),
 			 portray(true),
-			 max_depth(10),
+			 soft_max_depth(Depth),
+			 max_depth(1000),
 			 attributes(portray),
 			 spacing(next_argument)
 		       ], []).
 '$set_debugger_write_options'(Depth) :-
     current_prolog_flag(debugger_write_options, Options0),
+    '$set_write_depth'(Depth, Options0, Options),
+    create_prolog_flag(debugger_write_options, Options, []).
+
+%   Keep goals short if the user can expand the ellipses.
+
+'$debugger_print_depth'(5) :-
+    current_prolog_flag(ellipsis_term, true),
+    !.
+'$debugger_print_depth'(10).
+
+%!  '$update_debugger_write_options' is det.
+%
+%   Called after changing the flag `ellipsis_term`.   Updates the depth of
+%   debugger_write_options if this is still the default.
+
+'$update_debugger_write_options' :-
+    current_prolog_flag(debugger_write_options, Options0),
+    '$debugger_print_depth'(Depth),
+    '$member'(soft_max_depth(Old), Options0),
+    '$member'(max_depth(1000), Options0),
+    '$member'(Old, [5,10]),
+    Old \== Depth,
+    !,
+    '$set_debugger_write_options'(Depth).
+'$update_debugger_write_options'.
+
+%!  '$set_write_depth'(+Depth, +Options0, -Options) is det.
+%
+%   Set the depth to which terms are displayed.  If Options0 has a soft
+%   limit we set this and make sure the hard limit is not lower.
+
+'$set_write_depth'(Depth, Options0, Options) :-
+    '$select'(soft_max_depth(_), Options0, Options1),
+    !,
+    (   '$select'(max_depth(Hard0), Options1, Options2)
+    ->  (   Hard0 =:= 0                 % no limit
+        ->  Hard = Hard0
+        ;   Hard is max(Hard0, Depth)
+        ),
+        Options = [soft_max_depth(Depth), max_depth(Hard)|Options2]
+    ;   Options = [soft_max_depth(Depth)|Options1]
+    ).
+'$set_write_depth'(Depth, Options0, [max_depth(Depth)|Options]) :-
     (   '$select'(max_depth(_), Options0, Options)
     ->  true
     ;   Options = Options0
-    ),
-    create_prolog_flag(debugger_write_options,
-		       [max_depth(Depth)|Options], []).
+    ).
 
 
 		/********************************

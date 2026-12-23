@@ -37,6 +37,7 @@
 :- use_module(library(plunit)).
 :- use_module(library(debug)).
 :- use_module(library(apply)).
+:- use_module(library(ansi_term)).
 :- encoding(utf8).
 
 /** <module> Test write_term/2 and friends.
@@ -52,6 +53,8 @@ test_write :-
 		    write_float,
 		    write_misc,
 		    max_text,
+		    max_depth,
+		    soft_ellipsis,
 		    write_size,
 		    write_deep
 		  ]).
@@ -377,6 +380,283 @@ max_text(Max, Term, String, Options) :-
 		       write_term(Term, [max_text(Max)|Options])).
 
 :- end_tests(max_text).
+
+:- begin_tests(max_depth).
+
+%	No ellipsis for terms that are written as a few characters
+test(short, S == "f(g(a,\"text\",42,-1.5,[],{},A))") :-
+	depth(2, f(g(a,"text",42,-1.5,[],{},'$VAR'(0))), S).
+test(var_name, S == "f(X)") :-
+	with_output_to(string(S),
+		       write_term(f(Y), [variable_names(['X'=Y]),max_depth(1)])).
+test(var, true) :-
+	depth(1, f(_), S),
+	assertion(sub_string(S, 0, _, _, "f(_")).
+test(attvar, true) :-
+	put_attr(X, test_write, value),
+	with_output_to(string(S1),
+		       write_term(f(X), [max_depth(1), attributes(ignore)])),
+	with_output_to(string(S2),
+		       write_term(f(X), [max_depth(1), attributes(write)])),
+	assertion(sub_string(S1, 0, _, _, "f(_")),
+	assertion(S2 == "f(…)").
+test(not_a_var, S == "f(…)") :-
+	depth(1, f('$VAR'(x)), S).
+test(no_numbervars, S == "f(…)") :-
+	with_output_to(string(S), write_term(f('$VAR'(1)), [max_depth(1)])).
+test(long, S == "f(…,…,…)") :-
+	I is 10**30,
+	depth(1, f(abcdefghijklmnopqrstuvw, "abcdefghijklmnopqrstuvw", I), S).
+test(compound, S == "f(…,…)") :-
+	depth(1, f(g(x), [a]), S).
+test(list, S == "[1,2|…]") :-
+	depth(3, [1,2,3,4], S).
+test(list_elements, S == "f([a|…])") :-
+	depth(3, f([a,b,c]), S).
+test(last_element, S == "[1,2,3]") :-
+	depth(3, [1,2,3], S).
+test(last_element, S == "[1,2|…]") :-
+	depth(3, [1,2,f(x)], S).
+test(last_element, S == "[1,2|…]") :-
+	depth(3, [1,2,3|x], S).
+test(partial_list, S == "[1,2|x]") :-
+	depth(3, [1,2|x], S).
+test(truncated, B == false) :-
+	with_output_to(string(_), write_term(f(x), [max_depth(1), truncated(B)])).
+
+depth(Max, Term, String) :-
+	with_output_to(string(String),
+		       write_term(Term, [ quoted(true), numbervars(true),
+					  max_depth(Max)
+					])).
+
+:- end_tests(max_depth).
+
+:- begin_tests(soft_ellipsis).
+
+%	Soft ellipses must be such that (1) what the user sees is the same
+%	as writing with the soft limit as normal limit and (2) expanding
+%	all ellipses is the same as writing with the normal limit.
+
+test(list, S == "[1,2,3\e]8230;,4,5,6,7\u000E,8,9,10\u001F|…\u000F\e\\|…\e]8230;\e\\]") :-
+	numlist(1, 10, L),
+	soft(L, [soft_max_depth(4),max_depth(20)], S).
+test(term, S == "f(g(\e]8230;h(a)\e\\…\e]8230;\e\\))") :-
+	soft(f(g(h(a))), [soft_max_depth(2)], S).
+test(text, S == "'ab\e]8230;cdef\e\\…\e]8230;\e\\gh'") :-
+	soft(abcdefgh, [soft_max_text(4)], S).
+test(space, S == "- \e]8230;s(a)\e\\…\e]8230;\e\\") :-
+	soft(- s(a), [soft_max_depth(1)], S0),
+	normalize_label_space(S0, S).
+test(visible, [forall(sample(T, Opts)), Soft == Hard]) :-
+	soft(T, [ soft_max_depth(4), max_depth(9),
+		  soft_max_text(6), max_text(13)
+		| Opts
+		], S),
+	expand(visible, S, Soft),
+	hard(T, [max_depth(4), max_text(6)|Opts], Hard).
+%	Writing canonical lists counts a level extra for each soft ellipsis
+test(expanded, [forall((sample(T, Opts), \+ canonical_list(Opts))),
+		Soft == Hard]) :-
+	soft(T, [ soft_max_depth(4), max_depth(9),
+		  soft_max_text(6), max_text(13)
+		| Opts
+		], S),
+	expand(hidden, S, Soft),
+	hard(T, [max_depth(9), max_text(13)|Opts], Hard).
+test(no_hard_limit, [forall(sample(T, Opts)), Soft == Hard]) :-
+	soft(T, [soft_max_depth(2)|Opts], S),
+	expand(hidden, S, Soft),
+	hard(T, Opts, Hard).
+%	An atom with an ellipsis is always quoted, so compare the terms
+test(no_hard_text_limit, [forall(sample(T, [])), Copy =@= T]) :-
+	soft(T, [soft_max_depth(2), soft_max_text(3)], S),
+	expand(hidden, S, Soft),
+	term_string(Copy, Soft).
+test(not_a_terminal, S == "[1,2|…]") :-
+	hard([1,2,3,4], [soft_max_depth(3), max_depth(10)], S).
+test(no_flag, S == "[1,2|…]") :-
+	tty([1,2,3,4], [soft_max_depth(3), max_depth(10)], S).
+test(not_quoted, S == "[1,2|…]") :-
+	setup_call_cleanup(
+	    ellipsis_term(Old, true),
+	    with_output_to(string(S),
+			   ( current_output(Out),
+			     set_stream(Out, tty(true)),
+			     write_term([1,2,3,4], [soft_max_depth(3)])
+			   )),
+	    ellipsis_term(_, Old)).
+test(soft_above_hard, S == "[1,2|…]") :-
+	soft([1,2,3,4], [soft_max_depth(10), max_depth(3)], S).
+test(truncated, B == true) :-
+	soft([1,2,3,4], [soft_max_depth(3), truncated(B)], _).
+test(not_truncated, B == false) :-
+	soft([1,2,3,4], [soft_max_depth(9), truncated(B)], _).
+test(size, true) :-			% exponential
+	length(L, 100),
+	X = f(X,X),
+	maplist(=(X), L),
+	soft(L, [soft_max_depth(5), max_depth(1000)], S),
+	string_length(S, Len),
+	assertion(between(10 000, 1 000 000, Len)),
+	expand(hidden, S, _).
+test(long_text, true) :-
+	numlist(1, 100 000, L),
+	maplist([_,0'a]>>true, L, Codes),
+	string_codes(Text, Codes),
+	soft(Text, [soft_max_text(10)], S),
+	string_length(S, Len),
+	assertion(Len < 60 000),
+	expand(hidden, S, S1),
+	assertion(sub_string(S1, _, _, _, "a…a")).
+test(exception, [ true(Tty+S == true+"a(\e]8230;\e\\…\e]8230;\e\\") ]) :-
+	setup_call_cleanup(
+	    ellipsis_term(Old, true),
+	    with_output_to(string(S),
+			   ( current_output(Out),
+			     set_stream(Out, tty(true)),
+			     catch(write_term(a(b(1)),
+					      [ quoted(true),
+						soft_max_depth(1),
+						portray_goal([X,_]>>
+						   ( X = b(_), throw(oops)))
+					      ]),
+				   oops, true),
+			     (	 stream_property(Out, tty(true))
+			     ->	 Tty = true
+			     ;	 Tty = false
+			     )
+			   )),
+	    ellipsis_term(_, Old)),
+	!.
+test(portray_sees_no_tty, S == "a(\e]8230;false\e\\…\e]8230;\e\\)") :-
+	soft(a(b(1)), [soft_max_depth(1), portray_goal(portray_tty)], S).
+
+test(set_depth, O == [soft_max_depth(5),max_depth(100),quoted(true)]) :-
+	'$set_write_depth'(5, [quoted(true),soft_max_depth(10),max_depth(100)], O).
+test(set_depth, O == [soft_max_depth(500),max_depth(500)]) :-
+	'$set_write_depth'(500, [soft_max_depth(10),max_depth(100)], O).
+test(set_depth, O == [soft_max_depth(500),max_depth(0)]) :-
+	'$set_write_depth'(500, [soft_max_depth(10),max_depth(0)], O).
+test(set_depth, O == [max_depth(50),quoted(true)]) :-
+	'$set_write_depth'(50, [quoted(true),max_depth(10)], O).
+
+test(ellipsis_in_link, S == "\e]8;;http://x.org\e\\\c
+			     f(\e]8230;s(a)\e\\…\e]8230;\e\\)\e]8;;\e\\") :-
+	setup_call_cleanup(
+	    ( ellipsis_term(Old, true),
+	      push_hyperlink(OldLink, true)
+	    ),
+	    with_output_to(string(S),
+			   ( current_output(Out),
+			     set_stream(Out, tty(true)),
+			     ansi_hyperlink(Out, 'http://x.org', '~W',
+					    [ f(s(a)),
+					      [quoted(true),soft_max_depth(1)]
+					    ])
+			   )),
+	    ( ellipsis_term(_, Old),
+	      push_hyperlink(_, OldLink)
+	    )).
+test(debugger_depth, [cleanup(( ellipsis_term(_, Old),
+				'$update_debugger_write_options')),
+		      Depths == [5,10]]) :-
+	ellipsis_term(Old, false),
+	findall(D, ( member(Bool, [true,false]),
+		     ellipsis_term(_, Bool),
+		     '$update_debugger_write_options',
+		     current_prolog_flag(debugger_write_options, Options),
+		     memberchk(soft_max_depth(D), Options)
+		   ), Depths).
+
+push_hyperlink(Old, New) :-
+	current_prolog_flag(hyperlink_term, Old),
+	set_prolog_flag(hyperlink_term, New).
+
+portray_tty(b(_), _) :-
+	(   stream_property(current_output, tty(true))
+	->  write(true)
+	;   write(false)
+	).
+
+canonical_list(Options) :-
+	(   memberchk(dotlists(true), Options)
+	;   memberchk(no_lists(true), Options)
+	),
+	!.
+
+sample(T, []) :- numlist(1, 40, T).
+sample(T, []) :- numlist(1, 7, L), append(L, tail, T).
+sample(T, [dotlists(true)]) :- numlist(1, 40, T).
+sample(T, [no_lists(true)]) :- numlist(1, 7, T).
+sample(f(g(h(i(j(k(l(m(n(o(p)))))))))), []).
+sample([[a,[b,[c,[d,[e,[f,[g]]]]]]],[1,2,3,4,5,6,7],x], []).
+sample(- - - - - - - - - 1, []).
+sample(1-(2-(3-(4-(5-(6-(7-8)))))), []).
+sample((a:-b,\+c,\+ (d,e),(f->g;h)), [spacing(next_argument)]).
+sample({a,b,{c,{d,{e,{f}}}}}, []).
+sample(#{a:1, b: #{c: #{d: #{e: #{f:g}}}}}, []).
+sample(f(abcdefghijklmnopqrstuvw, "hello υφήλιος hello", 'a\n\t''bcdefgh'), []).
+sample(['hello world'-"it's \"quoted\" text"], []).
+
+normalize_label_space(S0, S) :-		% space is part of the label
+	string_concat("-\e]8230;s(a)\e\\ …\e]8230;\e\\", "", S0),
+	!,
+	S = "- \e]8230;s(a)\e\\…\e]8230;\e\\".
+normalize_label_space(S, S).
+
+soft(Term, Options, String) :-
+	setup_call_cleanup(
+	    ellipsis_term(Old, true),
+	    tty(Term, Options, String),
+	    ellipsis_term(_, Old)).
+
+ellipsis_term(Old, New) :-
+	(   current_prolog_flag(ellipsis_term, Old0)
+	->  Old = Old0
+	;   Old = false
+	),
+	create_prolog_flag(ellipsis_term, New, [type(boolean)]).
+
+tty(Term, Options, String) :-
+	with_output_to(string(String),
+		       ( current_output(Out),
+			 set_stream(Out, tty(true)),
+			 write_term(Term, [quoted(true)|Options])
+		       )).
+
+hard(Term, Options, String) :-
+	with_output_to(string(String),
+		       write_term(Term, [quoted(true)|Options])).
+
+%!	expand(+What, +String, -Expanded) is det.
+%
+%	Replace all ellipses by what the user sees (`visible`) or the text
+%	that is hidden (`hidden`).  Must consume all input.
+
+expand(What, String, Expanded) :-
+	string_codes(String, Codes),
+	phrase(text(What, Out, []), Codes),
+	!,
+	string_codes(Expanded, Out).
+
+text(What, L, T) -->
+	"\e]8230;", \+ "\e\\", !, text(What, H, []), "\e\\", text(What, V, []),
+	"\e]8230;\e\\",
+	{ choose(What, H, V, L, T1) },
+	text(What, T1, T).
+text(What, L, T) -->
+	[0x0e], !, text(What, H, []), [0x1f], text(What, V, []), [0x0f],
+	{ choose(What, H, V, L, T1) },
+	text(What, T1, T).
+text(What, [C|L], T) -->
+	[C], { C >= 0' }, !, text(What, L, T).
+text(_, T, T) --> [].
+
+choose(hidden, H, _, L, T) :- append(H, T, L).
+choose(visible, _, V, L, T) :- append(V, T, L).
+
+:- end_tests(soft_ellipsis).
 
 :- begin_tests(write_size).
 

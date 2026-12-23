@@ -819,7 +819,8 @@ init_goal_failed(_).
 init_debug_flags :-
     Keep = [keep(true)],
     create_prolog_flag(answer_write_options,
-                       [ quoted(true), portray(true), max_depth(10),
+                       [ quoted(true), portray(true),
+                         soft_max_depth(10), max_depth(1000),
                          spacing(next_argument)], Keep),
     create_prolog_flag(prompt_alternatives_on, determinism, Keep),
     create_prolog_flag(toplevel_extra_white_line, true, Keep),
@@ -2338,6 +2339,14 @@ more_action(Command, _, Action),
 
 print_depth(Depth) :-
     current_prolog_flag(answer_write_options, Options),
+    write_depth(Options, Depth).
+
+%   The depth to which we display terms: the soft limit if there is one.
+
+write_depth(Options, Depth) :-
+    '$option'(soft_max_depth(Depth), Options),
+    !.
+write_depth(Options, Depth) :-
     '$option'(max_depth(Depth), Options),
     !.
 
@@ -2353,17 +2362,17 @@ print_predicate(print, Options0, Options) :-
     edit_options([+portrayed(true)],
                  Options0, Options).
 print_predicate(depth_inc, Options0, Options) :-
-    (   '$select'(max_depth(D0), Options0, Options1)
+    (   write_depth(Options0, D0)
     ->  depth_step(Step),
         D is D0*Step,
-        Options = [max_depth(D)|Options1]
+        '$set_write_depth'(D, Options0, Options)
     ;   Options = Options0
     ).
 print_predicate(depth_dec, Options0, Options) :-
-    (   '$select'(max_depth(D0), Options0, Options1)
+    (   write_depth(Options0, D0)
     ->  depth_step(Step),
         D is max(1, D0//Step),
-        Options = [max_depth(D)|Options1]
+        '$set_write_depth'(D, Options0, Options)
     ;   D = 10,
         Options = [max_depth(D)|Options0]
     ).

@@ -777,11 +777,11 @@ epilog:tty_link_hook(Terminal, URL, Label,
 link_goal(URL, help(Object), Label) :-
     man_uri_object(URL, Object),
     !,
-    format(string(Label), 'Help on ~p', [Object]).
+    format(string(Label), 'get help on ~p', [Object]).
 link_goal(URL, Goal, Label) :-
     apropos_uri_goal(URL, Goal),
     Goal = apropos(Query, _),
-    format(string(Label), 'More matches for apropos(~q)', [Query]).
+    format(string(Label), 'show more matches for apropos(~q)', [Query]).
 
 follow_link(Terminal, Goal) :-
     quit_pager(Terminal),

@@ -1447,7 +1447,7 @@ the API level at compile time.
 This flag is used by the interactive toplevel to print the value if
 \jargon{bindings} (answers). The flag value is passed to write_term/2
 when printing an answer queries. Default is \texttt{[quoted(true),
-portray(true), max_depth(10), attributes(portray)]}.
+portray(true), soft_max_depth(10), max_depth(1000), attributes(portray)]}.
 
     \prologflagitem{atom_normalize_hook}{bool}{r}
 \const{true} when a kernel atom-normalisation hook (registered by
@@ -1774,7 +1774,9 @@ the tracer.  Normally controlled using the `C' option of the tracer.
 This argument is given as option-list to write_term/2 for printing goals
 by the debugger.  Modified by the `w', `p' and `<N> d' commands of the
 debugger.  Default is \texttt{[quoted(true), portray(true),
-max_depth(10), attributes(portray)]}.
+soft_max_depth(10), max_depth(1000), attributes(portray)]}.  If the
+terminal can expand ellipses (see \prologflag{ellipsis_term}), the default
+soft limit is 5.
 
     \prologflagitem{determinism_error}{atom}{rw}
 This flag defines the behaviour when the predicate determinism is not
@@ -1808,6 +1810,12 @@ same as single quotes, creating a atom.  See also \secref{extensions}.
     \prologflagitem{editor}{atom}{rw}
 Determines the editor used by edit/1. See \secref{customedit} for
 details on selecting the editor used.
+
+    \prologflagitem{ellipsis_term}{bool}{rw}
+If \const{true}, the terminal can replace the ellipses that write_term/2
+writes for the options \term{soft_max_depth}{Depth} and
+\term{soft_max_text}{Length} by the text they hide.  This flag is managed
+by library \pllib{ansi_term} and is \const{true} in Epilog.
 
     \prologflagitem{emacs_inferior_process}{bool}{r}
 If true, SWI-Prolog is running as an \jargon{inferior process} of
