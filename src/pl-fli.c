@@ -255,7 +255,8 @@ check_atom_t(atom_t a)
     PL_api_error("invalid atom_t %zd (no valid atom at this index)",
 		 (size_t)a);
 #if defined(O_ATOMGC) && defined(O_DEBUG) /* too slow for validate_api */
-  if ( ATOM_IS_LOCAL(atm->references) )
+  if ( ATOM_IS_LOCAL(atm->references) &&
+       GD->halt.cleaning < CLN_DATA )	/* cleanupAtoms() releases all */
   { GET_LD
 
     if ( localAtomOwner(a) != LD )
