@@ -1,6 +1,8 @@
 # What an engine shares with the thread that runs it
 
-Status: proposal, 2026-12-23.  Nothing is implemented.
+Status: design, 2026-12-23.  Nothing is implemented.  Decided: sharing is
+opt-in, is with the thread the engine is *attached* to and changes are visible to
+that thread.
 
 An engine is a thread without an OS thread: it has its own `PL_local_data`.
 Code that moves a goal to an engine therefore finds a different context.  This
@@ -29,57 +31,60 @@ Measured with master at f8f7c4a09.
 The bold ones are more serious than missing data.  The deadlock and time limit
 hang the thread and do not need a choice: no program wants this.
 
-## The caller does not run
+## The attached thread does not run
 
-While `engine_next/2` runs, the caller waits in a foreign predicate.  Its
-stacks do not change, and it does not run GC.  So the engine can safely read
-and, with care, write the data of its caller without locks.
+While `engine_next/2` runs, the calling thread waits in a foreign predicate.
+We say that the engine is *attached* to this thread.  Its stacks do not change
+and it does not run GC.  So the engine can read and write the data of this thread
+without locks.  Changes made by the engine are visible to the thread when
+`engine_next/2` returns, as if it had called the goal itself.
 
-This is only true for the thread that *runs* the engine.  An engine can be
-created by one thread and resumed by another, and different threads can take
-turns.  So we must choose:
+An engine can be created by one thread and resumed by another, and different
+threads can take turns.  Shared state is always that of the thread it is
+attached to *now*, so it may change between two answers.  If the engine calls
+another engine that shares, this uses the same thread.
 
-  - **Runner**: shared state is that of the caller of `engine_next/2`.
-    Always safe during the call, but it may change between calls.
-  - **Creator**: always the same state.  Only safe if the creator is also the
-    runner, so resuming the engine from another thread must be an error.
-
-State that is only used while running (time limits, mutex ownership, output)
-should follow the runner.  State that the engine can hold on to between two
-calls (clauses, transactions) needs the creator.
+The guarantee only holds while the engine is attached.  This matters for state
+that a *suspended* engine holds on to, see thread-local predicates.
 
 ## Item by item
 
 ### Thread-local predicates
 
 `localDefinition()` finds the clauses in a table indexed by the id of the
-thread (`LD->thread.info->pl_tid`).  Sharing is using another index: that of
-the creator, or of *its* creator if this is an engine that shares as well.
-This does not slow down the lookup if the index is a field of `LD`.
+thread (`LD->thread.info->pl_tid`).  Sharing is using the id of the attached
+thread, stored in a field of `LD` that is set when the engine is resumed.  This
+does not slow down the lookup.  Clauses that the engine adds belong to the thread.
 
-What makes this less trivial is that a suspended engine can have choice points
-and frames in clauses that belong to the creator.
+A suspended engine can have frames and choice points in clauses of the thread.
+Then the thread runs again:
 
-  - `localClauseGC()` of the creator removes erased clauses after scanning
-    only its own stack.  It must also scan the engines that share its
-    definitions, or skip collection as long as there are any.
-  - Definitions are destroyed when the thread ends.  A sharing engine that
-    still exists must be destroyed first or lose access.
-  - Hence: creator, and an error if another thread resumes the engine.
+  - `localClauseGC()` removes erased clauses after scanning only the stack of
+    its own thread.  It must also scan suspended engines that have such frames,
+    or not run as long as there are any.
+  - The definitions are destroyed when the thread ends, while the engine may
+    live on.
+  - The engine may be resumed by another thread.  New calls then use the
+    clauses of the new thread, but backtracking continues in the clauses of the
+    old one, which may be running.  This is not safe.
+
+**Proposal**: an engine that shares clauses remembers the thread it was attached
+to if it has called shared predicates.  Resuming it from another thread is a
+permission error, as is resuming it after this thread ended.  An engine that
+did not call shared predicates can move freely.
 
 ### Prolog flags
 
 The data is `LD->prolog_flag` (304 bytes: table, bit mask, some values and a
 cache), and values in `LD->arith`, `LD->tabling` and `LD->table_flags`.  Access is on
 hot paths, so an indirection is not attractive.  As only one of the two runs,
-we can copy the struct in when resuming and back when suspending.  `engine_next/2`
+we can copy the struct in when attaching and back when detaching.  `engine_next/2`
 now takes 0.23 us; copying 2x304 bytes is small compared to that.  The flag table
-itself is then shared by pointer, so the engine should not have its own copy.
+itself is then shared by pointer, so the engine must not have its own copy.
 
-Which direction?  Changes in the caller should reach the engine: the current
-copy is a snapshot at an arbitrary moment.  Changes in the engine reaching the
-caller is what a normal call does, but an engine that sets, e.g., `occurs_check`
-for itself and suspends halfway leaves it changed.  So this must be an option.
+An engine that sets, e.g., `occurs_check` for itself and suspends halfway leaves
+it changed for the thread.  This follows from sharing and is documented.  A
+suspended engine holds no references to flags, so it can move between threads.
 
 ### Global variables
 
@@ -87,7 +92,7 @@ Values are terms on the global stack of the owner.  A term on one stack
 cannot refer to another stack: GC, stack shifts and trailing all assume a
 single stack.  So variables cannot be shared, but values can be copied.
 
-  - *Reading.*  If the engine has no value for a key, copy it from the caller.
+  - *Reading.*  If the engine has no value for a key, copy it from the thread.
     The caller's stack is stable, so we can copy directly.  Cost: `nb_getval/2`
     takes 0.26 us for any term, a copy of a list of 100,000 `f(a)` takes about
     2 ms.  Doing this for each access is not acceptable, so the copy must be
@@ -110,9 +115,9 @@ for libraries that use global variables internally.  Lowest priority.
 
 ### Transactions and snapshots
 
-Sharing means using the caller's generations and its tables of changed clauses
-and predicates (`LD->transaction`).  The engine must then finish or be abandoned
-before the transaction ends, and must not be resumed after it.  Until we have this,
+Sharing means using the generations and the tables of changed clauses and
+predicates (`LD->transaction`) of the attached thread.  The engine must be resumed
+in the transaction in which it started or be abandoned.  Until we have this,
 updating the database in an engine that is resumed in a transaction should
 probably be an error, as it silently escapes from isolation.
 
@@ -134,16 +139,16 @@ the engine should be added to the caller, and its remaining limit should apply.
 ### Mutexes
 
 A recursive mutex compares the owner to the current thread, which is the engine.
-It should use the OS thread or the runner.  Releasing is the difficult part: an
-engine that suspends while it holds a mutex then leaves it locked by the runner.
+It should use the OS thread or the attached thread.  Releasing is the difficult part: an
+engine that suspends while it holds a mutex then leaves it locked by the attached thread.
 
 ### Output
 
-`current_output` should follow the runner if the engine did not set it itself.
+`current_output` should follow the attached thread if the engine did not set it itself.
 
 ## Interface
 
-An option for `engine_create/4`, naming what is shared with the creator:
+An option for `engine_create/4`, naming what is shared with the attached thread:
 
     engine_create(T, G, E, [share([thread_local, flags])])
 
@@ -162,8 +167,7 @@ agent wants its own state.  Time limits and mutexes are not options but fixes.
 For debugging tabled goals, 2 and 4 matter: a goal that is run again must see
 the same clauses.
 
-## To decide
+## Open
 
-  1. Do we agree on the creator for clauses, with an error for other threads?
-  2. Do changes of flags by the engine go back to the caller?
-  3. Is sharing opt-in, or should thread-local clauses be shared by default?
+  - Do we agree on the error if an engine that called shared thread-local
+    predicates is resumed by another thread?
