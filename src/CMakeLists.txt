@@ -482,9 +482,8 @@ if(BUILD_MACOS_FRAMEWORK)
   file(WRITE "${SWIPL_BIN_ROOT}/framework_home.txt" "Resources/swipl\n")
 endif()
 
-endif(NOT PGO_SUFFIX)
-
-# Establish libraries
+# Establish libraries.  Not for the PGO re-include, which runs in the
+# same scope and would add all libraries a second time.
 if(CURSES_FOUND)
   set(LIBSWIPL_LIBRARIES ${LIBSWIPL_LIBRARIES} ${CURSES_LIBRARIES})
 endif()
@@ -517,6 +516,8 @@ endif()
 if(APPLE)
   set(LIBSWIPL_LIBRARIES ${LIBSWIPL_LIBRARIES} "-framework CoreFoundation")
 endif()
+
+endif(NOT PGO_SUFFIX)
 
 # build swipl
 add_executable(swipl${PGO_SUFFIX} ${SWIPL_SRC})
@@ -581,7 +582,7 @@ else()
   set(LIBSWIPL_TYPE STATIC)
 endif()
 
-if(HAVE_CRMATH)
+if(HAVE_CRMATH AND NOT PGO_SUFFIX)
 include(crmath)
 endif()
 
