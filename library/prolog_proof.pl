@@ -55,6 +55,10 @@
             moded_goal/2,               % +Goal, -General
             combines_answers/1,         % +Goal
             proof_leaf/2,               % +Goal, -Proof
+            record_proof_/3,            % :Goal, -Proof, +Root
+            proof_recorder/2,           % -Root, +Options
+            recorded_hazards/2,         % +Root, -Hazards
+            refused_hazards/3,          % +Hazards, -Refused, +Options
             proof_root/3,               % +MaxNodes, +Search, -Root
             proof_info_property/4       % ?Property, +Info, +Id, +Calls
           ]).
@@ -108,6 +112,7 @@ these.
 :- meta_predicate
     record_proof(0, -),
     record_proof(0, -, +),
+    record_proof_(0, -, +),
     replay_hazard(:, +),
     replay(+, +, 0, +),
     discard_output(0).
@@ -132,10 +137,28 @@ record_proof(Goal, Proof) :-
     record_proof(Goal, Proof, []).
 
 record_proof(Goal, Proof, Options) :-
-    Goal = M:Plain,
+    proof_recorder(Root, Options),
+    record_proof_(Goal, Proof, Root).
+
+%   proof_recorder(-Root, +Options) is det.
+%   record_proof_(:Goal, -Proof, +Root) is nondet.
+%   recorded_hazards(+Root, -Hazards) is det.
+%
+%   Same as record_proof/3, but allow for getting the hazards of all calls
+%   after the goal failed or raised an exception.  Not a PlDoc comment as
+%   these are only exported for library(prolog_ddebug).
+
+proof_recorder(Root, Options) :-
     option(max_nodes(MaxNodes), Options, 100 000),
     must_be(between(1, 1 000 000 000), MaxNodes),
-    proof_root(MaxNodes, [], Root),
+    proof_root(MaxNodes, [], Root).
+
+recorded_hazards(Root, Hazards) :-
+    arg(5, Root, Info),
+    findall(Hazard, proof_info_property(hazard(Hazard), Info, 0, 0), Hazards).
+
+record_proof_(Goal, Proof, Root) :-
+    Goal = M:Plain,
     '$proof_start'(Root),
     call(Goal),
     '$proof_stop'(Root, Tip, Calls, Det),
@@ -166,11 +189,12 @@ root_undefined(Node, Undefined) :-
 
 proof_root(MaxNodes, Search, Root) :-
     MaxDepth = 1 000 000 000,
-    functor(Root, '$proof_root', 4),
+    functor(Root, '$proof_root', 5),
     arg(1, Root, []),
     arg(2, Root, MaxNodes),
     arg(3, Root, MaxDepth),
-    arg(4, Root, Search).
+    arg(4, Root, Search),
+    arg(5, Root, 0).
 
 %!  proof_goal(+Proof, -Goal) is det.
 %
@@ -249,14 +273,20 @@ expand(Proof, Children, Options) :-
 %   that are not allowed.
 
 replay(For, Hazards, Goal, Options) :-
-    option(hazards(Allowed), Options, [database,output,random,unstable]),
-    subtract(Hazards, Allowed, Bad),
+    refused_hazards(Hazards, Bad, Options),
     (   Bad == []
     ->  '$tbl_delay_list'(Delays),
         discard_output(snapshot(Goal)),
         '$tbl_set_delay_list'(Delays)   % Goal may be undefined
     ;   permission_error(replay(Bad), goal, For)
     ).
+
+%   Refused are the Hazards that do not allow for running a goal again.  Not
+%   a PlDoc comment as this is only exported for library(prolog_ddebug).
+
+refused_hazards(Hazards, Refused, Options) :-
+    option(hazards(Allowed), Options, [database,output,random,unstable]),
+    subtract(Hazards, Allowed, Refused).
 
 discard_output(Goal) :-
     current_output(Old),

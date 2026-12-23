@@ -104,7 +104,10 @@ All output is printed using print_message/2 and a term ddebug(Message).
               dd_start/2,
               dd_hides_goals/1
             ]).
-:- autoload(library(prolog_proof), [record_proof/3, replay/4, negated_goal/2, combines_answers/1]).
+:- autoload(library(prolog_proof), 
+            [ replay/4, negated_goal/2, combines_answers/1, record_proof_/3,
+              proof_recorder/2, recorded_hazards/2, refused_hazards/3
+            ]).
 :- autoload(library(prolog_proof_search), [record_search/3, search_answers/2]).
 :- autoload(library(readutil), [read_line_to_string/2]).
 :- autoload(library(terms), [term_factorized/3, term_size/2]).
@@ -120,13 +123,19 @@ All output is printed using print_message/2 and a term ddebug(Message).
 %   `q` makes this succeed with the bindings of the current answer and `n`
 %   asks for the next answer.  If there are no more answers or an exception
 %   is raised, the goal is started again to record all calls. This runs in
-%   snapshot/1 and discards the output.  Finally, fail or raise the
+%   snapshot/1 and discards the output.  If the goal has side effects that
+%   this does not undo, such as reading input or changing a file, ask for
+%   confirmation first.  See replay_hazard/2.  Finally, fail or raise the
 %   exception.  The exception is printed with its backtrace before showing
 %   the calls and raised without the backtrace.  Options:
 %
 %     - mode(+Mode)
 %       One of `auto` (default, see above), `proof` to never run the goal
 %       again if it has no more answers or `search` to only do so.
+%
+%     - hazards(+List)
+%       Side effects for which we do not ask for confirmation. Default is
+%       `[database,output,random,unstable]`.  See proof_children/3.
 %
 %   Other options are passed to record_proof/3 and record_search/3.
 
@@ -143,12 +152,13 @@ ddebug(search, Goal, Options) :-
     fail.
 ddebug(Mode, Goal, Options) :-
     Done = done(false),
-    (   catch_with_backtrace(record_proof(Goal, Proof, Options), Ex, true),
+    proof_recorder(Recorder, Options),
+    (   catch_with_backtrace(record_proof_(Goal, Proof, Recorder), Ex, true),
         (   var(Ex)
         ->  true
         ;   !,
             raised(Ex, Plain),
-            no_more_answers(Mode, Goal, Options),
+            no_more_answers(Mode, Goal, Recorder, Options),
             throw(Plain)
         ),
         dd_start(Proof, Node),
@@ -159,7 +169,7 @@ ddebug(Mode, Goal, Options) :-
         )
     ;   arg(1, Done, false),
         print_message(information, ddebug(no_more_answers)),
-        no_more_answers(Mode, Goal, Options),
+        no_more_answers(Mode, Goal, Recorder, Options),
         fail
     ).
 
@@ -179,10 +189,41 @@ raised(Ex, Plain) =>
     print_message(error, unhandled_exception(Ex)),
     Plain = Ex.
 
-no_more_answers(proof, _, _) :-
+no_more_answers(proof, _, _, _) :-
     !.
-no_more_answers(_, Goal, Options) :-
-    search(Goal, Options).
+no_more_answers(_, Goal, Recorder, Options) :-
+    recorded_hazards(Recorder, Hazards),
+    refused_hazards(Hazards, Refused, Options),
+    (   confirm_again(Refused, Goal)
+    ->  search(Goal, Options)
+    ;   true
+    ).
+
+%   Ask whether we can run Goal again if it has side effects that we cannot
+%   undo.  At the end of the input, the answer is no.
+
+confirm_again([], _) :-
+    !.
+confirm_again(Hazards, Goal) :-
+    Goal = M:_,
+    display_goal(M, Goal, Goal1),
+    print_message(debug, ddebug(side_effects(Goal1, Hazards))),
+    flag('$ddebug_navigate', Id, Id+1),
+    ask_again(#{id:Id}).
+
+ask_again(State) :-
+    print_message(debug, ddebug(ask_again)),
+    read_key(State, Key),
+    print_message(debug, ddebug(end_of_line)),
+    (   again_key(Key, Again)
+    ->  Again == true
+    ;   ask_again(State)
+    ).
+
+again_key(y,           true).
+again_key(n,           false).
+again_key(q,           false).
+again_key(end_of_file, false).
 
 search(Goal, Options) :-
     print_message(information, ddebug(recording)),
@@ -1163,10 +1204,30 @@ dd_message(select(What, High)) -->
     [ ansi(bold, '~w (1-~d): ', [Prompt, High]), flush ].
 dd_message(ask_truth) -->
     [ ansi(bold, 'Should it be (t)rue or (f)alse: ', []), flush ].
+dd_message(side_effects(Goal, Hazards)) -->
+    [ 'To show all calls we must run ~p again.  This goal'-[Goal] ],
+    side_effects(Hazards).
+dd_message(ask_again) -->
+    [ ansi(bold, 'Run it again? (y/n) ', []), flush ].
 dd_message(end_of_line) -->
     [ at_same_line, nl ].
 dd_message(line) -->
     line.
+
+side_effects([]) -->
+    [].
+side_effects([H|T]) -->
+    { side_effect(H, Text) },
+    [ nl, '  - ~w'-[Text] ],
+    side_effects(T).
+
+side_effect(database, 'changes the database').
+side_effect(global,   'changes global variables or flags').
+side_effect(input,    'reads input').
+side_effect(output,   'writes output').
+side_effect(external, 'uses files, processes, threads, etc.').
+side_effect(random,   'uses random numbers').
+side_effect(unstable, 'may give another result each time').
 
 prompt_phase(browse, 'Browsing').
 prompt_phase(judge,  'Judging').

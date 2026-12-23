@@ -221,9 +221,10 @@ large proofs are only partially kept in memory.  They run in snapshot/1,
 so changes to the database are undone, and output is discarded.  If a
 goal in a proof depends on, for example, reading input or changing a
 global variable, ddebug/1 refuses to run it again.  See replay_hazard/2
-for telling the system about user predicates.  \emph{This check is not
-performed for finding missing answers}: ddebug/1 does run the query again
-after its last answer, unless the option \term{mode}{proof} is used.
+for telling the system about user predicates.  If the query itself does
+such things, ddebug/1 asks for confirmation before running it again to find
+missing answers.  Use the option \term{mode}{proof} to never run the query
+again.
 
     \definition{Trusted predicates}
 Predicates that are defined in C or in a system or library module are

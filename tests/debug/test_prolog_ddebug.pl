@@ -54,6 +54,7 @@ latter reads commands from a string.
 test_prolog_ddebug :-
     run_tests([ diagnose,
                 ddebug,
+                ddebug_side_effects,
                 ddebug_moded,
                 ddebug_undefined
               ]).
@@ -311,6 +312,68 @@ test(find_more, true) :-
     has(Out, "All calls and answers of goal 60").
 
 :- end_tests(ddebug).
+
+:- begin_tests(ddebug_side_effects).
+
+%   Running a query again with side effects needs confirmation.  Runs are
+%   counted using a global variable, which snapshot/1 does not undo.
+
+se(X) :- count_run, member(X, [1,2]).
+se_fail :- count_run, fail.
+se_raise :- count_run, X = a, _ is X+1.
+se_db(X) :- assertz(se_fact(1)), se_fact(X), retractall(se_fact(_)), X > 1.
+se_plain :- fail.
+
+:- dynamic se_fact/1.
+
+count_run :-
+    nb_getval(ddebug_runs, N0),
+    N is N0+1,
+    nb_setval(ddebug_runs, N).
+
+runs(Goal, Commands, Out, Runs) :-
+    nb_setval(ddebug_runs, 0),
+    dd(ignore(catch(Goal, error(_,_), true)), Commands, Out),
+    nb_getval(ddebug_runs, Runs).
+
+test(no, Runs == 1) :-
+    runs(ddebug(se_fail), "n", Out, Runs),
+    has(Out, "we must run se_fail again"),
+    has(Out, "changes global variables or flags"),
+    lacks(Out, "Recording all calls").
+test(yes, Runs == 2) :-
+    runs(ddebug(se_fail), "yq", Out, Runs),
+    has(Out, "Recording all calls").
+test(eof, Runs == 1) :-
+    runs(ddebug(se_fail), "", _, Runs).
+test(other_key, Runs == 2) :-
+    runs(ddebug(se_fail), "xyq", _, Runs).
+test(after_answers, Runs == 1) :-
+    runs(ddebug(se(_)), "nnn", Out, Runs),
+    has(Out, "Run it again?").
+test(raise, Runs == 1) :-
+    runs(ddebug(se_raise), "n", Out, Runs),
+    has(Out, "Run it again?").
+test(raise, error(type_error(evaluable, a/0), _)) :- % also if we say no
+    nb_setval(ddebug_runs, 0),
+    dd(ddebug(se_raise), "n", _).
+test(direct) :-                         % the query is the built-in
+    dd(\+ ddebug((nb_setval(ddebug_runs, 0), fail)), "n", Out),
+    has(Out, "Run it again?").
+test(mode_proof, Runs == 1) :-
+    runs(ddebug(se_fail, [mode(proof)]), "", Out, Runs),
+    lacks(Out, "Run it again?").
+test(allowed, Runs == 2) :-
+    runs(ddebug(se_fail, [hazards([global])]), "q", Out, Runs),
+    lacks(Out, "Run it again?").
+test(undone) :-                         % snapshot/1 handles the database
+    dd(\+ ddebug(se_db(_)), "q", Out),
+    lacks(Out, "Run it again?").
+test(plain) :-
+    dd(\+ ddebug(se_plain), "q", Out),
+    lacks(Out, "Run it again?").
+
+:- end_tests(ddebug_side_effects).
 
 :- begin_tests(ddebug_moded, [cleanup(abolish_all_tables)]).
 

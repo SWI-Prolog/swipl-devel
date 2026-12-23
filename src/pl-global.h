@@ -1060,6 +1060,7 @@ struct PL_local_data
     int64_t	session;		/* Current recording */
     int64_t	last_session;		/* Last recording started */
     int64_t	calls;			/* # calls recorded */
+    uintptr_t	hazards;		/* PRF_HAZARDS of all calls */
     size_t	max_nodes;		/* Budget for the tree */
     size_t	shed_at;		/* Prune if we have more nodes */
     size_t	max_depth;		/* Do not record deeper calls */

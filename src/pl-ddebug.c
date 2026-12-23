@@ -78,11 +78,13 @@ Each recorded call is a term on the global stack:
 The *open* calls, those that did not yet exit, form a list linked by
 Parent.  The state is the innermost open call and its last child:
 
-    Root:  '$proof_root'(State, MaxNodes, MaxDepth, Search)
+    Root:  '$proof_root'(State, MaxNodes, MaxDepth, Search, Hazards)
     State: '$proof_state'(Open, Tip, Count)
 
 Count is the number of nodes in the tree.  If this exceeds the budget we
-remove the deepest nodes, see shed().
+remove the deepest nodes, see shed().  Hazards are the PRF_HAZARDS of all
+calls, including those that failed.  It is set if recording stops for any
+reason and, as it is not trailed, remains valid if the goal failed or raised.
 
 Failure needs no action.  All assignments are trailed if needed, so
 backtracking restores the state and discards the calls that failed.
@@ -123,7 +125,8 @@ enum
 { RT_STATE = 0,
   RT_MAX_NODES,
   RT_MAX_DEPTH,
-  RT_SEARCH
+  RT_SEARCH,
+  RT_HAZARDS
 };
 
 #define PRF_TRUSTED	0x1		/* Only record calls to user code */
@@ -217,7 +220,8 @@ setNodeFlags(DECL_LD Word node, uintptr_t flags)
 #define addHazards(node, hazards) LDFUNC(addHazards, node, hazards)
 static void
 addHazards(DECL_LD Word node, uintptr_t hazards)
-{ while ( node && (nodeInfo(node)&hazards) != hazards )
+{ LD->ddebug.hazards |= hazards;
+  while ( node && (nodeInfo(node)&hazards) != hazards )
   { setNodeFlags(node, hazards);
     node = nodeRef(node[PR_PARENT]);
   }
@@ -1008,6 +1012,7 @@ startRecording(DECL_LD term_t root, int64_t session)
   LD->ddebug.max_nodes = valInt(p[RT_MAX_NODES]);
   LD->ddebug.max_depth = valInt(p[RT_MAX_DEPTH]);
   LD->ddebug.shed_at   = LD->ddebug.max_nodes;
+  LD->ddebug.hazards   = valInt(p[RT_HAZARDS]);
   LD->ddebug.search    = p[RT_SEARCH] == ATOM_nil ? NULL
 						  : get_search(p[RT_SEARCH]);
   if ( LD->ddebug.search && LD->ddebug.search->shed_at )
@@ -1027,6 +1032,7 @@ stopRecording(DECL_LD)
 { Word p = rootArg();
 
   p[RT_MAX_DEPTH] = consInt(LD->ddebug.max_depth);
+  p[RT_HAZARDS]   = consInt(LD->ddebug.hazards);
   if ( LD->ddebug.search )
     LD->ddebug.search->shed_at = LD->ddebug.shed_at;
   LD->ddebug.active = false;
@@ -1038,7 +1044,7 @@ stopRecording(DECL_LD)
 
 /** '$proof_start'(+Root) is nondet.
 
-Start recording.  Root is '$proof_root'([],MaxNodes,MaxDepth,Search),
+Start recording.  Root is '$proof_root'([],MaxNodes,MaxDepth,Search,0),
 where both limits are small positive integers and Search is created by
 '$search_new'/2 or [].  It is created by the
 caller, such that it is still valid after backtracking to this predicate.
@@ -1060,7 +1066,7 @@ PRED_IMPL("$proof_start", 1, proof_start, PL_FA_NONDETERMINISTIC)
 	return PL_permission_error("record", "proof", tmp);
       }
       session = ++LD->ddebug.last_session;
-      if ( !PL_is_functor(A1, FUNCTOR_dproof_root4) )
+      if ( !PL_is_functor(A1, FUNCTOR_dproof_root5) )
 	return PL_type_error("proof_root", A1);
       if ( !ensureStackSpace(ST_ARITY+2, 2) )
 	return false;
