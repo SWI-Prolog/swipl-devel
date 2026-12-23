@@ -2601,7 +2601,7 @@ process_chr(<=>(Head, Body), Src) :-
     chr_body(Body, H, Src).
 process_chr(==>(Head, Body), Src) :-
     mode(chr, Src),
-    chr_head(Head, H, Src),
+    chr_head(Head, Src, H),
     chr_body(Body, H, Src).
 process_chr((:- chr_constraint(Decls)), Src) :-
     (   mode(chr, Src)
