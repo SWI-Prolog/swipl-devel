@@ -183,6 +183,7 @@ sub_prof_mem(prof_mem *to, const prof_mem *from)
 typedef struct call_node
 { int		    magic;		/* PROFNODE_MAGIC */
   struct call_node *parent;
+  size_t	    depth;		/* #ancestors */
   void *            handle;		/* handle to procedure-id */
   PL_prof_type_t   *type;
   uint64_t	    calls;		/* Calls from the parent */
@@ -1979,6 +1980,7 @@ prof_call(DECL_LD void *handle, PL_prof_type_t *type)
   node->handle = handle;
   node->type = type;
   node->parent = LD->profile.current;
+  node->depth = node->parent->depth+1;
   node->calls++;
   node->next = LD->profile.current->siblings;
   LD->profile.current->siblings = node;
@@ -2063,30 +2065,21 @@ that if the current node is the  choicepoint node, nothing fails as this
 is internal to the predicate (doesn't pass through Fail port).
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-static bool
-lookback(call_node *from_node, call_node *to_node)
-{ struct call_node *node = from_node;
-
-  while( node )
-  { if ( node == to_node )
-      return true;
-    else
-      node = node->parent;
-  }
-
-  return false;
-}
-
 static void
 profFailToCP(struct call_node *current, struct call_node *cp_node)
-{ while (current && (!lookback(cp_node, current)))
-  { DEBUG(MSG_PROF_CALLTREE,
+{ struct call_node *ancestor = cp_node;	/* self or ancestor of cp_node */
+
+  for(; current; current = current->parent)
+  { while ( ancestor && ancestor->depth > current->depth )
+      ancestor = ancestor->parent;
+    if ( ancestor == current )
+      break;
+
+    DEBUG(MSG_PROF_CALLTREE,
 	  Sdprintf("Fail: %s\n", node_name(current)));
 
-    if (current->magic == PROFNODE_MAGIC)
+    if ( current->magic == PROFNODE_MAGIC )
       current->fails++;
-
-    current = current->parent;
   }
 }
 
