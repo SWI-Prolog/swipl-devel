@@ -44,7 +44,8 @@ test_wfs :-
     run_tests([ wfs_delays,
 		wfs_dwin,
 		wfs_moded,
-		wfs_order
+		wfs_order,
+		wfs_discard
 	      ]).
 
 :- begin_tests(wfs_delays).
@@ -187,6 +188,36 @@ test(decided_delay, [ forall(member(First, [true,om(5),om(1),om(_),on(_)])),
     findall(D, call_delays(on(1), D), Delays).
 
 :- end_tests(wfs_order).
+
+%   Answers of dq/1 are conditional until dz/0 is complete.  Then they are
+%   true, dq/1 is compiled if we call it again and its answer nodes are
+%   discarded.  The condition of dp/1 may no longer refer to these nodes.
+%   Reading them is only reliably detected using ASAN or valgrind.
+
+:- begin_tests(wfs_discard).
+
+:- table dp/1, dq/1, dz/0, dr/0, ds/0.
+
+dr :- tnot(ds).
+ds :- tnot(dr).
+dp(X) :- dq(X), dr.
+dq(X) :- member(X,[1,2,3]), tnot(dz).
+dz :- dp(X), X == 9.
+
+test(condition, [ cleanup(abolish_all_tables),
+                  Pairs == [1-dr,2-dr,3-dr]
+                ]) :-
+    abolish_all_tables,
+    forall(dp(_), true),
+    forall(between(1, 10, _), forall(dq(_), true)),
+    findall(X-Condition,                % use the table for dp(_)
+            ( call_residual_program(dp(X), Program),
+              memberchk((dp(X):-Condition), Program)
+            ),
+            Pairs0),
+    sort(Pairs0, Pairs).
+
+:- end_tests(wfs_discard).
 
 
 % Use imported definitions to test qualification

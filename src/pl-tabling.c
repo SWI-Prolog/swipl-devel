@@ -343,6 +343,7 @@ static idg_mdep *idg_mdeps(idg_node *child, idg_node *parent);
 #define WLFS_DISCARD_INCOMPLETE	0x0004
 
 #define DV_DELETED		((trie*)0x1)
+#define DA_NONGROUND		((trie_node*)0x2) /* answer of DV_DELETED */
 #define DL_UNDEFINED		((delay_info*)0x1)
 
 #define DL_IS_DELAY_LIST(dl)	((dl) && (dl) != DL_UNDEFINED)
@@ -2748,6 +2749,19 @@ answer_delay_sets(delay_info *di, delay_set **base, delay_set **top)
 }
 
 
+/* Delete a member of a conjunction.  The table of the answer may discard its
+ * nodes, so we cannot use the answer afterwards.  put_delay_set() needs to
+ * know whether it had variables.
+ */
+
+static void
+delete_delay(delay *d)
+{ d->variant = DV_DELETED;
+  if ( d->answer )
+    d->answer = is_ground_trie_node(d->answer) ? NULL : DA_NONGROUND;
+}
+
+
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 Propagate a result in worklist wl. For  negative nodes `answer` is NULL.
 The `result` indicates whether the  answer   is  satisfied (true) or not
@@ -2811,7 +2825,7 @@ propagate_to_answer(spf_agenda *agenda, worklist *wl,
 	      wl->component->simplifications++;
 
 	    if ( res )			/* remove member from conjunction */
-	    { d->variant = DV_DELETED;
+	    { delete_delay(d);
 	      if ( --ds->active == 0 )
 	      { make_answer_unconditional(agenda, answer);
 		return found;
@@ -8596,7 +8610,7 @@ put_delay_set(DECL_LD term_t cond, delay_info *di, delay_set *set,
   { term_t c1 = count == 0 ? cond : av+0;
 
     if ( top->variant == DV_DELETED )
-    { if ( top->answer && !is_ground_trie_node(top->answer) )
+    { if ( top->answer == DA_NONGROUND )
 	arity--;
       continue;
     }
