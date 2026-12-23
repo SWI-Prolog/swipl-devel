@@ -585,6 +585,16 @@ if(HAVE_CRMATH)
 include(crmath)
 endif()
 
+# PGO re-includes this file to define the instrumented targets.  Without
+# this, the second pass appends the same libraries again and Apple's
+# linker warns: ignoring duplicate libraries: '-ldl', '-lm'.
+if(LIBSWIPL_LIBRARIES)
+  list(REMOVE_DUPLICATES LIBSWIPL_LIBRARIES)
+endif()
+if(LIBSWIPL_INCLUDES)
+  list(REMOVE_DUPLICATES LIBSWIPL_INCLUDES)
+endif()
+
 # Create an OBJECT library so we can build both a static and dynamic
 # library
 
