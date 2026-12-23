@@ -194,6 +194,26 @@ test(assert, error(permission_error(call, sandboxed, _))) :-
 	G = lists:retract(bar),
 	safe_goal(G).
 
+% With module(M), qualifying the goal does not change the sandboxed module
+:- dynamic sbx_victim:secret/1.
+sbx_victim:private.
+
+test(module) :-
+	safe_goal(sbx_own:assertz(secret(2)), [module(sbx_own)]).
+test(module) :-
+	safe_goal(sbx_own:(sbx_own:assertz(secret(2))), [module(sbx_own)]).
+test(module) :-
+	safe_goal(sbx_own:(lists:append(_,_,[a])), [module(sbx_own)]).
+test(module, error(permission_error(call, sandboxed, _))) :-
+	safe_goal(sbx_own:(sbx_victim:assertz(secret(2))), [module(sbx_own)]).
+test(module, error(permission_error(call, sandboxed, _))) :-
+	safe_goal(sbx_own:(sbx_victim:retract(secret(_))), [module(sbx_own)]).
+test(module, error(permission_error(call, sandboxed, _))) :-
+	safe_goal(sbx_own:(sbx_victim:(true,assertz(secret(2)))),
+		  [module(sbx_own)]).
+test(module, error(permission_error(call, sandboxed, _))) :-
+	safe_goal(sbx_own:(sbx_victim:private), [module(sbx_own)]).
+
 % The meta arguments of a predicate that stores its goal
 :- dynamic stored/1.
 :- meta_predicate store(0).
