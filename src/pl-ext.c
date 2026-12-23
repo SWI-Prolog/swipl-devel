@@ -457,6 +457,8 @@ DECL_PLIST(pro);
 DECL_PLIST(read);
 DECL_PLIST(thread);
 DECL_PLIST(profile);
+DECL_PLIST(ddebug);
+DECL_PLIST(ddsearch);
 DECL_PLIST(wic);
 DECL_PLIST(attvar);
 DECL_PLIST(gvar);
@@ -527,6 +529,8 @@ initBuildIns(bool signonly)
   REG_PLIST(read);
   REG_PLIST(thread);
   REG_PLIST(profile);
+  REG_PLIST(ddebug);
+  REG_PLIST(ddsearch);
   REG_PLIST(wic);
   REG_PLIST(file);
   REG_PLIST(files);

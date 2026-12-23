@@ -203,6 +203,10 @@ A dand			"$and"
 A date			"date"
 A db			"db"
 A db_reference		"db_reference"
+A dproof		"$proof"
+A dproof_root		"$proof_root"
+A dproof_state		"$proof_state"
+A dproof_start		"$proof_start"
 A dc_call_prolog	"$c_call_prolog"
 A dcall			"<meta-call>"
 A dcall_cleanup		"$call_cleanup"
@@ -438,6 +442,13 @@ A halt			"halt"
 A halt_grace_time	"halt_grace_time"
 A has_alternatives	"has_alternatives"
 A hash			"hash"
+A hazard_database	"hazard_database"
+A hazard_external	"hazard_external"
+A hazard_global		"hazard_global"
+A hazard_input		"hazard_input"
+A hazard_output		"hazard_output"
+A hazard_random		"hazard_random"
+A hazard_unstable	"hazard_unstable"
 A hashed		"hashed"
 A hat			"^"
 A heap_gc		"heap_gc"
@@ -546,6 +557,7 @@ A mark			"mark"
 A matches		"matches"
 A matching_rule		"matching_rule"
 A max			"max"
+A max_nodes		"max_nodes"
 A max_answers		"max_answers"
 A max_arity		"max_arity"
 A max_dde_handles	"max_dde_handles"
@@ -744,6 +756,7 @@ A prolog_solo		"prolog_solo"
 A prolog_symbol		"prolog_symbol"
 A prolog_var_start	"prolog_var_start"
 A prompt		"|: "
+A proof			"proof"
 A property		"property"
 A protect_static_code	"protect_static_code"
 A protocol		"protocol"
@@ -1210,6 +1223,10 @@ F dot			2
 F doublestar		2
 F dparse_quasi_quotations 2
 F dprof_node		1
+F dproof		10
+F dproof_root		4
+F dproof_state		3
+F dproof_start		1
 F dquasi_quotation	3
 F drecover_and_rethrow	2
 F dshift		1

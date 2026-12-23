@@ -1,0 +1,459 @@
+/*  Part of SWI-Prolog
+
+    Author:        Jan Wielemaker
+    E-mail:        jan@swi-prolog.org
+    WWW:           http://www.swi-prolog.org
+    Copyright (c)  2026, SWI-Prolog Solutions b.v.
+    All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions
+    are met:
+
+    1. Redistributions of source code must retain the above copyright
+       notice, this list of conditions and the following disclaimer.
+
+    2. Redistributions in binary form must reproduce the above copyright
+       notice, this list of conditions and the following disclaimer in
+       the documentation and/or other materials provided with the
+       distribution.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+    "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+    LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+    FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+    COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+    INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+    BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+    LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+    CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+    LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
+    ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+    POSSIBILITY OF SUCH DAMAGE.
+*/
+
+
+:- module(test_prolog_proof, [test_prolog_proof/0]).
+:- use_module(library(plunit)).
+:- use_module(library(prolog_proof)).
+:- use_module(library(debug), [assertion/1]).
+:- autoload(library(apply), [maplist/3]).
+:- autoload(library(aggregate), [aggregate_all/3]).
+:- autoload(library(lists), [numlist/3, member/2, append/3]).
+
+/** <module> Test recording proof trees
+
+The trees of pure programs are compared to the ones created by a meta
+interpreter.
+*/
+
+test_prolog_proof :-
+    run_tests([ prolog_proof,
+                proof_budget,
+                proof_hazard
+              ]).
+
+:- if(current_predicate(system:'$proof_start'/1)).
+
+:- begin_tests(prolog_proof).
+
+test(nrev, Tree == Expected) :-
+    G = nrev([1,2,3,4], _),
+    tree(G, Tree),
+    solve(G, Expected).
+test(backtrack, Trees == Expected) :-
+    findall(T, tree(p(_), T), Trees),
+    findall(T, solve(p(_), T), Expected).
+test(permutation, Trees == Expected) :-
+    findall(T, tree(perm([a,b,c], _), T), Trees),
+    findall(T, solve(perm([a,b,c], _), T), Expected).
+test(gc, Tree == Expected) :-           % GC in the recorded goal
+    G = gc(20, _),
+    once(tree(G, Tree)),
+    once(solve(G, Expected)).
+test(large, Count-Calls == 5151-5151) :- % GC and stack shifts by the recorder
+    numlist(1, 100, L),
+    record_proof(nrev(L, _), Proof),
+    proof_property(Proof, calls(Calls)),
+    count(Proof, Count0),
+    Count is Count0-1.
+test(lco, Depth == 20001) :-            % needs no frames
+    record_proof(count_down(20000), Proof),
+    deepest(Proof, Depth).
+test(maplist, Tree == [maplist(succ_or_same,[1,2],[2,3])-
+                       [ succ_or_same(1,2)-[],
+                         succ_or_same(2,3)-[]
+                       ]]) :-
+    tree(maplist(succ_or_same, [1,2], _), Tree).
+test(condition, T1-T2 == [ite(1,yes)-[ok(1)-[]]]-[ite(2,no)-[mk(no)-[]]]) :-
+    tree(ite(1, _), T1),
+    tree(ite(2, _), T2).
+test(catch, Tree == [catch(raise(2),oops,ok(1))-[ok(1)-[]]]) :-
+    tree(catch(raise(_), _, ok(1)), Tree0),
+    Tree0 = [catch(raise(_),E,R)-C],
+    Tree = [catch(raise(2),E,R)-C].
+test(findall, Tree =@= [findall(x, edge(_,_), [x,x])-[]]) :-
+    tree(findall(x, edge(_,_), _), Tree).
+test(wakeup, Goal == test_prolog_proof:pos(1)) :-
+    record_proof((freeze(X, test_prolog_proof:pos(X)), q(X)), Proof),
+    !,
+    proof_children(Proof, [_,Q]),
+    proof_children(Q, [W]),
+    proof_children(W, [Pos]),
+    proof_goal(Pos, Goal).
+test(tabled, Tree == [path(a,c)-[]]) :-
+    abolish_all_tables,
+    tree(path(a,c), Tree).
+test(clause, Heads == [p(2), q(2), r(2)]) :-
+    record_proof(p(_), Proof),
+    !,
+    proof_children(Proof, [P]),
+    proof_children(P, [Q,R]),
+    maplist(node_head, [P,Q,R], Heads).
+test(call_pc) :-                        % normal and last call
+    record_proof(p(_), Proof),
+    !,
+    proof_children(Proof, [P]),
+    proof_clause(P, Clause),
+    proof_children(P, [Q,R]),
+    proof_call_pc(Q, Clause, PC1),
+    proof_call_pc(R, Clause, PC2),
+    assertion(PC1 < PC2),
+    assertion(called_at(Clause, PC1, q/1)),
+    assertion(called_at(Clause, PC2, r/1)).
+test(det, true) :-
+    record_proof(ok(1), _).
+test(fail, fail) :-
+    record_proof(ok(2), _).
+test(stopped) :-                        % no longer recording
+    \+ record_proof(ok(2), _),
+    catch(record_proof(raise(1), _), oops, true),
+    once(record_proof(p(_), _)),
+    forall(record_proof(p(_), _), true),
+    record_proof(ok(1), _).
+test(nested, error(permission_error(record, proof, proof))) :-
+    record_proof(record_proof(ok(1), _), _).
+test(erased, Clause == erased) :-       % clause is erased while in the tree
+    retractall(dyn(_)),
+    assertz((dyn(X) :- X = 1)),
+    record_proof(dyn(_), Proof),
+    retractall(dyn(_)),
+    garbage_collect_clauses,
+    garbage_collect_atoms,
+    proof_children(Proof, [D]),
+    proof_clause(D, Ref),
+    (   clause(_, _, Ref)
+    ->  Clause = Ref
+    ;   Clause = erased
+    ).
+
+:- end_tests(prolog_proof).
+
+:- begin_tests(proof_budget).
+
+test(size, true) :-                     % close to the budget
+    record_proof(fib(18, _), Proof, [max_nodes(1000)]),
+    !,
+    kept(Proof, Count),
+    assertion(Count > 100),
+    assertion(Count =< 1100).
+test(expand, Tree == Expected) :-       % same tree after expanding
+    G = nrev([1,2,3,4,5,6,7,8], _),
+    tree(G, Expected),
+    tree(G, Tree, [max_nodes(4)]).
+test(expand_nondet, Trees == Expected) :-
+    findall(T, tree(perm([a,b,c], _), T), Expected),
+    findall(T, tree(perm([a,b,c], _), T, [max_nodes(3)]), Trees).
+test(lco, true) :-                      % deep, but few nodes
+    record_proof(count_down(20000), Proof, [max_nodes(100)]),
+    kept(Proof, Count),
+    assertion(Count =< 200).
+test(cut) :-
+    record_proof(fib(10, _), Proof, [max_nodes(10)]),
+    !,
+    proof_children(Proof, [Fib]),
+    proof_children(Fib, [_,Sub|_]),
+    assertion(proof_property(Sub, cut)),
+    proof_children(Sub, [], [expand(false)]),
+    proof_children(Sub, Children),
+    assertion(length(Children, 4)).
+test(wide, Len == 1000) :-              % budget is less than the children
+    numlist(1, 1000, L),
+    record_proof(maplist(succ_or_same, L, _), Proof, [max_nodes(100)]),
+    proof_children(Proof, [Maplist]),
+    proof_children(Maplist, Children),
+    length(Children, Len).
+test(gc, true) :-                       % prune while there are choice points
+    record_proof(walk(200), Proof, [max_nodes(300)]),
+    !,
+    garbage_collect,
+    kept(Proof, Count),
+    assertion(Count =< 400).
+test(bug, Bug == bfib(1,2)) :-          % find a bug in a large run
+    record_proof(bfib(17, _), Proof, [max_nodes(500)]),
+    !,
+    proof_children(Proof, [Root]),
+    diagnose(Root, Node),
+    proof_goal(Node, _:Bug).
+
+:- end_tests(proof_budget).
+
+:- begin_tests(proof_hazard, [cleanup(cleanup_hazards)]).
+
+test(database, E == [database]) :-
+    hazards(assertz(dyn(1)), E).
+test(failed, E == [global]) :-          % also if it failed
+    hazards((nb_setval(test_prolog_proof, 1), fail ; true), E).
+test(sink, E == []) :-
+    hazards(format(atom(_), x, []), E).
+test(output, E == [output]) :-
+    hazards(with_output_to(string(_), write(x)), E).
+test(stream, E == [external]) :-
+    open_null_stream(S),
+    call_cleanup(hazards(write(S, x), E), close(S)).
+test(random, E == [random]) :-
+    hazards(_ is random(10), E).
+test(unstable, E == [unstable]) :-
+    hazards(get_time(_), E).
+test(cputime, E == [unstable]) :-
+    hazards(_ is cputime, E).
+test(message, E == [output]) :-
+    hazards(print_message(silent, format(x, [])), E).
+test(declared, E == [output]) :-        % declaration covers callees
+    replay_hazard(test_prolog_proof:my_log/0, output),
+    hazards(test_prolog_proof:my_log, E).
+test(depth, E == [database]) :-         % below the depth limit
+    record_proof(deep_effect(20), Proof, [max_nodes(4)]),
+    !,
+    proof_children(Proof, [Deep]),
+    findall(Ef, proof_property(Deep, hazard(Ef)), E).
+test(replay_database, true) :-          % replay does not change database
+    clean_dyn,
+    record_proof(deep_effect(20), Proof, [max_nodes(4)]),
+    !,
+    tree(Proof),
+    aggregate_all(count, test_prolog_proof:dyn(_), Count),
+    assertion(Count == 1).
+test(replay_input, error(permission_error(replay([input]), goal, _))) :-
+    setup_call_cleanup(
+        open_string("a. b.", In),
+        record_proof(deep_read(20, In, _), Proof, [max_nodes(4)]),
+        close(In)),
+    tree(Proof).
+test(replay_different, error(permission_error(replay(different), goal, _))) :-
+    clean_dyn,
+    assertz(test_prolog_proof:dyn(1)),
+    record_proof(deep_dyn(20, _), Proof, [max_nodes(4)]),
+    !,
+    clean_dyn,
+    tree(Proof).
+
+:- end_tests(proof_hazard).
+
+                /*******************************
+                *            HELPERS           *
+                *******************************/
+
+%   Both create a list of Goal-Children, ignoring calls to built-in
+%   predicates.
+
+:- meta_predicate tree(0, -), tree(0, -, +), hazards(0, -), run(0).
+
+tree(G, Tree) :-
+    tree(G, Tree, []).
+
+tree(G, Tree, Options) :-
+    record_proof(G, Proof, Options),
+    proof_children(Proof, Children),
+    trees(Children, Tree).
+
+tree(Proof) :-
+    proof_children(Proof, Children),
+    trees(Children, _).
+
+hazards(G, Hazards) :-
+    record_proof(run(G), Proof),
+    !,
+    proof_children(Proof, [Node]),
+    findall(E, proof_property(Node, hazard(E)), Hazards).
+
+run(G) :- call(G).
+
+%   Number of nodes without expanding
+
+kept(Proof, Count) :-
+    proof_children(Proof, Children, [expand(false)]),
+    maplist(kept, Children, Counts),
+    sum(Counts, 1, Count).
+
+%   Top down search for bfib/2, using fib/2 as oracle
+
+diagnose(Node, Bug) :-
+    proof_children(Node, Children, [max_nodes(500)]),
+    (   member(Child, Children),
+        proof_goal(Child, _:bfib(N,F)),
+        \+ fib(N, F)
+    ->  diagnose(Child, Bug)
+    ;   Bug = Node
+    ).
+
+clean_dyn :-
+    retractall(dyn(_)).
+
+cleanup_hazards :-
+    clean_dyn,
+    nb_delete(test_prolog_proof).
+
+trees([], []).
+trees([H|T], Trees) :-
+    proof_property(H, trusted),
+    proof_children(H, []),
+    proof_goal(H, _:G),
+    \+ keep(G),
+    !,
+    trees(T, Trees).
+trees([H|T], [G-Sub|Trees]) :-
+    proof_goal(H, _:G),
+    proof_children(H, Children),
+    trees(Children, Sub),
+    trees(T, Trees).
+
+keep(findall(_,_,_)).
+
+solve(G, [G-Tree]) :-
+    clause(G, Body),
+    solve_body(Body, Tree).
+
+solve_body((A,B), Tree) :-
+    !,
+    solve_body(A, TA),
+    solve_body(B, TB),
+    append(TA, TB, Tree).
+solve_body(G, []) :-
+    predicate_property(G, built_in),
+    !,
+    call(G).
+solve_body(G, Tree) :-
+    solve(G, Tree).
+
+count(Proof, Count) :-
+    proof_children(Proof, Children),
+    maplist(count, Children, Counts),
+    sum(Counts, 1, Count).
+
+sum([], S, S).
+sum([H|T], S0, S) :-
+    S1 is S0+H,
+    sum(T, S1, S).
+
+deepest(Proof, Depth) :-
+    proof_children(Proof, Children),
+    (   append(_, [Last], Children)
+    ->  deepest(Last, Depth)
+    ;   proof_property(Proof, depth(Depth))
+    ).
+
+node_head(Node, Head) :-
+    proof_goal(Node, M:Head),
+    proof_clause(Node, Ref),
+    clause(M:Head, _, Ref).
+
+%   True when the instruction that ends at PC calls PI.
+
+called_at(Clause, PC, PI) :-
+    called_at(Clause, 0, PC, PI).
+
+called_at(Clause, PC0, PC, PI) :-
+    PC0 < PC,
+    '$fetch_vm'(Clause, PC0, Next, Instruction),
+    (   Next == PC
+    ->  arg(_, Instruction, Called),
+        strip_module(Called, _, PI),
+        !
+    ;   called_at(Clause, Next, PC, PI)
+    ).
+
+                /*******************************
+                *           PROGRAMS           *
+                *******************************/
+
+:- dynamic
+    nrev/2, app/3, p/1, q/1, r/1, perm/2, sel/3, gc/2, dyn/1.
+
+nrev([], []).
+nrev([H|T], R) :- nrev(T, R0), app(R0, [H], R).
+
+app([], L, L).
+app([H|T], L, [H|R]) :- app(T, L, R).
+
+p(X) :- q(X), r(X).
+
+q(1).
+q(2).
+q(3).
+
+r(X) :- X > 1.
+
+pos(X) :- X > 0.
+
+perm([], []).
+perm(L, [H|T]) :- sel(H, L, R), perm(R, T).
+
+sel(X, [X|T], T).
+sel(X, [H|T], [H|R]) :- sel(X, T, R).
+
+gc(0, []).
+gc(N, [f(N)|T]) :- N > 0, garbage_collect, N1 is N-1, gc(N1, T).
+
+count_down(0) :- !.
+count_down(N) :- N1 is N-1, count_down(N1).
+
+succ_or_same(X, Y) :- Y is X+1.
+
+ite(X, Y) :- ( ok(X) -> Y = yes ; mk(Y) ).
+
+fib(0, 0).
+fib(1, 1).
+fib(N, F) :-
+    N > 1, A is N-1, B is N-2, fib(A, FA), fib(B, FB), F is FA+FB.
+
+bfib(0, 0).
+bfib(1, 2).                             % bug
+bfib(N, F) :-
+    N > 1, A is N-1, B is N-2, bfib(A, FA), bfib(B, FB), F is FA+FB.
+
+walk(0) :- !.
+walk(N) :- member(_, [a,b]), nrev([a,b,c], _), N1 is N-1, walk(N1).
+
+deep_effect(0) :- assertz(dyn(1)).
+deep_effect(N) :- N > 0, N1 is N-1, deep_effect(N1).
+
+deep_read(0, In, X) :- read(In, X).
+deep_read(N, In, X) :- N > 0, N1 is N-1, deep_read(N1, In, X).
+
+deep_dyn(0, X) :- dyn(X).
+deep_dyn(N, X) :- N > 0, N1 is N-1, deep_dyn(N1, X).
+
+my_log :-
+    nb_setval(test_prolog_proof, 1),
+    get_time(_).
+
+ok(1).
+
+mk(no).
+
+raise(X) :- q(X), throw(oops).
+
+edge(a, b).
+edge(b, c).
+
+:- table path/2.
+
+path(X, Y) :- edge(X, Y).
+path(X, Y) :- path(X, Z), edge(Z, Y).
+
+:- else.
+
+test_prolog_proof.
+
+:- endif.

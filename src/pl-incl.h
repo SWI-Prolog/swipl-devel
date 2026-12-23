@@ -1093,6 +1093,7 @@ typedef enum
 #define	ALERT_BUFFER	     0x100
 #define	ALERT_UNDO	     0x200
 #define ALERT_COVERAGE	     0x400
+#define ALERT_PROOF	     0x800
 
 
 		 /*******************************
@@ -1183,6 +1184,15 @@ with one operation, it turns out to be faster as well.
 #define P_CHECK_SSU		FLAG64(39) /* Check mixed => and :- */
 #define P_SHIFT_BARRIER		FLAG64(40) /* shift/1 cannot capture through */
 #define P_LIGHT			FLAG64(41) /* Foreign: call without a frame */
+#define P_HAZARD_DATABASE	FLAG64(43) /* Changes the database */
+#define P_HAZARD_GLOBAL		FLAG64(44) /* Changes global variables */
+#define P_HAZARD_INPUT		FLAG64(45) /* Reads input */
+#define P_HAZARD_OUTPUT		FLAG64(46) /* Writes output */
+#define P_HAZARD_EXTERNAL	FLAG64(47) /* Depends on external state */
+#define P_HAZARD_RANDOM	FLAG64(48) /* Uses random numbers */
+#define P_HAZARD_UNSTABLE	FLAG64(49) /* Result differs, e.g., time */
+#define P_HAZARDS		(0x7fLL<<P_HAZARD_SHIFT)
+#define P_HAZARD_SHIFT		42
 #define P_FUSED			FLAG64(42) /* Clauses are fused (fuseDefinition()) */
 
 /* Flags on clauses (unsigned int) */
@@ -1289,9 +1299,12 @@ Macros for environment frames (local stack frames)
 #define FR_ARGS_SAVED		(0x00040000) /* Arguments are saved */
 #define FR_LCO			(0x00080000) /* Reused by a last call */
 
-#define FR_MAGIC_MASK		(0xfff00000)
-#define FR_MAGIC_MASK2		(0xffe00000)
-#define FR_MAGIC		(0xc9d00000)
+#define FR_PROOF		(0x00100000) /* fr->proof_info is valid */
+
+/* The lowest bit of the magic must be set: killFrame() clears it */
+#define FR_MAGIC_MASK		(0xffe00000)
+#define FR_MAGIC_MASK2		(0xffc00000)
+#define FR_MAGIC		(0xc9e00000)
 
 #define isFrame(fr)		(((fr)->flags&FR_MAGIC_MASK) == FR_MAGIC)
 #define wasFrame(fr)		(((fr)->flags&FR_MAGIC_MASK2) == \
@@ -1430,7 +1443,7 @@ typedef uint64_t lgen_t;
 
 #define FR_LCO_CLEAR	(FR_SKIPPED|FR_WATCHED|FR_CAUGHT|\
 			 FR_HIDE_CHILDS|FR_CLEANUP|FR_SSU_DET|FR_TBL_RESUMED|\
-			 FR_PROF_NODE|FR_GEN|FR_ARGS_SAVED)
+			 FR_PROF_NODE|FR_PROOF|FR_GEN|FR_ARGS_SAVED)
 
 /* The profiler node of a frame is only valid if FR_PROF_NODE is set.
    Creating a frame or calling in an existing one (last call) clears the
@@ -1441,7 +1454,22 @@ typedef uint64_t lgen_t;
 #define profNodeFrame(fr) \
 	(ison(fr, FR_PROF_NODE) ? (fr)->prof_node : NULL)
 #define setProfNodeFrame(fr, node) \
-	do { (fr)->prof_node = (node); setLocal(fr, FR_PROF_NODE); } while(0)
+	do { (fr)->prof_node = (node); \
+	     clearLocal(fr, FR_PROOF); \
+	     setLocal(fr, FR_PROF_NODE); \
+	   } while(0)
+
+/* The proof recorder (pl-ddebug.c) uses the same field if FR_PROOF is
+   set.  The value holds the depth of the open call of the frame.  As it
+   is a number, GC and stack shifts need not know about it.
+*/
+#define proofFrame(fr) \
+	(ison(fr, FR_PROOF) ? (fr)->proof_info : 0)
+#define setProofFrame(fr, info) \
+	do { (fr)->proof_info = (info); \
+	     clearLocal(fr, FR_PROF_NODE); \
+	     setLocal(fr, FR_PROOF); \
+	   } while(0)
 #endif
 #define FR_CLEAR_NEXT	(FR_LCO_CLEAR|FR_DET|FR_DETGUARD)
 #define FR_CLEAR_ALWAYS (FR_CONTEXT|FR_DETGUARD_SET)
@@ -2069,7 +2097,10 @@ struct localFrame
   unsigned int	level;			/* recursion level */
   unsigned int	flags;			/* packed long holding: */
 #ifdef O_PROFILE
-  struct call_node *prof_node;		/* Profiling node */
+  union
+  { struct call_node *prof_node;	/* Profiling node (FR_PROF_NODE) */
+    uintptr_t	proof_info;		/* Proof recorder (FR_PROOF) */
+  };
 #endif
 } WORD_ALIGNED;
 

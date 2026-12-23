@@ -49,6 +49,7 @@
 #include "pl-pro.h"
 #include "pl-modul.h"
 #include "pl-wam.h"
+#include "pl-ddebug.h"
 #include "pl-fli.h"
 #include "pl-gc.h"
 #include "pl-funct.h"
@@ -4983,6 +4984,7 @@ autoLoader(Definition def)
   cell.definition = def;
   cell.next = LD->autoload.nesting;
   LD->autoload.nesting = &cell;
+  SUSPEND_RECORDING();
   if ( (qid = PL_open_query(MODULE_system, PL_Q_NODEBUG|PL_Q_PASS_EXCEPTION,
 			    GD->procedures.undefinterc4, argv)) )
   { if ( PL_next_solution(qid) )
@@ -4991,6 +4993,7 @@ autoLoader(Definition def)
   } else if ( PL_exception(0) )
   { PL_clear_exception();
   }
+  RESUME_RECORDING();
   LD->autoload.nesting = LD->autoload.nesting->next;
   pop_input_context();
   PL_discard_foreign_frame(cid);
@@ -5734,6 +5737,13 @@ static const patt_mask patt_masks[] =
   { ATOM_det,		   P_DET },
   { ATOM_sig_atomic,	   P_SIG_ATOMIC },
   { ATOM_shift_barrier,	   P_SHIFT_BARRIER },
+  { ATOM_hazard_database,  P_HAZARD_DATABASE },
+  { ATOM_hazard_global,	   P_HAZARD_GLOBAL },
+  { ATOM_hazard_input,	   P_HAZARD_INPUT },
+  { ATOM_hazard_output,	   P_HAZARD_OUTPUT },
+  { ATOM_hazard_external,  P_HAZARD_EXTERNAL },
+  { ATOM_hazard_random,	   P_HAZARD_RANDOM },
+  { ATOM_hazard_unstable,  P_HAZARD_UNSTABLE },
   { (atom_t)0,		   0 }
 };
 

@@ -34,7 +34,8 @@
 
 :- module(test_clause_position, [test_clause_position/0]).
 :- use_module(library(plunit)).
-:- autoload(library(lists), [member/2]).
+:- autoload(library(lists), [append/3, member/2, reverse/2]).
+:- autoload(library(prolog_stack), [clause_goal_lines/4]).
 
 /** <module> Test finding the subgoal from a program counter
 */
@@ -47,6 +48,9 @@ tail(X, [H|T], [H|R]) :- X > H, tail(X, T, R).
 last(X, Y) :- X > Y, other(Y, a).
 last_or(X, Y) :- ( X > Y ; other(Y, X) ).
 other(_, _).
+lines(X) :-
+    other(X, a),
+    other(X, b), other(X, c).
 
 %   Positions of the break points of the only clause of Head.  A last call has two
 %   versions of the code.
@@ -75,6 +79,22 @@ test(last_call_pc, P == [2,2]) :-       % return address of I_LCALL
     clause(last(_,_), _, Ref),
     lco_pc(Ref, 0, PC),
     '$clause_term_position'(Ref, PC, P).
+
+test(lines, Lines == [1,2,2]) :-        % PCs not in source order
+    clause(lines(_), _, Ref),
+    findall(PC, '$break_pc'(Ref, _, PC), PCs0),
+    findall(PC, ( member(PC, PCs0),
+                  '$clause_term_position'(Ref, PC, P),
+                  P = [2|_]             % in the body
+                ), PCs1),
+    reverse(PCs1, PCs),
+    clause_property(Ref, file(File)),
+    clause_property(Ref, line_count(Line0)),
+    clause_goal_lines(Ref, PCs, File, Pairs),
+    findall(L, (member(_-Line, Pairs), L is Line-Line0), Lines).
+test(no_lines, fail) :-
+    clause(append(_,_,_), _, Ref),
+    clause_goal_lines(Ref, [], _, _).
 
 lco_pc(Ref, PC0, PC) :-
     '$fetch_vm'(Ref, PC0, PC1, Instr),

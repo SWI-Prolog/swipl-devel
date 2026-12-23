@@ -51,6 +51,7 @@
 #include "pl-zip.h"
 #include "pl-wrap.h"
 #include "pl-event.h"
+#include "pl-ddebug.h"
 #include "pl-fli.h"
 #include "pl-funct.h"
 #include "pl-modul.h"
@@ -1288,8 +1289,9 @@ handleSigInt(DECL_LD)
 }
 #endif
 
-int
-handleSignals(DECL_LD)
+#define handle_signals(_) LDFUNC(handle_signals, _)
+static int
+handle_signals(DECL_LD)
 { int done = 0;
   int i;
 
@@ -1358,6 +1360,19 @@ handleSignals(DECL_LD)
     updateAlerted(LD);
 
   return done;
+}
+
+/* Signal handlers are not part of the proof we may be recording */
+
+int
+handleSignals(DECL_LD)
+{ int rc;
+
+  SUSPEND_RECORDING();
+  rc = handle_signals();
+  RESUME_RECORDING();
+
+  return rc;
 }
 
 
@@ -1654,6 +1669,10 @@ emptyStacks(void)
     LD->undo.undo_list      = init_undo_list(); /* must be first.  See __do_undo() */
     LD->tabling.delay_list  = init_delay_list();
     LD->tabling.idg_current = PL_new_term_ref();
+#ifdef O_PROFILE
+    LD->ddebug.root         = PL_new_term_ref();
+    LD->ddebug.tmp          = PL_new_term_ref();
+#endif
 #ifdef O_GVAR
     destroyGlobalVars();
 #endif

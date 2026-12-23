@@ -38,6 +38,7 @@
           [ get_prolog_backtrace/2,     % +MaxDepth, -Stack
             get_prolog_backtrace/3,     % +MaxDepth, -Stack, +Options
             prolog_stack_frame_property/2, % +Frame, ?Property
+            clause_goal_lines/4,        % +Clause, +PCs, -File, -Lines
             print_prolog_backtrace/2,   % +Stream, +Stack
             print_prolog_backtrace/3,   % +Stream, +Stack, +Options
             backtrace/1,                % +MaxDepth
@@ -46,7 +47,8 @@
           ]).
 :- use_module(library(debug),[debug/3]).
 :- autoload(library(error),[must_be/2]).
-:- autoload(library(lists),[nth1/3,append/3]).
+:- autoload(library(apply),[maplist/3]).
+:- autoload(library(lists),[nth1/3,append/3,member/2]).
 :- autoload(library(option),[option/2,option/3,merge_options/3]).
 :- autoload(library(prolog_clause),
 	    [clause_name/2,predicate_name/2,clause_info/4]).
@@ -221,9 +223,7 @@ more_stack(_) :-
 clause_where(true, Clause, PC, clause(Clause, PC), _).
 clause_where(false, Clause, PC, pred_line(PredName, File:Line), Options) :-
     option(subgoal_positions(true), Options, true),
-    subgoal_position(Clause, PC, File, CharA, _CharZ),
-    File \= @(_),                 % XPCE Object reference
-    lineno(File, CharA, Line),
+    clause_goal_lines(Clause, [PC], File, [PC-Line]),
     clause_predicate_name(Clause, PredName),
     !.
 clause_where(false, Clause, _PC, pred_line(PredName, File:Line), _Options) :-
@@ -331,9 +331,7 @@ prolog_stack_frame_property(frame(Level,_,_), level(Level)).
 prolog_stack_frame_property(frame(_,Where,_), predicate(PI)) :-
     frame_predicate(Where, PI).
 prolog_stack_frame_property(frame(_,clause(Clause,PC),_), location(File:Line)) :-
-    subgoal_position(Clause, PC, File, CharA, _CharZ),
-    File \= @(_),                   % XPCE Object reference
-    lineno(File, CharA, Line).
+    clause_goal_lines(Clause, [PC], File, [PC-Line]).
 prolog_stack_frame_property(frame(_,_,_,Goal), goal(Goal)) :-
     Goal \== 0.
 
@@ -511,15 +509,38 @@ backtrace(MaxDepth) :-
     print_prolog_backtrace(user_error, Stack).
 
 
-subgoal_position(ClauseRef, PC, File, CharA, CharZ) :-
-    debug(backtrace, 'Term-position in ~p at PC=~w:', [ClauseRef, PC]),
-    clause_info(ClauseRef, File, TPos, _),
-    '$clause_term_position'(ClauseRef, PC, List),
+%!  clause_goal_lines(+Clause, +PCs, -File, -Lines) is semidet.
+%
+%   Find the source lines for the goals of  Clause that are identified by
+%   the program counters PCs.  Lines is  a   list  PC-Line, ordered by the
+%   position in File.  Goals for which  we   cannot  find the position are
+%   not in Lines.  Fails if we cannot find   the source or the position of
+%   any of the goals.
+%
+%   This reads the  source  file  twice:  to  get  the  positions  and to
+%   translate these into lines.  Asking for all  goals of a clause at once
+%   is thus much faster than asking for them one by one.
+
+clause_goal_lines(Clause, PCs, File, Lines) :-
+    debug(backtrace, 'Term-position in ~p at PCs=~w:', [Clause, PCs]),
+    clause_info(Clause, File, TermPos, _),
+    File \= @(_),                   % XPCE Object reference
+    findall(Char-PC,
+            ( member(PC, PCs),
+              goal_start(Clause, PC, TermPos, Char)
+            ),
+            Starts0),
+    Starts0 = [_|_],
+    keysort(Starts0, Starts),
+    char_lines(File, Starts, Lines).
+
+goal_start(Clause, PC, TermPos, Char) :-
+    '$clause_term_position'(Clause, PC, List),
     debug(backtrace, '\t~p~n', [List]),
-    find_subgoal(List, TPos, PosTerm),
+    find_subgoal(List, TermPos, PosTerm),
     compound(PosTerm),
-    arg(1, PosTerm, CharA),
-    arg(2, PosTerm, CharZ).
+    !,
+    arg(1, PosTerm, Char).
 
 %!  find_subgoal(+PosList, +TermPos, -SubGoalPos).
 %
@@ -541,19 +562,23 @@ find_subgoal(List, parentheses_term_position(_,_,Pos), SPos) :-
 find_subgoal(_, Pos, Pos).
 
 
-%!  lineno(+File, +Char, -Line)
+%!  char_lines(+File, +Chars, -Lines) is det.
 %
-%   Translate a character location to  a   line-number.  Note  that this
-%   calls prolog_clause:try_open_source/2, but this is  always loaded as
-%   we would not have clause info without.
+%   Translate a list Char-Id into a list  Id-Line.  Chars must be ordered
+%   by Char, so we read the file only once.   Note that this calls
+%   prolog_clause:try_open_source/2, but this is  always loaded as we
+%   would not have clause info without.
 
-lineno(File, Char, Line) :-
+char_lines(File, Chars, Lines) :-
     setup_call_cleanup(
         ( prolog_clause:try_open_source(File, Fd),
           set_stream(Fd, newline(detect))
         ),
-        lineno_(Fd, Char, Line),
+        maplist(char_line(Fd), Chars, Lines),
         close(Fd)).
+
+char_line(Fd, Char-Id, Id-Line) :-
+    lineno_(Fd, Char, Line).
 
 lineno_(Fd, Char, L) :-
     stream_property(Fd, position(Pos)),
@@ -783,10 +808,13 @@ prolog:message(error(Error, context(Stack, Message))) -->
     },
     !,
     '$messages':translate_message(error(Error, context(_, Message))),
-    [ nl, 'In:', nl ],
-    (   {is_list(Frames)}
-    ->  message(Frames)
-    ;   ['~w'-[Frames]]
+    (   {Frames == []}                  % backtrace removed
+    ->  []
+    ;   [ nl, 'In:', nl ],
+        (   {is_list(Frames)}
+        ->  message(Frames)
+        ;   ['~w'-[Frames]]
+        )
     ).
 
 is_stack(Stack, Frames) :-

@@ -81,7 +81,7 @@ set(SRC_CORE pl-atom.c pl-wam.c pl-arith.c pl-bag.c pl-error.c
     pl-comp.c pl-zip.c pl-dwim.c pl-ext.c pl-flag.c
     pl-funct.c pl-gc.c pl-privitf.c pl-list.c pl-string.c
     pl-load.c pl-modul.c pl-op.c pl-prims.c pl-pro.c
-    pl-proc.c pl-prof.c pl-read.c pl-rec.c pl-setup.c
+    pl-proc.c pl-prof.c pl-ddebug.c pl-ddsearch.c pl-read.c pl-rec.c pl-setup.c
     pl-sys.c pl-trace.c pl-util.c pl-qlf.c pl-write.c
     pl-term.c pl-thread.c pl-srcfile.c
     pl-attvar.c pl-gvar.c pl-btree.c pl-termset.c
@@ -198,7 +198,9 @@ if(MULTI_THREADED)
        rwlocks.pl)
 endif()
 if(O_PROFILE)
-  list(APPEND SWIPL_DATA_library prolog_profile.pl)
+  list(APPEND SWIPL_DATA_library prolog_profile.pl prolog_proof.pl
+       prolog_proof_search.pl prolog_diagnose.pl prolog_ddebug_session.pl
+       prolog_ddebug.pl)
 endif()
 
 set(SWIPL_DATA_library_lynx format.pl html_style.pl html_text.pl

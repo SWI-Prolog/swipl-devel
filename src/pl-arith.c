@@ -65,6 +65,7 @@ in this array.
 #include "pl-gc.h"
 #include "pl-read.h"
 #include "os/pl-prologflag.h"
+#include "pl-ddebug.h"
 #include <math.h>
 #include <limits.h>
 #ifdef HAVE_FLOAT_H
@@ -4643,6 +4644,7 @@ ar_random(Number n1, Number r)
   if ( ar_sign_i(n1) <= 0 )
     return mustBePositive("random", 1, n1);
 
+  Recording(dd_hazard(P_HAZARD_RANDOM);)
   init_random();
 
   switch(n1->type)
@@ -4700,6 +4702,7 @@ static bool
 ar_random_float(Number r)
 { GET_LD
 
+  Recording(dd_hazard(P_HAZARD_RANDOM);)
   init_random();
 
   do
@@ -4785,7 +4788,10 @@ ar_nan(Number r)
 
 static bool
 ar_cputime(Number r)
-{ r->value.f = CpuTime(CPU_USER);
+{ GET_LD
+
+  Recording(dd_hazard(P_HAZARD_UNSTABLE);)
+  r->value.f = CpuTime(CPU_USER);
 
   r->type = V_FLOAT;
   succeed;

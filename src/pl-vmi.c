@@ -473,7 +473,7 @@ VMH(retry, 0, (), ())
     rframe->clause = NULL;
     environment_frame = FR = rframe;
     DEF = FR->predicate;
-    clearLocal(FR, FR_SKIPPED|FR_PROF_NODE|FR_GEN|FR_LEVEL);
+    clearLocal(FR, FR_SKIPPED|FR_PROF_NODE|FR_PROOF|FR_GEN|FR_LEVEL);
     exception_term = 0;
 
     VMH_GOTO(depart_or_retry_continue);
@@ -2005,6 +2005,7 @@ END_VMI
 
 VMH(i_enter_alerted, 0, (), ())
 { Coverage(FR, UNIFY_PORT);
+  Recording(dd_clause(FR);)
 #if O_DEBUGGER
   if ( debugstatus.debugging )
   { int action;
@@ -2356,7 +2357,11 @@ END_VMH
 	} while(0)
 
 VMH(depart_alerted, 0, (), ())
-{					/* play safe */
+{
+#ifdef O_PROFILE
+  Code callpc = PC;			/* return address of the call */
+#endif
+					/* play safe */
   lTop = (LocalFrame) argFrameP(FR, DEF->functor->arity);
   setGenerationFrame(FR);
   PC = DEF->codes;
@@ -2364,7 +2369,8 @@ VMH(depart_alerted, 0, (), ())
 				      /* we need the autoloader and get back */
   if ( DEF->codes[0] == encode(S_VIRGIN) &&
        !DEF->impl.any.defined && isoff(DEF, PROC_DEFINED) )
-  { PC = DEF->codes;
+  { Recording(if ( !LD->ddebug.suspended ) LD->ddebug.undef_pc = callpc;)
+    PC = DEF->codes;
     NEXT_INSTRUCTION;
   }
 
@@ -2408,6 +2414,7 @@ VMH(depart_alerted, 0, (), ())
   }
 
   Profile(setProfNodeFrame(FR, profCall(DEF)));
+  RecordOrThrow(dd_call(callpc))
   Coverage(FR, CALL_PORT);
 
 #ifdef O_LIMIT_DEPTH
@@ -2671,7 +2678,7 @@ END_VMH
 VMH(exit_continue_alerted, 0, (), ())
 { EXIT_CONTINUE_LEAVE();
 #ifdef O_PROFILE
-  if ( unlikely(LD->profile.active) )
+  if ( unlikely(LD->profile.active || LD->ddebug.active) )
     VMH_GOTO(exit_profile);
 #endif
   NEXT_INSTRUCTION;
@@ -2709,6 +2716,7 @@ VMH(exit_watched, 0, (), ())
   LOAD_REGISTERS(QID);
   if ( exception_term )
     THROW_EXCEPTION;
+  RecordOrThrow(dd_exit(FR))
 
   NEXT_INSTRUCTION;
 }
@@ -2716,6 +2724,7 @@ END_VMH
 
 VMH(exit_profile, 0, (), ())
 { Profile(profResumeParent(profNodeFrame(FR)));
+  RecordOrThrow(dd_exit(FR))
   NEXT_INSTRUCTION;
 }
 END_VMH
@@ -2758,6 +2767,7 @@ VMI(I_EXITFACT, 0, 0, ())
     }
 #endif /*O_DEBUGGER*/
     Coverage(FR, UNIFY_PORT);
+    Recording(dd_clause(FR);)
   }
   VMH_GOTO(exit_checking_wakeup);
 }
@@ -2842,6 +2852,7 @@ VMI(I_EXITQUERY, 0, 0, ())
     else
       profResumeParent(NULL);
   }
+  RecordOrThrow(dd_exit(parentFrame(FR)))
 #endif
 
   QF->foreign_frame = PL_open_foreign_frame();
@@ -6314,6 +6325,8 @@ VMH(b_throw, 0, (), ())
     break;
   } /* Ends "rewritten" loop */
   PL_close_foreign_frame(fid);
+  Recording(dd_raise(catchfr_ref ? (LocalFrame)valTermRef(catchfr_ref) :
+				   &QueryFromQid(QID)->top_frame);)
   VMH_GOTO(b_throw_debug, catchfr_ref, outofstack);
 }
 END_VMH
@@ -6443,7 +6456,7 @@ VMH(b_throw_unwind_debug, 4, (term_t, Stack, bool, int), (catchfr_ref, outofstac
 	  DEF = FR->predicate;
 	  restoreArgsFrame(FR);
 	  FR->clause = NULL;
-	  clearLocal(FR, FR_PROF_NODE|FR_GEN|FR_LEVEL);
+	  clearLocal(FR, FR_PROF_NODE|FR_PROOF|FR_GEN|FR_LEVEL);
 	  VMH_GOTO(depart_or_retry_continue);
 	case PL_TRACE_ACTION_ABORT:
 	  THROW_EXCEPTION;
@@ -6874,6 +6887,8 @@ VMH(i_metacall_common, 3, (Word, int, bool), (a, callargs, is_call0))
 #ifdef O_PROFILE
 	if ( ison(FR, FR_PROF_NODE) )
 	  setProfNodeFrame(NFR, FR->prof_node);
+	else if ( ison(FR, FR_PROOF) )
+	  setProofFrame(NFR, FR->proof_info);
 #endif
 #ifdef O_LOGICAL_UPDATE
 	cl->generation.erased = GEN_INFINITE;
@@ -8147,7 +8162,7 @@ next_choice:
 	    environment_frame = FR;
 	    DEF = FR->predicate;
 	    restoreArgsFrame(FR);
-	    clearLocal(FR, FR_CAUGHT|FR_SKIPPED|FR_PROF_NODE|FR_GEN|FR_LEVEL);
+	    clearLocal(FR, FR_CAUGHT|FR_SKIPPED|FR_PROF_NODE|FR_PROOF|FR_GEN|FR_LEVEL);
 	    VMH_GOTO(depart_or_retry_continue);
 	  case PL_TRACE_ACTION_ABORT:
 	    THROW_EXCEPTION;
@@ -8195,6 +8210,7 @@ next_choice:
 	THROW_EXCEPTION;
     }
     Profile(profFail(BFR->prof_node));
+    Recording(dd_redo();)
   }
 
   choice_type chp_type = BFR->type;	/* common cases without a jump table */
@@ -8471,7 +8487,7 @@ VMH(debug_redo_continue, 1, (int), (action))
       if ( LD->trace.yield.redo.is_jump )
 	TRACE_RETRY;
       restoreArgsFrame(FR);
-      clearLocal(FR, FR_PROF_NODE|FR_GEN|FR_LEVEL);
+      clearLocal(FR, FR_PROF_NODE|FR_PROOF|FR_GEN|FR_LEVEL);
       VMH_GOTO(depart_or_retry_continue);
     case PL_TRACE_ACTION_ABORT:
       THROW_EXCEPTION;

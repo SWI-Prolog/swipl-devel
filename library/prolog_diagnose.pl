@@ -1,0 +1,558 @@
+/*  Part of SWI-Prolog
+
+    Author:        Jan Wielemaker
+    E-mail:        jan@swi-prolog.org
+    WWW:           http://www.swi-prolog.org
+    Copyright (c)  2026, SWI-Prolog Solutions b.v.
+    All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions
+    are met:
+
+    1. Redistributions of source code must retain the above copyright
+       notice, this list of conditions and the following disclaimer.
+
+    2. Redistributions in binary form must reproduce the above copyright
+       notice, this list of conditions and the following disclaimer in
+       the documentation and/or other materials provided with the
+       distribution.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+    "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+    LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+    FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+    COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+    INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+    BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+    LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+    CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+    LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
+    ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+    POSSIBILITY OF SUCH DAMAGE.
+*/
+
+
+:- module(prolog_diagnose,
+          [ dd_kind/2,                % +Node, -Kind
+            dd_goal/2,                % +Node, -Goal
+            dd_children/2,            % +Node, -Children
+            dd_children/3,            % +Node, -Children, +Options
+            dd_clause/2,              % +Node, -ClauseRef
+            dd_location/2,            % +Node, -Location
+            dd_call_location/2,       % +Node, -Location
+            dd_call_locations/2,      % +Nodes, -Locations
+            dd_property/2,            % +Node, ?Property
+            dd_bindings/2,            % +Node, -Bindings
+            dd_start/2,               % +Root, -Node
+            dd_hides_goals/1,         % +Node
+            dd_next_question/5,       % +Children, :Judge, -Type, -Steps, +Options
+            dd_diagnose/4             % +Node, :Oracle, -Bug, +Options
+          ]).
+
+/** <module> Find the cause of wrong and missing answers
+
+This library provides _declarative debugging_ (_algorithmic debugging_)
+for goals that are recorded by library(prolog_proof) or
+library(prolog_proof_search).  It is the basis for user interfaces, such as
+library(prolog_ddebug), and for automatic diagnosis, where another program
+or a specification decides whether a result is correct.
+
+There are three kinds of nodes.  The question about a node depends on the
+kind.
+
+  - proof
+    Node of a proof.  Is the goal, as it is instantiated by the proof,
+    true?
+  - answer
+    Answer from a search.  Same question.
+  - call
+    Call from a search.  Are the answers correct and complete?
+
+If a node is wrong while everything it depends on is correct, the node
+itself is the cause.  Next to `correct` and `wrong`, a node can be judged
+`inadmissible`:  the goal should not have been called this way, for example
+because an argument has the wrong type.  Now the cause is in the caller,
+or in one of the goals before it.
+*/
+
+:- autoload(library(apply), [exclude/3, include/3, maplist/3]).
+:- autoload(library(lists), [append/2, last/2, member/2, memberchk/2]).
+:- autoload(library(pairs), [group_pairs_by_key/2]).
+:- autoload(library(prolog_code), [is_control_goal/1]).
+:- autoload(library(prolog_clause), [clause_info/5]).
+:- autoload(library(prolog_proof),
+            [ proof_goal/2, proof_children/3, proof_clause/2,
+              proof_call_pc/3, proof_property/2
+            ]).
+:- autoload(library(prolog_proof_search),
+            [ search_goal/2, search_children/3, answer_children/3,
+              answer_call/2, answer_clause/2, search_call_pc/3,
+              search_property/2
+            ]).
+:- autoload(library(prolog_stack), [clause_goal_lines/4]).
+
+:- meta_predicate
+    dd_next_question(+, 2, -, -, +),
+    dd_diagnose(+, 2, -, +),
+    untrusted(2, +, -).
+
+                /*******************************
+                *             NODES            *
+                *******************************/
+
+%!  dd_kind(+Node, -Kind) is det.
+%
+%   Kind is one of `proof`, `answer` or `call`.
+
+dd_kind(Node, Kind) :-
+    compound(Node),
+    compound_name_arity(Node, Name, _),
+    kind(Name, Kind).
+
+kind('$proof',  proof).
+kind('$answer', answer).
+kind('$search', call).
+
+%!  dd_goal(+Node, -Goal) is det.
+%
+%   Goal is the qualified goal of Node.
+
+dd_goal(Node, Goal) :-
+    dd_kind(Node, Kind),
+    dd_goal(Kind, Node, Goal).
+
+dd_goal(proof, Node, Goal) :-
+    !,
+    proof_goal(Node, Goal).
+dd_goal(_, Node, Goal) :-
+    search_goal(Node, Goal).
+
+%!  dd_children(+Node, -Children) is det.
+%!  dd_children(+Node, -Children, +Options) is det.
+%
+%   Children are the nodes that Node depends on.  They have the same kind
+%   as Node.  Options and errors are the same as for proof_children/3.
+
+dd_children(Node, Children) :-
+    dd_children(Node, Children, []).
+
+dd_children(Node, Children, Options) :-
+    dd_kind(Node, Kind),
+    dd_children(Kind, Node, Children, Options).
+
+dd_children(proof, Node, Children, Options) :-
+    proof_children(Node, Children, Options).
+dd_children(answer, Node, Children, Options) :-
+    answer_children(Node, Children, Options).
+dd_children(call, Node, Children, Options) :-
+    search_children(Node, Children, Options).
+
+%!  dd_clause(+Node, -ClauseRef) is semidet.
+%
+%   ClauseRef is the clause used to prove Node.  Fails for calls, trusted
+%   predicates and if the clause does not exist anymore.
+
+dd_clause(Node, Clause) :-
+    dd_kind(Node, Kind),
+    dd_clause(Kind, Node, Clause),
+    clause_property(Clause, predicate(_)),
+    !.
+
+dd_clause(proof, Node, Clause) :-
+    proof_clause(Node, Clause).
+dd_clause(answer, Node, Clause) :-
+    answer_clause(Node, Clause).
+
+%!  dd_location(+Node, -Location) is semidet.
+%
+%   Location is a term File:Line for the clause used to prove Node. For a
+%   call this is the location of the predicate, unless this is a system
+%   predicate.
+
+dd_location(Node, File:Line) :-
+    dd_kind(Node, call),
+    !,
+    search_goal(Node, Goal),
+    callable_goal(Goal),
+    predicate_property(Goal, implementation_module(M)),
+    \+ module_property(M, class(system)),
+    predicate_property(Goal, file(File)),
+    predicate_property(Goal, line_count(Line)),
+    !.
+dd_location(Node, File:Line) :-
+    dd_clause(Node, Clause),
+    clause_property(Clause, file(File)),
+    clause_property(Clause, line_count(Line)),
+    !.
+
+callable_goal(_:Goal) :-
+    callable(Goal).
+
+%!  dd_call_location(+Node, -Location) is semidet.
+%
+%   Location is a term File:Line for the place from where Node is called.
+
+dd_call_location(Node, Location) :-
+    dd_call_locations([Node], [Location]),
+    Location = _:_.
+
+%!  dd_call_locations(+Nodes, -Locations) is det.
+%
+%   Locations has the location from where the node is called for each node
+%   of Nodes.  This is `-` if there is no  such location.  As this reads
+%   the source of each calling clause  once,  it   is  a  lot faster than
+%   calling dd_call_location/2 for each node.
+
+dd_call_locations(Nodes, Locations) :-
+    maplist(node_call, Nodes, Calls),
+    exclude(==(-), Calls, Pairs0),
+    sort(Pairs0, Pairs),
+    group_pairs_by_key(Pairs, Clauses),
+    maplist(goal_locations, Clauses, Found0),
+    append(Found0, Found),
+    maplist(call_location(Found), Calls, Locations).
+
+node_call(Node, Clause-PC) :-
+    dd_kind(Node, Kind),
+    call_pc(Kind, Node, Clause, PC),
+    clause_property(Clause, predicate(PI)),
+    PI \= prolog_search_goal:_,         % called by the recorder
+    !.
+node_call(_, -).
+
+%   Found is a list call(Clause,PC,Location).
+
+goal_locations(Clause-PCs, Found) :-
+    catch(clause_goal_lines(Clause, PCs, File, Lines), error(_,_), fail),
+    !,
+    findall(call(Clause,PC,File:Line), member(PC-Line, Lines), Found).
+goal_locations(_, []).
+
+call_location(Found, Clause-PC, Location) :-
+    memberchk(call(Clause,PC,Location0), Found),
+    !,
+    Location = Location0.
+call_location(_, _, -).
+
+call_pc(proof, Node, Clause, PC) :-
+    proof_call_pc(Node, Clause, PC).
+call_pc(call, Node, Clause, PC) :-
+    search_call_pc(Node, Clause, PC).
+call_pc(answer, Node, Clause, PC) :-
+    answer_call(Node, Call),
+    search_call_pc(Call, Clause, PC).
+
+%!  dd_property(+Node, ?Property) is nondet.
+%
+%   Properties of proof_property/2 or search_property/2. For an answer,
+%   these are the properties of its call.
+
+dd_property(Node, Property) :-
+    dd_kind(Node, Kind),
+    dd_property(Kind, Node, Property).
+
+dd_property(proof, Node, Property) :-
+    proof_property(Node, Property).
+dd_property(answer, Node, Property) :-
+    answer_call(Node, Call),
+    search_property(Call, Property).
+dd_property(call, Node, Property) :-
+    search_property(Node, Property).
+
+%!  dd_start(+Root, -Node) is det.
+%
+%   Root is the result of recording a goal.  If the goal is not a control
+%   structure, Node is the only child of Root.  Else it is Root.
+
+dd_start(Root, Node) :-
+    (   dd_children(Root, [Node0], [expand(false)])
+    ->  Node = Node0
+    ;   Node = Root
+    ).
+
+%!  dd_bindings(+Node, -Bindings:list) is semidet.
+%
+%   Bindings is a list Name=Value for the variables of the clause that was
+%   used to prove Node. The values are those after completing the clause.
+%   They are found from the goal and the goals of the children, so
+%   variables that only appear in other goals may be unbound.  This holds
+%   for inlined goals, although we do handle unifications that are not part
+%   of a control structure.  Values of an answer have no attributes.
+%
+%   Fails if Node has no clause or the source is not accessible. Children
+%   are only used if they are available.
+
+dd_bindings(Node, Bindings) :-
+    dd_clause(Node, Clause),
+    catch(clause_info(Clause, _File, _TermPos, _Offsets,
+                      [ head(Head0), body(Body), variable_names(Bindings0) ]),
+          error(_,_), fail),
+    dd_goal(Node, _:Goal0),
+    dd_children(Node, Children, [expand(false)]),
+    findall(Path, child_position(Children, Clause, Path), Paths),
+    include(called_from(Clause), Children, Called),
+    maplist(dd_goal, Called, Goals0),
+    (   dd_kind(Node, answer)
+    ->  copy_term_nat(Goal0-Goals0, Goal-Goals)
+    ;   Goal-Goals = Goal0-Goals0
+    ),
+    strip_module(Head0, _, Goal),
+    maplist(unify_subgoal((Head0:-Body)), Paths, Goals),
+    unifications(Body),
+    exclude(is_void, Bindings0, Bindings).
+
+%   `_Name` is normally not a variable of the compiled clause.
+
+is_void(Name=Value) :-
+    var(Value),
+    sub_atom(Name, 0, _, _, '_').
+
+child_position(Children, Clause, Path) :-
+    member(Child, Children),
+    called_from(Clause, Child, PC),
+    (   '$clause_term_position'(Clause, PC, Path0),
+        is_list(Path0)
+    ->  Path = Path0
+    ;   Path = []
+    ).
+
+called_from(Clause, Child) :-
+    called_from(Clause, Child, _).
+
+called_from(Clause, Child, PC) :-
+    dd_kind(Child, Kind),
+    call_pc(Kind, Child, Clause, PC).
+
+unify_subgoal(_, [], _) :-
+    !.
+unify_subgoal(ClauseTerm, Path, _:Goal) :-
+    (   subterm(Path, ClauseTerm, Sub),
+        nonvar(Sub),
+        strip_module(Sub, _, Goal1),
+        Goal1 = Goal
+    ->  true
+    ;   true                            % var(Sub): called as call(Sub)
+    ).
+
+subterm([], Term, Term).
+subterm([H|T], Term, Sub) :-
+    (   compound(Term),
+        Term \= _:_
+    ->  arg(H, Term, Arg)
+    ;   nonvar(Term),
+        Term = _:Term1,
+        arg(H, Term1, Arg)
+    ),
+    subterm(T, Arg, Sub).
+
+unifications(_:Body) =>
+    unifications(Body).
+unifications((A,B)) =>
+    unifications(A),
+    unifications(B).
+unifications(A=B) =>
+    ignore(A=B).
+unifications(_) =>
+    true.
+
+%!  dd_hides_goals(+Node) is semidet.
+%
+%   True if Node is part of a proof while it may depend on goals that are
+%   not in the proof:  a condition that failed, `\+ Goal` or a predicate
+%   such as findall/3.  Use proof_search/2 to get these.
+
+dd_hides_goals(Node) :-
+    \+ dd_kind(Node, call),
+    (   dd_clause(Node, Clause)
+    ->  clause(_, Body, Clause),
+        hidden_in_body(Body)
+    ;   dd_property(Node, trusted),
+        dd_goal(Node, Goal),
+        hidden_in_call(Goal)
+    ),
+    !.
+
+hidden_in_body(_:Goal) =>
+    hidden_in_body(Goal).
+hidden_in_body((Cond;Else)), if_then(Cond, If, Then) =>
+    (   may_fail(If)
+    ;   hidden_in_body(Then)
+    ;   hidden_in_body(Else)
+    ).
+hidden_in_body(\+ Goal) =>
+    may_fail(Goal).
+hidden_in_body(Goal), is_control_goal(Goal) =>
+    arg(_, Goal, Arg),
+    hidden_in_body(Arg).
+hidden_in_body(_) =>
+    fail.
+
+if_then((If0->Then0), If, Then) =>
+    If = If0,
+    Then = Then0.
+if_then((If0*->Then0), If, Then) =>
+    If = If0,
+    Then = Then0.
+if_then(_, _, _) =>
+    fail.
+
+%   Goal calls predicates that we do not trust.
+
+may_fail(Goal), var(Goal) =>
+    true.
+may_fail(_^Goal) =>                     % setof/3, bagof/3
+    may_fail(Goal).
+may_fail(_:Goal) =>
+    may_fail(Goal).
+may_fail(Goal), is_control_goal(Goal) =>
+    arg(_, Goal, Arg),
+    may_fail(Arg),
+    !.
+may_fail(Goal) =>
+    \+ predicate_property(system:Goal, defined).
+
+%   Only predicates that call their argument to fail or to find all
+%   answers.  Others, such as maplist/3 have the calls as children.
+
+hidden_in_call(_:Goal) :-
+    all_solutions(Goal, Called),
+    may_fail(Called).
+
+all_solutions(\+ G, G).
+all_solutions(findall(_,G,_), G).
+all_solutions(findall(_,G,_,_), G).
+all_solutions(findnsols(_,_,G,_), G).
+all_solutions(findnsols(_,_,G,_,_), G).
+all_solutions(aggregate_all(_,G,_), G).
+all_solutions(aggregate_all(_,_,G,_), G).
+all_solutions(aggregate(_,G,_), G).
+all_solutions(aggregate(_,_,G,_), G).
+all_solutions(bagof(_,G,_), G).
+all_solutions(setof(_,G,_), G).
+all_solutions(forall(C,A), (C,A)).
+
+                /*******************************
+                *           DIAGNOSIS          *
+                *******************************/
+
+%!  dd_next_question(+Children, :Judge, -Type, -Steps, +Options) is det.
+%
+%   Children are the children of a node that is wrong.  Find out what to
+%   ask next to find the cause.  This calls call(Judge, SubNode, Verdict) on
+%   nodes below it, where Verdict is one of `correct`, `wrong` or
+%   `inadmissible`.  Judge fails if the verdict is not known.  Trusted
+%   predicates without a verdict are correct if everything they call is
+%   correct.  Steps is the path to the resulting node.  It is a list of
+%   step(Index, Node, Count, Children), where Node is child Index (from 1)
+%   out of Count.  Children are the children of Node or unbound if these
+%   were not needed.  Type is one of:
+%
+%     - question
+%       We need a verdict on the last node.
+%     - bug
+%       The last node is wrong, but its children are correct.  If Steps
+%       is `[]`, this is the node we started with.
+%     - bug_call
+%       The clause that called the last node should not have done so.  The
+%       answers of the goals before it are correct.
+%
+%   Options are passed to dd_children/3.
+%
+%   @error permission_error(replay(Reasons), goal, Goal) if we need the
+%   children of a node that cannot be created.
+
+dd_next_question(Children, Judge, Type, Steps, Options) :-
+    scan(Children, Judge, Options, Type0, Steps),
+    (   Type0 == correct
+    ->  Type = bug
+    ;   Type = Type0
+    ).
+
+scan(Children, Judge, Options, Type, Steps) :-
+    length(Children, Count),
+    scan(Children, 1, Count, Judge, Options, Type, Steps).
+
+scan([], _, _, _, _, Type, Steps) =>
+    Type = correct,
+    Steps = [].
+scan([H|T], I, Count, Judge, Options, Type, Steps) =>
+    sub_question(H, Children, Judge, Options, Type0, Steps0),
+    (   Type0 == correct
+    ->  I2 is I+1,
+        scan(T, I2, Count, Judge, Options, Type, Steps)
+    ;   Type = Type0,
+        Steps = [step(I,H,Count,Children)|Steps0]
+    ).
+
+sub_question(Node, Children, Judge, Options, Type, Steps) :-
+    call(Judge, Node, Verdict),
+    !,
+    (   Verdict == wrong
+    ->  dd_children(Node, Children, Options),
+        dd_next_question(Children, Judge, Type, Steps, Options)
+    ;   verdict_type(Verdict, Type),
+        Steps = []
+    ).
+sub_question(Node, Children, Judge, Options, Type, Steps) :-
+    dd_property(Node, trusted),
+    \+ dd_hides_goals(Node),
+    !,
+    dd_children(Node, Children, Options),
+    scan(Children, Judge, Options, Type, Steps).
+sub_question(_, _, _, _, question, []).
+
+verdict_type(correct,      correct).
+verdict_type(inadmissible, bug_call).
+
+%!  dd_diagnose(+Node, :Oracle, -Bug, +Options) is semidet.
+%
+%   Find the cause of a wrong Node automatically.   Oracle is called as
+%   call(Oracle, SubNode, Verdict).  See dd_next_question/5 for the values
+%   of Verdict.  Oracle is not called for trusted predicates.  Bug is one of
+%
+%     - bug(SubNode)
+%       SubNode is wrong, but everything it depends on is correct.  If
+%       SubNode has kind `call`, a clause is wrong or missing.
+%     - bug_call(Caller, SubNode)
+%       SubNode should not have been called by the clause of Caller.
+%     - unknown(SubNode)
+%       Oracle failed on SubNode.
+%
+%   If Bug is bug(SubNode) and dd_hides_goals(SubNode) is true, the cause may
+%   be a goal that is not in the proof.  Diagnosis can be continued on the
+%   result of proof_search/2.  Options are passed to dd_children/3.
+
+dd_diagnose(Node, Oracle, Bug, Options) :-
+    dd_children(Node, Children, Options),
+    dd_next_question(Children, untrusted(Oracle), Type, Steps, Options),
+    step_nodes(Steps, Nodes),
+    last([Node|Nodes], Sub),
+    diagnosed(Type, Node, Nodes, Sub, Bug).
+
+step_nodes([], []).
+step_nodes([step(_,Node,_,_)|T0], [Node|T]) :-
+    step_nodes(T0, T).
+
+untrusted(Oracle, Node, Verdict) :-
+    (   dd_property(Node, trusted)
+    ->  dd_hides_goals(Node)
+    ;   true
+    ),
+    call(Oracle, Node, Verdict).
+
+diagnosed(bug, _, _, Sub, bug(Sub)).
+diagnosed(question, _, _, Sub, unknown(Sub)).
+diagnosed(bug_call, Node, Nodes, Sub, bug_call(Caller, Sub)) :-
+    caller(Nodes, Node, Caller).
+
+%   Caller is the last node before Sub that has clauses.
+
+caller([_], Caller, Caller) :-
+    !.
+caller([Node|T], Caller0, Caller) :-
+    (   dd_property(Node, trusted)
+    ->  Caller1 = Caller0
+    ;   Caller1 = Node
+    ),
+    caller(T, Caller1, Caller).

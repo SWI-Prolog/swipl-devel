@@ -49,6 +49,7 @@
 #include "pl-dbref.h"
 #include "pl-wrap.h"
 #include "pl-prof.h"
+#include "pl-ddebug.h"
 #include "pl-event.h"
 #include "pl-tabling.h"
 #include "pl-undo.h"
@@ -221,6 +222,7 @@ updateAlerted(PL_local_data_t *ld)
     }
 #ifdef O_PROFILE
     if ( ld->profile.active )			mask |= ALERT_PROFILE;
+    if ( ld->ddebug.active )			mask |= ALERT_PROOF;
 #endif
 #ifdef O_ENGINES
     if ( ld->thread.exit_requested )		mask |= ALERT_EXITREQ;
@@ -2505,6 +2507,7 @@ exception_hook(DECL_LD qid_t pqid, term_t fr, term_t catchfr_ref)
       PL_put_bool(av+4, debugstatus.debugging);
 
       startCritical();
+      SUSPEND_RECORDING();
       qid = PL_open_query(MODULE_user, PL_Q_NODEBUG|PL_Q_CATCH_EXCEPTION,
 			  PROCEDURE_exception_hook5, av);
       rc = PL_next_solution(qid);
@@ -2525,6 +2528,7 @@ exception_hook(DECL_LD qid_t pqid, term_t fr, term_t catchfr_ref)
 	}
 	PL_cut_query(qid);
       }
+      RESUME_RECORDING();
 
       if ( ex && (!exception_term || !PL_same_term(ex, exception_term)) )
       {	PL_raise_exception(ex);	/* copy term again */
@@ -3227,6 +3231,8 @@ PL_open_query(Module ctx, int flags, Procedure proc, term_t args)
 #ifdef O_PROFILE
   if ( LD->profile.active )
     setProfNodeFrame(top, profCall(top->predicate));
+  if ( LD->ddebug.active )
+    dd_open_query(top);
 #endif
   fr                 = &qf->frame;
   IS_WORD_ALIGNED(fr);

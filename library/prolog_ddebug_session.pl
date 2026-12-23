@@ -1,0 +1,870 @@
+/*  Part of SWI-Prolog
+
+    Author:        Jan Wielemaker
+    E-mail:        jan@swi-prolog.org
+    WWW:           http://www.swi-prolog.org
+    Copyright (c)  2026, SWI-Prolog Solutions b.v.
+    All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions
+    are met:
+
+    1. Redistributions of source code must retain the above copyright
+       notice, this list of conditions and the following disclaimer.
+
+    2. Redistributions in binary form must reproduce the above copyright
+       notice, this list of conditions and the following disclaimer in
+       the documentation and/or other materials provided with the
+       distribution.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+    "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+    LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+    FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+    COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+    INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+    BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+    LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+    CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+    LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
+    ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+    POSSIBILITY OF SUCH DAMAGE.
+*/
+
+
+:- module(prolog_ddebug_session,
+          [ dd_session/3,               % +Node, +Options, -Session
+            dd_current/2,               % +Session, -Node
+            dd_current_children/2,      % +Session, -Children
+            dd_callers/2,               % +Session, -Callers
+            dd_path/2,                  % +Session, -Path
+            dd_path/3,                  % +Session, +Up, -Path
+            dd_path_below/3,            % +Session, +Steps, -Path
+            dd_move/3,                  % +Move, +Session0, -Session
+            dd_judge/4,                 % +Verdict, +Session0, -Session, -Next
+            dd_judge/5,                 % +Verdict, +Reason, +Session0,
+                                        % -Session, -Next
+            dd_verdicts/2,              % +Session, -Verdicts
+            dd_undo/2,                  % +Session0, -Session
+            dd_verdict/3,               % +Session, +Node, -Verdict
+            dd_find/3,                  % +Term, +Session, -Hits
+            dd_question/2,              % +Node, -Question
+            dd_named_bindings/2,        % +Node, -Bindings
+            dd_describe/3,              % +Session, -Dict, +Options
+            dd_open/4,                  % :Goal, +Options, -Id, -Reply
+            dd_request/3,               % +Id, +Request, -Reply
+            dd_close/1                  % +Id
+          ]).
+
+/** <module> Sessions for declarative debugging
+
+This library implements browsing recorded goals and finding bugs, without
+user interaction.  It is shared by user interfaces.  There are two layers:
+
+  - A _session_ is a term that holds the current node and the verdicts.
+    The predicates that change it return a new session.
+  - A _shared session_ is identified by an integer and keeps the recorded
+    goal and session in an engine.  It is controlled by requests and gives
+    replies as dicts that only hold text and numbers.  This is intended for
+    remote users, such as a model using MCP.
+
+## Paths
+
+A node is identified by the path from the first node.  A path is an atom
+that consists of steps separated by a dot.  The path of the first node is
+`top`.  The steps are:
+
+  - An integer N: the Nth child.
+  - `s`: all calls made by a node of a proof, or the call that gave an
+    answer.
+  - `aN`: the Nth answer of a call.
+
+For example, `2.s.1` is the first call made while running the second goal
+of the clause.
+*/
+
+:- autoload(library(apply), [exclude/3, maplist/3, foldl/4]).
+:- autoload(library(error), [must_be/2, existence_error/2]).
+:- autoload(library(lists), [last/2, member/2, nth1/3, reverse/2, append/3]).
+:- autoload(library(solution_sequences), [limit/2]).
+:- autoload(library(option), [option/3, select_option/4]).
+:- autoload(library(prolog_diagnose),
+            [ dd_kind/2, dd_goal/2, dd_children/3, dd_property/2,
+              dd_start/2, dd_next_question/5, dd_location/2,
+              dd_call_location/2, dd_bindings/2, dd_hides_goals/1
+            ]).
+:- autoload(library(prolog_proof), [record_proof/3, replay/4]).
+:- autoload(library(prolog_proof_search),
+            [ record_search/3, proof_search/3, search_answers/2,
+              answer_call/2
+            ]).
+
+:- meta_predicate
+    dd_open(0, +, -, -).
+
+%   Session is a dict holding
+%
+%     - path
+%       List of at(Step, Node, Index, Count), the current node first
+%     - children
+%       Children of the current node
+%     - judged
+%       List of judged(Key, Verdict, Reason), last one first
+%     - options
+
+%!  dd_session(+Node, +Options, -Session) is det.
+%
+%   Create a session, starting at Node.  Options are passed to
+%   dd_children/3.
+
+dd_session(Node, Options, Session) :-
+    go([at(top,Node,1,1)],
+       #{ path:[], children:[], judged:[], options:Options },
+       Session).
+
+%!  dd_current(+Session, -Node) is det.
+%
+%   Node is the current node.
+
+dd_current(Session, Node) :-
+    Session.path = [at(_,Node,_,_)|_].
+
+%!  dd_current_children(+Session, -Children) is det.
+%
+%   Children are the nodes below the current node.
+
+dd_current_children(Session, Session.children).
+
+%!  dd_callers(+Session, -Callers) is det.
+%
+%   Callers is a list caller(Node, Index, Count) for the nodes from the
+%   current node to the first one, where the node before it is child Index
+%   out of Count.
+
+dd_callers(Session, Callers) :-
+    callers(Session.path, Callers).
+
+callers([_], []) :-
+    !.
+callers([at(_,_,I,Count),At|T0], [caller(Node,I,Count)|T]) :-
+    At = at(_,Node,_,_),
+    callers([At|T0], T).
+
+%!  dd_path(+Session, -Path) is det.
+%!  dd_path(+Session, +Up, -Path) is semidet.
+%!  dd_path_below(+Session, +Steps, -Path) is det.
+%
+%   Path identifies a node.  See above.  This is the current node, the
+%   caller that is Up levels above it or the node that is reached from the
+%   current node using the list Steps, the last step first.
+
+dd_path(Session, Path) :-
+    dd_path(Session, 0, Path).
+
+dd_path(Session, Up, Path) :-
+    length(Skip, Up),
+    append(Skip, At, Session.path),
+    !,
+    At = [_|_],
+    path_id(At, [], Path).
+
+dd_path_below(Session, Steps, Path) :-
+    path_id(Session.path, Steps, Path).
+
+path_id(At, Below, Path) :-
+    maplist(arg(1), At, Steps0),
+    append(Below, Steps0, RevSteps),
+    reverse(RevSteps, [top|Steps]),
+    steps_id(Steps, Path).
+
+steps_id([], top) :-
+    !.
+steps_id(Steps, Id) :-
+    atomic_list_concat(Steps, '.', Id).
+
+%!  dd_move(+Move, +Session0, -Session) is semidet.
+%
+%   Change the current node.  Fails if there is no such node.  Move is
+%   one of
+%
+%     - up
+%     - down(N)
+%       Go to the Nth child.
+%     - sibling(Offset)
+%       Go to the sibling at Offset, e.g., -1 for the previous one.
+%     - top
+%       Go to the first node.
+%     - search
+%       From a proof, go to the call with all calls it made.  From an
+%       answer, go to its call.  If the current node is wrong, so is the
+%       call.
+%     - answer(N)
+%       Go to the Nth answer of the current call.
+%     - path(Path)
+%       Go to the node at Path.  Keeps the nodes on the path to the current
+%       node, so we do not run goals again for these.
+%
+%   @error permission_error(replay(Reasons), goal, Goal) if this needs
+%   running a goal and this is not possible.  See proof_children/3.
+
+dd_move(up, S0, S) =>
+    S0.path = [_|Path],
+    Path = [_|_],
+    go(Path, S0, S).
+dd_move(down(I), S0, S) =>
+    Children = S0.children,
+    nth1(I, Children, Node),
+    !,
+    length(Children, Count),
+    push(I, Node, I, Count, S0, S).
+dd_move(sibling(Offset), S0, S) =>
+    S0.path = [at(Step,_,I0,Count)|_],
+    integer(Step),
+    I is I0+Offset,
+    I >= 1,
+    I =< Count,
+    dd_move(up, S0, S1),
+    dd_move(down(I), S1, S).
+dd_move(top, S0, S) =>
+    last(S0.path, Top),
+    go([Top], S0, S).
+dd_move(search, S0, S) =>
+    dd_current(S0, Node),
+    node_call(Node, S0.options, Call),
+    push(s, Call, 1, 1, S0, S1),
+    (   dd_verdict(S0, Node, wrong)
+    ->  add_verdict(Call, wrong, "", S1, S)
+    ;   S = S1
+    ).
+dd_move(answer(I), S0, S) =>
+    dd_current(S0, Node),
+    dd_kind(Node, call),
+    search_answers(Node, Answers),
+    nth1(I, Answers, Answer),
+    !,
+    atom_concat(a, I, Step),
+    push(Step, Answer, 1, 1, S0, S).
+dd_move(path(Path), S0, S) =>
+    path_steps(Path, Steps),
+    reverse(S0.path, [Top|Down]),
+    common_path(Steps, Down, [Top], Kept, Rest),
+    (   Kept == S0.path
+    ->  S1 = S0
+    ;   go(Kept, S0, S1)
+    ),
+    maplist(step_move, Rest, Moves),
+    foldl(dd_move, Moves, S1, S).
+
+common_path([Step|Steps], [At|Down], Kept0, Kept, Rest) :-
+    At = at(Step,_,_,_),
+    !,
+    common_path(Steps, Down, [At|Kept0], Kept, Rest).
+common_path(Rest, _, Kept, Kept, Rest).
+
+node_call(Node, Options, Call) :-
+    dd_kind(Node, Kind),
+    (   Kind == proof
+    ->  proof_search(Node, Call, Options)
+    ;   Kind == answer
+    ->  answer_call(Node, Call)
+    ).
+
+%   Steps are the steps after `top`.  A step is an integer, `s` or `aN`.
+
+path_steps(top, Steps) :-
+    !,
+    Steps = [].
+path_steps(Path, Steps) :-
+    atomic_list_concat(Atoms, '.', Path),
+    maplist(atom_step, Atoms, Steps).
+
+atom_step(Atom, Step) :-
+    (   atom_number(Atom, I),
+        integer(I)
+    ->  Step = I
+    ;   Step = Atom
+    ).
+
+step_move(I, Move) :-
+    integer(I),
+    !,
+    Move = down(I).
+step_move(s, Move) :-
+    !,
+    Move = search.
+step_move(Step, answer(I)) :-
+    atom_concat(a, N, Step),
+    atom_number(N, I),
+    integer(I).
+
+%   Make the first of Path the current node.  If we are not allowed to run
+%   the goal to find the children, we can still show the node.
+
+go(Path, S0, S) :-
+    Path = [at(_,Node,_,_)|_],
+    catch(dd_children(Node, Children, S0.options),
+          error(permission_error(replay(Why), _, _), _),
+          true),
+    (   var(Why)
+    ->  S = S0.put(#{path:Path, children:Children, no_children:[]})
+    ;   S = S0.put(#{path:Path, children:[], no_children:Why})
+    ).
+
+push(Step, Node, I, Count, S0, S) :-
+    go([at(Step,Node,I,Count)|S0.path], S0, S).
+
+                /*******************************
+                *            VERDICTS          *
+                *******************************/
+
+%!  dd_judge(+Verdict, +Session0, -Session, -Next) is det.
+%!  dd_judge(+Verdict, +Reason:string, +Session0, -Session, -Next) is det.
+%
+%   Judge the current node.  Verdict is one of `correct`, `wrong` or
+%   `inadmissible`.  See library(prolog_diagnose) for the meaning.  Goes to
+%   the next node of interest.  Reason explains the verdict.  See
+%   dd_verdicts/2.  Next is one of
+%
+%     - question
+%       Ask for a verdict on the current node.
+%     - bug
+%       The current node is wrong and all it depends on is correct.
+%     - bug_call
+%       The current node should not have been called by the clause that
+%       did so.
+%     - caller
+%       The node should not have been called.  Now at the caller, which
+%       we know nothing about.
+%     - none
+%       No node that is wrong depends on the current node.
+
+dd_judge(Verdict, S0, S, Next) :-
+    dd_judge(Verdict, "", S0, S, Next).
+
+dd_judge(Verdict, Reason, S0, S, Next) :-
+    must_be(oneof([correct,wrong,inadmissible]), Verdict),
+    dd_current(S0, Node),
+    add_verdict(Node, Verdict, Reason, S0, S1),
+    (   wrong_path(S1.path, S1, Path)
+    ->  go(Path, S1, S2),
+        continue(S2, S, Next)
+    ;   Verdict == inadmissible,
+        dd_move(up, S1, S2)
+    ->  S = S2,
+        Next = caller
+    ;   S = S1,
+        Next = none
+    ).
+
+%   Go up to the first node that is wrong.
+
+wrong_path(Path, Session, WrongPath) :-
+    Path = [at(_,Node,_,_)|Up],
+    (   dd_verdict(Session, Node, wrong)
+    ->  WrongPath = Path
+    ;   wrong_path(Up, Session, WrongPath)
+    ).
+
+continue(S0, S, Next) :-
+    (   S0.no_children == []
+    ->  Children = S0.children
+    ;   dd_current(S0, Node),
+        dd_children(Node, Children, S0.options) % raises
+    ),
+    dd_next_question(Children, dd_verdict(S0), Next, Steps, S0.options),
+    down_steps(Steps, S0, S).
+
+%   The children of the last node may already be known.  We do not want to
+%   run its goal again.
+
+down_steps([], S, S) :-
+    !.
+down_steps(Steps, S0, S) :-
+    foldl(add_step, Steps, S0.path, Path),
+    last(Steps, step(_,_,_,Children)),
+    (   var(Children)
+    ->  go(Path, S0, S)
+    ;   S = S0.put(#{path:Path, children:Children, no_children:[]})
+    ).
+
+add_step(step(I,Node,Count,_), Path, [at(I,Node,I,Count)|Path]).
+
+%!  dd_undo(+Session0, -Session) is semidet.
+%
+%   Remove the last verdict.  Does not change the current node.  Fails if
+%   there is no verdict.
+
+dd_undo(S0, S) :-
+    S0.judged = [_|Judged],
+    S = S0.put(judged, Judged).
+
+%!  dd_verdict(+Session, +Node, -Verdict) is semidet.
+%
+%   Verdict is the verdict on Node.  Verdicts are for goals rather than for
+%   nodes, so we do not ask twice for the same goal.
+
+dd_verdict(Session, Node, Verdict) :-
+    Judged = Session.judged,
+    Judged \== [],
+    verdict_key(Node, Key),
+    member(judged(Key1,Verdict0,_), Judged),
+    Key1 =@= Key,
+    !,
+    Verdict = Verdict0.
+
+add_verdict(Node, Verdict, Reason, S0, S) :-
+    verdict_key(Node, Key),
+    exclude(same_key(Key), S0.judged, Judged),
+    S = S0.put(judged, [judged(Key,Verdict,Reason)|Judged]).
+
+same_key(Key, judged(Key1,_,_)) :-
+    Key =@= Key1.
+
+%!  dd_verdicts(+Session, -Verdicts:list) is det.
+%
+%   Verdicts is a list verdict(Kind, Goal, Verdict, Reason) with all
+%   verdicts, the first one that was given first.  Kind is `answer` if this
+%   is about the goal being true and `call` if this is about all answers of
+%   the goal.
+
+dd_verdicts(Session, Verdicts) :-
+    findall(verdict(Kind,Goal,Verdict,Reason),
+            ( member(judged(Key,Verdict,Reason), Session.judged),
+              key_goal(Key, Kind, Goal)
+            ), Verdicts0),
+    reverse(Verdicts0, Verdicts).
+
+key_goal(answer(Goal), answer, Goal).
+key_goal(call(Goal,_,_), call, Goal).
+
+verdict_key(Node, Key) :-
+    dd_kind(Node, Kind),
+    dd_goal(Node, Goal),
+    (   Kind == call
+    ->  search_answers(Node, Answers),
+        maplist(dd_goal, Answers, Goals),
+        dd_property(Node, status(Status)),
+        Key0 = call(Goal, Goals, Status)
+    ;   Key0 = answer(Goal)
+    ),
+    copy_term_nat(Key0, Key).
+
+%!  dd_find(+Term, +Session, -Hits) is det.
+%
+%   Find goals below the current node.  Hits is a list Steps-Node.  Use
+%   dd_path_below/3 to get the path from Steps.  Term is text(Text) to find goals whose
+%   printed text contains Text.  This ignores white space and, if Text has
+%   no upper case characters, case.  Otherwise Term unifies with the goal or
+%   is an atom that is the name of the predicate.  Does not run goals.
+
+dd_find(text(Text), Session, Hits) =>
+    find_text(Text, Find),
+    dd_find(Find, Session, Hits).
+dd_find(Term, Session, Hits) =>
+    hits(Session.children, 1, [], Term, Hits, []).
+
+%   Do not use findall/3: this copies the entire proof for each hit.
+%   Steps has the last step first, so the hits share the steps before it.
+
+hits([], _, _, _, Hits0, Hits) =>
+    Hits = Hits0.
+hits([Node|T], I, Steps0, Term, Hits0, Hits) =>
+    Steps = [I|Steps0],
+    (   dd_goal(Node, Goal),
+        goal_matches(Term, Goal)
+    ->  Hits0 = [Steps-Node|Hits1]
+    ;   Hits1 = Hits0
+    ),
+    dd_children(Node, Children, [expand(false)]),
+    hits(Children, 1, Steps, Term, Hits1, Hits2),
+    I2 is I+1,
+    hits(T, I2, Steps0, Term, Hits2, Hits).
+
+find_text(Text, find_text(Normal, Case)) :-
+    (   string_lower(Text, Lower),
+        text_to_string(Text, String),
+        String == Lower
+    ->  Case = false
+    ;   Case = true
+    ),
+    normal_text(Case, Text, Normal).
+
+normal_text(Case, Text, Normal) :-
+    split_string(Text, " \t\n", "", Parts),
+    atomics_to_string(Parts, Normal0),
+    (   Case == true
+    ->  Normal = Normal0
+    ;   string_lower(Normal0, Normal)
+    ).
+
+goal_matches(find_text(Text, Case), Goal) :-
+    !,
+    text_of_goal(Goal, String, [max_depth(0)]),
+    normal_text(Case, String, Normal),
+    once(sub_string(Normal, _, _, _, Text)).
+goal_matches(Term, Goal) :-
+    \+ Term \= Goal,
+    !.
+goal_matches(Term, _:Goal) :-
+    (   \+ Term \= Goal
+    ->  true
+    ;   atom(Term),
+        callable(Goal),
+        functor(Goal, Term, _)
+    ).
+
+                /*******************************
+                *         DESCRIPTION          *
+                *******************************/
+
+%!  dd_describe(+Session, -Dict, +Options) is det.
+%
+%   Describe the current node using only text and numbers.  Dict has the
+%   keys below.  Keys are omitted if they do not apply.
+%
+%     - path, kind, goal, verdict
+%     - location, called_from
+%       Text File:Line for the clause and the call.
+%     - question
+%       What should be judged.
+%     - status, answer_count, answers
+%       For a call.  Answers is a list of dicts with keys `step` and
+%       `goal`.
+%     - bindings
+%       List of dicts with keys `name` and `value`.
+%     - children
+%       List of dicts with keys `step`, `goal`, `verdict`, `trusted`,
+%       `status` and `answer_count`.
+%     - no_children
+%       Reasons for not being allowed to find the children.
+%     - hides_goals
+%       `true` if the result also depends on goals that failed, etc.  Use
+%       the step `s` to get these.
+%     - callers
+%       List of goals, the direct caller first.
+%
+%   Options:
+%
+%     - max_depth(+Depth)
+%       Limit the depth of terms.  Default is 10.
+%     - max_answers(+Count)
+%       Maximum number of answers.  Default is 10.
+%     - max_children(+Count)
+%       Maximum number of children.  Default is 100.  If there are more,
+%       `child_count` is the number of children.
+
+dd_describe(Session, Dict, Options) :-
+    dd_current(Session, Node),
+    findall(Key-Value, description(Key, Session, Node, Value, Options),
+            Pairs),
+    dict_pairs(Dict, #, Pairs).
+
+description(path, S, _, Path, _) :-
+    dd_path(S, Path).
+description(callers, S, _, Callers, Options) :-
+    dd_callers(S, Callers0),
+    Callers0 \== [],
+    findall(Text,
+            ( member(caller(Caller,_,_), Callers0),
+              goal_text(Caller, Text, Options)
+            ), Callers).
+description(called_from, _, Node, Text, _) :-
+    dd_call_location(Node, Location),
+    location_text(Location, Text).
+description(location, _, Node, Text, _) :-
+    dd_location(Node, Location),
+    location_text(Location, Text).
+description(question, _, Node, Text, _) :-
+    dd_question(Node, Text).
+description(answers, _, Node, Answers, Options) :-
+    dd_kind(Node, call),
+    search_answers(Node, Nodes),
+    option(max_answers(Max), Options, 10),
+    findall(#{step:Step, goal:Text},
+            ( limit(Max, nth1(I, Nodes, Answer)),
+              atom_concat(a, I, Step),
+              goal_text(Answer, Text, Options)
+            ), Answers).
+description(bindings, _, Node, Bindings, Options) :-
+    dd_named_bindings(Node, Bindings0),
+    findall(#{name:Name, value:Text},
+            ( member(Name=Value, Bindings0),
+              term_text(Value, Text, Options)
+            ), Bindings).
+description(children, S, _, Children, Options) :-
+    option(max_children(Max), Options, 100),
+    findall(Dict,
+            ( limit(Max, nth1(I, S.children, Child)),
+              findall(K-V, child_description(K, S, Child, V, Options),
+                      Pairs),
+              dict_pairs(Dict, #, [step-I|Pairs])
+            ), Children).
+description(child_count, S, _, Count, Options) :-
+    option(max_children(Max), Options, 100),
+    length(S.children, Count),
+    Count > Max.
+description(no_children, S, _, Why, _) :-
+    S.no_children \== [],
+    format(string(Why), 'Cannot run goal again: ~w', [S.no_children]).
+description(hides_goals, _, Node, true, _) :-
+    dd_hides_goals(Node).
+description(Key, S, Node, Value, Options) :-
+    child_description(Key, S, Node, Value, Options).
+
+child_description(goal, _, Node, Text, Options) :-
+    goal_text(Node, Text, Options).
+child_description(kind, _, Node, Kind, _) :-
+    dd_kind(Node, Kind).
+child_description(verdict, S, Node, Verdict, _) :-
+    dd_verdict(S, Node, Verdict).
+child_description(status, _, Node, Status, _) :-
+    dd_kind(Node, call),
+    dd_property(Node, status(Status)).
+child_description(answer_count, _, Node, Count, _) :-
+    dd_kind(Node, call),
+    dd_property(Node, answer_count(Count)).
+child_description(trusted, _, Node, true, _) :-
+    \+ \+ dd_property(Node, trusted).
+
+%!  dd_question(+Node, -Question:string) is det.
+%
+%   Question is what the user should judge about Node.
+
+dd_question(Node, Question) :-
+    (   dd_kind(Node, call)
+    ->  search_answers(Node, Answers),
+        (   dd_property(Node, status(raised))
+        ->  Question = "Should this raise an exception?"
+        ;   Answers == []
+        ->  Question = "Should this fail?"
+        ;   Question = "Are the answers correct and complete?"
+        )
+    ;   Question = "Is this correct?"
+    ).
+
+location_text(File:Line, Text) :-
+    format(string(Text), '~w:~d', [File, Line]).
+
+goal_text(Node, Text, Options) :-
+    dd_goal(Node, Goal),
+    text_of_goal(Goal, Text, Options).
+
+text_of_goal(Goal0, Text, Options) :-
+    strip_user(Goal0, Goal1),
+    copy_term(Goal1, Goal, _),
+    numbervars(Goal, 0, _, [singletons(true)]),
+    term_text(Goal, Text, Options).
+
+strip_user(user:Goal, Goal) :-
+    !.
+strip_user(system:Goal, Goal) :-
+    !.
+strip_user(Goal, Goal).
+
+%!  dd_named_bindings(+Node, -Bindings) is semidet.
+%
+%   As dd_bindings/2, but bind the variables that are unbound to
+%   '$VAR'(Name).  Bindings is a copy that has no attributes.
+
+dd_named_bindings(Node, Bindings) :-
+    dd_bindings(Node, Bindings0),
+    copy_term(Bindings0, Bindings, _),
+    name_variables(Bindings).
+
+name_variables([]).
+name_variables([Name=Var|T]) :-
+    (   var(Var)
+    ->  Var = '$VAR'(Name)
+    ;   true
+    ),
+    name_variables(T).
+
+term_text(Term, Text, Options) :-
+    option(max_depth(Depth), Options, 10),
+    term_string(Term, Text,
+                [ quoted(true), portray(true), numbervars(true),
+                  max_depth(Depth), spacing(next_argument)
+                ]).
+
+                /*******************************
+                *        SHARED SESSIONS       *
+                *******************************/
+
+:- dynamic
+    shared_session/2.                   % Id, Engine
+
+%!  dd_open(:Goal, +Options, -Id, -Reply) is det.
+%
+%   Record Goal and create a shared session for its first answer, or for
+%   the search if there is no answer or an exception.  Reply is the same as
+%   for dd_request/3.  Options are passed to record_proof/3 and
+%   dd_describe/3.  In addition:
+%
+%     - mode(+Mode)
+%       Use `search` to start with the search.
+
+dd_open(Goal, Options, Id, Reply) :-
+    engine_create(Reply0, serve(Goal, Options, Reply0), Engine),
+    flag('$ddebug_session', Id0, Id0+1),
+    Id is Id0+1,
+    asserta(shared_session(Id, Engine)),
+    catch(engine_next(Engine, Reply), Ex,
+          ( retractall(shared_session(Id, _)),
+            throw(Ex)
+          )).
+
+%!  dd_request(+Id, +Request, -Reply) is det.
+%
+%   Send Request to a shared session.  If this raises an exception, e.g.,
+%   because it is interrupted, the session is destroyed.
+%    Reply is a dict as described with
+%   dd_describe/3, extended with the keys below.   If the request cannot be
+%   satisfied, Reply only has the key `error`.
+%
+%     - event
+%       One of `answer` (new proof), `search` (there are no (more)
+%       answers) or the result `Next` from dd_judge/4.
+%     - exception
+%       Message if the goal raised an exception.
+%
+%   Request is one of
+%
+%     - show
+%     - move(Move)
+%       See dd_move/3.
+%     - judge(Verdict)
+%       See dd_judge/4.
+%     - judge(Verdict, Reason)
+%       See dd_judge/5.
+%     - verdicts
+%       The reply has a key `verdicts`, a list of dicts with the keys
+%       `kind`, `goal`, `verdict` and `reason`.  See dd_verdicts/2.
+%     - undo
+%     - find(Term)
+%       The reply has a key `hits`, a list of dicts with the keys `path` and
+%       `goal`.
+%     - next
+%       Go to the next answer of the goal.  Verdicts are preserved.
+
+dd_request(Id, Request, Reply) :-
+    must_be(nonvar, Request),
+    (   shared_session(Id, Engine)
+    ->  catch(engine_post(Engine, Request, Reply), Ex,
+              ( retractall(shared_session(Id, _)),
+                throw(Ex)
+              ))
+    ;   existence_error(ddebug_session, Id)
+    ).
+
+%!  dd_close(+Id) is det.
+%
+%   Destroy a shared session.
+
+dd_close(Id) :-
+    (   retract(shared_session(Id, Engine))
+    ->  engine_destroy(Engine)
+    ;   existence_error(ddebug_session, Id)
+    ).
+
+%   Runs in the engine.  Each solution is a reply.  The request for the
+%   next one is available using engine_fetch/1.
+
+serve(Goal, Options, Reply) :-
+    select_option(mode(Mode), Options, Options1, auto),
+    State = state([], proof),
+    (   Mode \== search,
+        catch(record_proof(Goal, Proof, Options1), Ex, true),
+        (   var(Ex)
+        ->  dd_start(Proof, Node),
+            serve_node(Node, answer, State, Options1, Reply)
+        ;   !,
+            message_to_string(Ex, Msg),
+            serve_search(Goal, State, Options1, Reply0),
+            Reply = Reply0.put(exception, Msg)
+        )
+    ;   serve_search(Goal, State, Options1, Reply)
+    ).
+
+serve_search(Goal, State, Options, Reply) :-
+    nb_setarg(2, State, search),
+    replay(Goal, [], record_search(Goal, Root, Options), Options),
+    dd_start(Root, Node),
+    serve_node(Node, search, State, Options, Reply).
+
+serve_node(Node, Event, State, Options, Reply) :-
+    dd_session(Node, Options, S0),
+    arg(1, State, Judged),
+    S1 = S0.put(judged, Judged),
+    (   reply(S1, Event, Options, Reply)
+    ;   serve_requests(S1, State, Options, Reply)
+    ).
+
+serve_requests(S0, State, Options, Reply) :-
+    engine_fetch(Request),
+    (   Request == next,
+        arg(2, State, proof)
+    ->  nb_setarg(1, State, S0.judged),
+        fail
+    ;   catch(request(Request, S0, S, Options, Reply0), Ex, true),
+        (   var(Ex)
+        ->  true
+        ;   Ex = unwind(_)
+        ->  throw(Ex)
+        ;   message_to_string(Ex, Msg),
+            S = S0,
+            Reply0 = #{error:Msg}
+        )
+    ->  (   Reply = Reply0
+        ;   serve_requests(S, State, Options, Reply)
+        )
+    ;   failed_request(Request, Msg),
+        Reply = #{error:Msg}
+    ;   serve_requests(S0, State, Options, Reply)
+    ).
+
+failed_request(next, Msg) => Msg = "No more answers".
+failed_request(undo, Msg) => Msg = "There are no verdicts".
+failed_request(_, Msg)    => Msg = "No such node".
+
+request(next, _, _, _, _) =>
+    fail.
+request(show, S0, S, Options, Reply) =>
+    S = S0,
+    dd_describe(S, Reply, Options).
+request(move(Move), S0, S, Options, Reply) =>
+    dd_move(Move, S0, S),
+    dd_describe(S, Reply, Options).
+request(judge(Verdict), S0, S, Options, Reply) =>
+    dd_judge(Verdict, S0, S, Event),
+    reply(S, Event, Options, Reply).
+request(judge(Verdict,Reason), S0, S, Options, Reply) =>
+    dd_judge(Verdict, Reason, S0, S, Event),
+    reply(S, Event, Options, Reply).
+request(verdicts, S0, S, Options, Reply) =>
+    S = S0,
+    dd_verdicts(S, Verdicts),
+    findall(#{kind:Kind, goal:Text, verdict:Verdict, reason:Reason},
+            ( member(verdict(Kind,Goal,Verdict,Reason), Verdicts),
+              text_of_goal(Goal, Text, Options)
+            ), Dicts),
+    Reply = #{verdicts:Dicts}.
+request(undo, S0, S, Options, Reply) =>
+    dd_undo(S0, S),
+    dd_describe(S, Reply, Options).
+request(find(Term), S0, S, Options, Reply) =>
+    S = S0,
+    dd_find(Term, S, Hits),
+    maplist(describe_hit(S, Options), Hits, Dicts),
+    Reply = #{hits:Dicts}.
+request(Request, _, _, _, _) =>
+    must_be(oneof([show,move(_),judge(_),judge(_,_),verdicts,
+                   undo,find(_),next]), Request).
+
+describe_hit(S, Options, Steps-Node, #{path:Path, goal:Text}) :-
+    dd_path_below(S, Steps, Path),
+    goal_text(Node, Text, Options).
+
+reply(S, Event, Options, Reply) :-
+    dd_describe(S, Reply0, Options),
+    Reply = Reply0.put(event, Event).

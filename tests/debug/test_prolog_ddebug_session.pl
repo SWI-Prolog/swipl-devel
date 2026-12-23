@@ -1,0 +1,363 @@
+/*  Part of SWI-Prolog
+
+    Author:        Jan Wielemaker
+    E-mail:        jan@swi-prolog.org
+    WWW:           https://www.swi-prolog.org
+    Copyright (c)  2026, SWI-Prolog Solutions b.v.
+    All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions
+    are met:
+
+    1. Redistributions of source code must retain the above copyright
+       notice, this list of conditions and the following disclaimer.
+
+    2. Redistributions in binary form must reproduce the above copyright
+       notice, this list of conditions and the following disclaimer in
+       the documentation and/or other materials provided with the
+       distribution.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+    "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+    LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+    FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+    COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+    INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+    BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+    LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+    CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+    LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
+    ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+    POSSIBILITY OF SUCH DAMAGE.
+*/
+
+:- module(test_prolog_ddebug_session, [test_prolog_ddebug_session/0]).
+:- use_module(library(plunit)).
+:- use_module(library(prolog_proof)).
+:- use_module(library(prolog_proof_search)).
+:- use_module(library(prolog_diagnose)).
+:- use_module(library(prolog_ddebug_session)).
+:- autoload(library(apply), [exclude/3]).
+:- autoload(library(lists), [last/2, member/2]).
+:- autoload(library(pairs), [pairs_keys/2]).
+
+/** <module> Test bindings and sessions for declarative debugging
+*/
+
+:- set_test_options([load(always)]).
+
+test_prolog_ddebug_session :-
+    run_tests([ dd_bindings,
+                dd_session,
+                dd_shared_session
+              ]).
+
+hs(X, Y, Z) :-
+    S is X+Y,
+    ( S > 2 -> half(S, H) ; H = S ),
+    T = f(H),
+    out(T, Z),
+    \+ bad(S, _Q).
+
+half(S, H) :- H is S//2.
+out(f(X), X).
+bad(100, _).
+
+ins(X, [], [X]).
+ins(X, [H|T], [X,H|T]) :- X =< H, !.
+ins(X, [H|T], [H|R]) :- X > H, ins(X, T, R).
+
+br(X, Y) :-
+    (   X > 0
+    ->  half(X, Y)
+    ;   X < -10
+    ->  out(f(X), _Z),
+        Y = z
+    ;   out(f(X), Y)
+    ).
+
+% wrong: the last clause must insert H instead of X
+srt([], []).
+srt([H|T], L) :- srt(T, L0), insb(H, L0, L).
+
+insb(X, [], [X]).
+insb(X, [H|T], [X,H|T]) :- X =< H, !.
+insb(X, [H|T], [X|R]) :- X > H, insb(X, T, R).
+
+m(1).
+m(2).
+m(3).
+
+judge(srt(L,S), V)    => ( msort(L, S) -> V = correct ; V = wrong ).
+judge(insb(X,L,S), V) => ( msort([X|L], S) -> V = correct ; V = wrong ).
+judge(_, V)           => V = correct.
+
+:- meta_predicate proof_bindings(0, -), answer_bindings(0, -),
+                  session(0, -).
+
+proof_bindings(G, Bindings) :-
+    record_proof(G, P),
+    !,
+    dd_start(P, Node),
+    dd_bindings(Node, Bindings).
+
+answer_bindings(G, Bindings) :-
+    record_search(G, Root, []),
+    dd_start(Root, Call),
+    search_answers(Call, [Answer|_]),
+    dd_bindings(Answer, Bindings).
+
+session(G, S) :-
+    record_proof(G, P),
+    !,
+    dd_start(P, Node),
+    dd_session(Node, [], S).
+
+:- begin_tests(dd_bindings).
+
+test(local, B == ['X'=1,'Y'=2,'Z'=1,'S'=3,'H'=1,'T'=f(1)]) :-
+    proof_bindings(hs(1,2,_), B).
+test(local_search, B == ['X'=1,'Y'=2,'Z'=1,'S'=3,'H'=1,'T'=f(1)]) :-
+    answer_bindings(hs(1,2,_), B).
+test(tail_recursion, B == ['X'=3,'H'=1,'T'=[2],'R'=[2,3]]) :-
+    proof_bindings(ins(3,[1,2],_), B).
+test(then, B == ['X'=4,'Y'=2]) :-
+    proof_bindings(br(4,_), B).
+test(else_if, B =@= ['X'= -20,'Y'=z]) :-
+    proof_bindings(br(-20,_), B0),
+    exclude(hidden, B0, B).
+test(else, B == ['X'= -2,'Y'= -2]) :-
+    proof_bindings(br(-2,_), B0),
+    exclude(hidden, B0, B).
+test(foreign, fail) :-
+    proof_bindings(atom_length(abc,_), _).
+
+hidden(Name=_) :-
+    sub_atom(Name, 0, _, _, '_').
+
+:- end_tests(dd_bindings).
+
+:- begin_tests(dd_session).
+
+test(path_up, Ps == ['1.1','1',top]) :-
+    session(srt([1,2,3],_), S0),
+    dd_move(path('1.1'), S0, S),
+    maplist(dd_path(S), [0,1,2], Ps).
+test(path_up, fail) :-
+    session(srt([1,2,3],_), S),
+    dd_path(S, 1, _).
+test(paths, [P0,P1,P2] == [top,'1','1.1']) :-
+    session(srt([1,2,3],_), S0),
+    dd_path(S0, P0),
+    dd_move(down(1), S0, S1),
+    dd_path(S1, P1),
+    dd_move(down(1), S1, S2),
+    dd_path(S2, P2).
+test(path, [P,G] == ['1.2', insb(2,[3],[2,3])]) :-
+    session(srt([1,2,3],_), S0),
+    dd_move(path('1.2'), S0, S),
+    dd_path(S, P),
+    dd_current(S, Node),
+    dd_goal(Node, _:G).
+test(search_path, [P,K] == ['1.s.a1', answer]) :-
+    session(srt([1,2,3],_), S0),
+    dd_move(path('1.s.a1'), S0, S),
+    dd_path(S, P),
+    dd_current(S, Node),
+    dd_kind(Node, K).
+test(keep_nodes, true) :-               % does not run the search again
+    session(srt([1,2,3],_), S0),
+    dd_move(path('1.s.1'), S0, S1),
+    dd_move(path('1.s.2'), S1, S2),
+    S1.path = [_,Search1|_],
+    S2.path = [_,Search2|_],
+    Search1 == Search2.
+test(bad_step, fail) :-
+    session(srt([1,2,3],_), S0),
+    dd_move(path('1.x'), S0, _).
+test(no_path, fail) :-
+    session(srt([1,2,3],_), S0),
+    dd_move(path('7'), S0, _).
+test(top_up, fail) :-
+    session(srt([1,2,3],_), S0),
+    dd_move(up, S0, _).
+test(sibling, [P1,P2] == ['2','1']) :-
+    session(srt([1,2,3],_), S0),
+    dd_move(path('1'), S0, S1),
+    dd_move(sibling(1), S1, S2),
+    dd_path(S2, P1),
+    dd_move(sibling(-1), S2, S3),
+    dd_path(S3, P2).
+test(undo, [V,Judged] == [correct,false]) :-
+    session(srt([1,2,3],_), S0),
+    dd_judge(correct, S0, S1, _),
+    dd_current(S1, Node),
+    dd_verdict(S1, Node, V),
+    dd_undo(S1, S2),
+    (   dd_verdict(S2, Node, _)
+    ->  Judged = true
+    ;   Judged = false
+    ).
+test(diagnose, G == insb(3,[1],[3,3])) :-
+    session(srt([3,1],_), S0),
+    dd_judge(wrong, S0, S1, Next),
+    diagnose(Next, S1, S),
+    dd_current(S, Node),
+    dd_goal(Node, _:G).
+test(find, [Ps,H] == [['1.1.1'],true]) :-
+    session(srt([1,2,3],_), S0),
+    dd_find(srt([],_), S0, Hits),
+    pairs_keys(Hits, Steps),
+    maplist(dd_path_below(S0), Steps, Ps),
+    (   Ps = [P],
+        dd_move(path(P), S0, S),
+        dd_path(S, P)
+    ->  H = true
+    ;   H = false
+    ).
+
+diagnose(bug, S, S) :-
+    !.
+diagnose(question, S0, S) :-
+    dd_current(S0, Node),
+    dd_goal(Node, _:G),
+    judge(G, V),
+    dd_judge(V, S0, S1, Next),
+    diagnose(Next, S1, S).
+
+:- end_tests(dd_session).
+
+:- begin_tests(dd_shared_session).
+
+request(Id, Request, Values) :-
+    dd_request(Id, Request, Reply),
+    values(Values, Reply).
+
+values([], _).
+values([K-V|T], Reply) :-
+    (   get_dict(K, Reply, V0)
+    ->  V = V0
+    ;   V = (-)
+    ),
+    values(T, Reply).
+
+test(open, [E,P,G,Q] == [answer,top,"hs(1, 2, 1)","Is this correct?"]) :-
+    setup_call_cleanup(
+        dd_open(test_prolog_ddebug_session:hs(1,2,_), [], Id, R),
+        values([event-E,path-P,goal-G0,question-Q], R),
+        dd_close(Id)),
+    split_string(G0, ":", "", [_,G]).
+test(bindings, B == ["1","2","1","3","1","f(1)"]) :-
+    setup_call_cleanup(
+        dd_open(hs(1,2,_), [], Id, R),
+        findall(V, (member(D, R.bindings), V = D.value), B),
+        dd_close(Id)).
+test(ground, true) :-                   % must be valid for JSON
+    setup_call_cleanup(
+        dd_open(ins(_,[],_), [], Id, R),
+        ground(R),
+        dd_close(Id)).
+test(next, [E1,E2,E3,C] == [answer,answer,search,3]) :-
+    setup_call_cleanup(
+        dd_open(m(_), [], Id, _),
+        ( request(Id, next, [event-E1]),
+          request(Id, next, [event-E2]),
+          request(Id, next, [event-E3,answer_count-C])
+        ),
+        dd_close(Id)).
+test(keep_verdict, V == correct) :-
+    setup_call_cleanup(
+        dd_open(m(_), [], Id, _),
+        ( request(Id, judge(correct), []),
+          request(Id, next, []),
+          request(Id, next, []),
+          request(Id, next, []),
+          request(Id, move(answer(1)), [verdict-V])
+        ),
+        dd_close(Id)).
+test(diagnose, [E1,E2,E3,E4,G] ==
+               [question,question,question,bug,"insb(3, [1], [3, 3])"]) :-
+    setup_call_cleanup(
+        dd_open(srt([3,1],_), [], Id, _),
+        ( request(Id, judge(wrong), [event-E1]),
+          request(Id, judge(correct), [event-E2]),
+          request(Id, judge(wrong), [event-E3]),
+          request(Id, judge(correct), [event-E4,goal-G0])
+        ),
+        dd_close(Id)),
+    split_string(G0, ":", "", L),
+    last(L, G).
+test(failed, [E,S,Q] == [search,failed,"Should this fail?"]) :-
+    setup_call_cleanup(
+        dd_open(m(4), [], Id, R),
+        values([event-E,status-S,question-Q], R),
+        dd_close(Id)).
+test(system, [L,C] == [-,-]) :-         % no locations in the system
+    setup_call_cleanup(
+        dd_open((m(X),X==4), [], Id, R),
+        values([location-L,called_from-C], R),
+        dd_close(Id)).
+test(raised, [E,S,X] == [search,raised,true]) :-
+    setup_call_cleanup(
+        dd_open(half(_,_), [], Id, R),
+        ( values([event-E,status-S], R),
+          (   string(R.exception)
+          ->  X = true
+          ;   X = false
+          )
+        ),
+        dd_close(Id)).
+test(no_node, [E,P] == [true,top]) :-
+    setup_call_cleanup(
+        dd_open(m(1), [], Id, _),
+        ( dd_request(Id, move(down(9)), R),
+          (   _ = R.get(error)
+          ->  E = true
+          ;   E = false
+          ),
+          request(Id, show, [path-P])
+        ),
+        dd_close(Id)).
+test(bad_request, P == top) :-
+    setup_call_cleanup(
+        dd_open(m(1), [], Id, _),
+        ( dd_request(Id, noreq, R),
+          _ = R.get(error),
+          request(Id, show, [path-P])
+        ),
+        dd_close(Id)).
+test(verdicts, Vs == [srt-wrong-"not sorted",srt-correct-""]) :-
+    setup_call_cleanup(
+        dd_open(srt([3,1],_), [], Id, _),
+        ( request(Id, judge(wrong, "not sorted"), []),
+          request(Id, judge(correct), []),
+          dd_request(Id, verdicts, R),
+          findall(N-V-W,
+                  ( member(D, R.verdicts),
+                    #{goal:G, verdict:V, reason:W} :< D,
+                    term_string(T, G),
+                    strip_module(T, _, P),
+                    functor(P, N, _)
+                  ), Vs)
+        ),
+        dd_close(Id)).
+test(no_more, [E1,E2,S] == ["No more answers","No more answers",failed]) :-
+    setup_call_cleanup(
+        dd_open(m(4), [], Id, _),
+        ( request(Id, next, [error-E1]),
+          request(Id, next, [error-E2]),
+          request(Id, show, [status-S])
+        ),
+        dd_close(Id)).
+test(no_undo, E == "There are no verdicts") :-
+    setup_call_cleanup(
+        dd_open(m(1), [], Id, _),
+        request(Id, undo, [error-E]),
+        dd_close(Id)).
+test(closed, error(existence_error(ddebug_session, Id))) :-
+    dd_open(m(1), [], Id, _),
+    dd_close(Id),
+    dd_request(Id, show, _).
+
+:- end_tests(dd_shared_session).

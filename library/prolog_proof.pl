@@ -1,0 +1,494 @@
+/*  Part of SWI-Prolog
+
+    Author:        Jan Wielemaker
+    E-mail:        jan@swi-prolog.org
+    WWW:           http://www.swi-prolog.org
+    Copyright (c)  2026, SWI-Prolog Solutions b.v.
+    All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions
+    are met:
+
+    1. Redistributions of source code must retain the above copyright
+       notice, this list of conditions and the following disclaimer.
+
+    2. Redistributions in binary form must reproduce the above copyright
+       notice, this list of conditions and the following disclaimer in
+       the documentation and/or other materials provided with the
+       distribution.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+    "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+    LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+    FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+    COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+    INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+    BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+    LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+    CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+    LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
+    ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+    POSSIBILITY OF SUCH DAMAGE.
+*/
+
+
+:- module(prolog_proof,
+          [ record_proof/2,             % :Goal, -Proof
+            record_proof/3,             % :Goal, -Proof, +Options
+            replay_hazard/2,            % :PredicateIndicator, +Hazard
+            replay/4,                   % +For, +Hazards, :Goal, +Options
+            proof_goal/2,               % +Proof, -Goal
+            proof_children/2,           % +Proof, -Children
+            proof_children/3,           % +Proof, -Children, +Options
+            proof_clause/2,             % +Proof, -ClauseRef
+            proof_call_pc/3,            % +Proof, -ClauseRef, -PC
+            proof_property/2,           % +Proof, ?Property
+            print_proof/1,              % +Proof
+            print_proof/2,              % +Proof, +Options
+                                        % Shared with prolog_proof_search
+            proof_root/3,               % +MaxNodes, +Search, -Root
+            proof_info_property/4       % ?Property, +Info, +Id, +Calls
+          ]).
+
+/** <module> Record the proof tree of a goal
+
+This library records how a goal was proved.  This is the basis for
+explaining answers and for finding the clause that is responsible for a
+wrong answer (_declarative debugging_).
+
+The recorder uses the hooks of the profiler.  It does not run the program
+in debug mode, so last call optimization is preserved.  Recording and
+profiling cannot be combined.  The proof is created on the stacks.
+Failed branches are discarded by backtracking.
+
+A proof is a tree of nodes.  Nodes are opaque.  Use the predicates of
+this library to access them.  The following is recorded:
+
+  - All calls to user predicates that contributed to the answer.
+  - Calls from user predicates to _trusted_ predicates, i.e., predicates
+    defined in C or in a system or library module.  Calls made by
+    trusted predicates are not recorded, except for calls to user
+    predicates.  The latter are children of the trusted predicate.
+  - Calls to tabled predicates, but not how their answers were derived.
+
+The goals in the tree are not copied.  They share variables with the
+recorded goal and are thus instantiated by the remainder of the
+computation.
+
+The size of the tree is limited.  If there are too many nodes, the deepest
+ones are discarded.  The children of the remaining nodes are created if
+needed by proving the goal of the node again.  This does not work for
+goals that, for example, read input.  See proof_children/3 and
+replay_hazard/2.
+
+Not recorded are inlined goals (e.g., arithmetic if the flag `optimise`
+is `true`, and unification), and goals that left no trace because they
+were called to fail or to find all answers:  a failed condition, `\+ Goal`
+and findall/3 have no children.  Use library(prolog_proof_search) for
+these.
+*/
+
+
+:- autoload(library(lists), [member/2, subtract/3]).
+:- autoload(library(option), [option/2, option/3]).
+:- autoload(library(prolog_code), [pi_head/2]).
+:- autoload(library(error), [must_be/2, permission_error/3]).
+
+:- meta_predicate
+    record_proof(0, -),
+    record_proof(0, -, +),
+    replay_hazard(:, +),
+    replay(+, +, 0, +),
+    discard_output(0).
+
+%!  record_proof(:Goal, -Proof) is nondet.
+%!  record_proof(:Goal, -Proof, +Options) is nondet.
+%
+%   Run Goal as call/1 and unify Proof with the root of the proof  tree.
+%   The root represents Goal itself. Its   children are the user goals
+%   and trusted goals called by Goal.   Recording stops if Goal succeeds,
+%   fails or raises an exception and is resumed when backtracking into
+%   Goal.  Options:
+%
+%     - max_nodes(+Count)
+%       Keep at most about Count nodes.  Default is 100,000.  The goal and
+%       its children are always kept.
+%
+%   @error permission_error(record, proof, Tool) if Tool is active, one of
+%   `profile` or `proof`.
+
+record_proof(Goal, Proof) :-
+    record_proof(Goal, Proof, []).
+
+record_proof(Goal, Proof, Options) :-
+    Goal = M:Plain,
+    option(max_nodes(MaxNodes), Options, 100 000),
+    must_be(between(1, 1 000 000 000), MaxNodes),
+    proof_root(MaxNodes, [], Root),
+    '$proof_start'(Root),
+    call(Goal),
+    '$proof_stop'(Root, Tip, Calls, Det),
+    (   Det == true
+    ->  !
+    ;   true
+    ),
+    Proof = '$proof'(Plain, M, [], 0, Tip, [], [], 0, 0, Calls).
+
+%!  proof_root(+MaxNodes, +Search, -Root) is det.
+%
+%   Root is the argument for '$proof_start'/1.  Search is `[]` to only
+%   record the proof.  This term is modified destructively.
+%
+%   @private
+
+proof_root(MaxNodes, Search, Root) :-
+    MaxDepth = 1 000 000 000,
+    functor(Root, '$proof_root', 4),
+    arg(1, Root, []),
+    arg(2, Root, MaxNodes),
+    arg(3, Root, MaxDepth),
+    arg(4, Root, Search).
+
+%!  proof_goal(+Proof, -Goal) is det.
+%
+%   Goal is the qualified goal of this  node. For transparent predicates
+%   the qualification is the context module.
+
+proof_goal('$proof'(Goal, M, _,_,_,_,_,_,_,_), M:Goal).
+
+%!  proof_children(+Proof, -Children:list) is det.
+%!  proof_children(+Proof, -Children:list, +Options) is det.
+%
+%   Children are the nodes for the calls made  by  Proof, in the order in
+%   which they were called.   If the children are not available (see the
+%   property `cut`), prove the goal again. The goal is instantiated as in
+%   the proof.  It runs inside snapshot/1, so changes to the database are
+%   undone, and output to `current_output` is discarded.  Options:
+%
+%     - expand(+Boolean)
+%       If `false` (default `true`), do not prove goals again.  Children
+%       is `[]` if the children are not available.
+%     - hazards(+List)
+%       Prove goals again if they have only the given hazards.  Default
+%       is `[database,output,random,unstable]`.  See replay_hazard/2.
+%     - max_nodes(+Count)
+%       Passed to record_proof/3.
+%
+%   Note that for programs that do not only depend on their  arguments we
+%   may find another proof for the same goal.
+%
+%   @error permission_error(replay(Hazards), goal, Goal) if Goal has
+%   hazards that do not allow for proving it again.
+%   @error permission_error(replay(different), goal, Goal) if Goal cannot
+%   be proved again with the same result.
+
+proof_children(Proof, Children) :-
+    proof_children(Proof, Children, []).
+
+proof_children(Proof, Children, Options) :-
+    proof_property(Proof, cut),
+    !,
+    (   option(expand(true), Options, true)
+    ->  expand(Proof, Children0, Options)
+    ;   Children0 = []
+    ),
+    Children = Children0.
+proof_children(Proof, Children, _) :-
+    arg(5, Proof, Tip),
+    siblings(Tip, [], Children0),
+    Children = Children0.
+
+expand(Proof, Children, Options) :-
+    proof_goal(Proof, Goal),
+    findall(Hazard, proof_property(Proof, hazard(Hazard)), Hazards),
+    copy_term(Goal, Copy),
+    (   replay(Goal, Hazards,
+               ( record_proof(Copy, Again, Options),
+                 Copy =@= Goal
+               ), Options)
+    ->  proof_children(Again, [Node]),
+        (   proof_property(Node, cut)
+        ->  Children = []               % budget is too small
+        ;   proof_children(Node, Children)
+        )
+    ;   permission_error(replay(different), goal, Goal)
+    ).
+
+%!  replay(+For, +Hazards, :Goal, +Options) is semidet.
+%
+%   Run once(Goal), which runs the recorded goal For  again. Hazards are
+%   the hazards of For.  Goal runs in snapshot/1 and  its output is
+%   discarded. Options processed is hazards(List), see proof_children/3.
+%
+%   @error permission_error(replay(Bad), goal, For) if Hazards has members
+%   that are not allowed.
+
+replay(For, Hazards, Goal, Options) :-
+    option(hazards(Allowed), Options, [database,output,random,unstable]),
+    subtract(Hazards, Allowed, Bad),
+    (   Bad == []
+    ->  discard_output(snapshot(Goal))
+    ;   permission_error(replay(Bad), goal, For)
+    ).
+
+discard_output(Goal) :-
+    current_output(Old),
+    setup_call_cleanup(
+        ( open_null_stream(Out),
+          set_output(Out)
+        ),
+        once(Goal),
+        ( set_output(Old),
+          close(Out)
+        )).
+
+siblings([], Children, Children) :-
+    !.
+siblings(Node, Children0, Children) :-
+    arg(6, Node, Previous),
+    siblings(Previous, [Node|Children0], Children).
+
+%!  proof_clause(+Proof, -ClauseRef) is semidet.
+%
+%   ClauseRef is the clause used to prove the goal. Fails for the root and
+%   for trusted predicates.
+
+proof_clause(Proof, Clause) :-
+    arg(3, Proof, Clause),
+    Clause \== [].
+
+%!  proof_call_pc(+Proof, -ClauseRef, -PC) is semidet.
+%
+%   The goal of Proof was called from  ClauseRef and returns to PC. Fails
+%   if the goal is not called from the body of a recorded clause.
+
+proof_call_pc(Proof, Clause, PC) :-
+    arg(4, Proof, PC),
+    PC > 0,
+    arg(7, Proof, Parent),
+    proof_clause(Parent, Clause).
+
+%!  proof_property(+Proof, ?Property) is nondet.
+%
+%   True when Property is a property of the node.  Defined properties:
+%
+%     - trusted
+%       Predicate is trusted.
+%     - tabled
+%       Predicate is tabled.  The derivation is not recorded.
+%     - cut
+%       The children of this node were not kept.  They are created on
+%       demand by proof_children/2.
+%     - hazard(Hazard)
+%       This call or a call below it has this hazard.  This includes
+%       calls that failed.  See replay_hazard/2.
+%     - depth(Depth)
+%       Depth in the tree.  The root has depth 0.  If the children of a
+%       node are the result of proving it again, the depth starts from
+%       there.
+%     - id(Id)
+%       Number of the call since recording started, counting from 1.
+%       Includes calls that failed.  Not available for the root.
+%     - calls(Count)
+%       Number of calls made below this one, including calls that failed.
+%       Calls that were too deep to be recorded are only counted if they
+%       call a user predicate.
+
+proof_property(Proof, Property) :-
+    arg(8, Proof, Info),
+    arg(9, Proof, Id),
+    arg(10, Proof, Calls),
+    proof_info_property(Property, Info, Id, Calls).
+
+%!  proof_info_property(?Property, +Info, +Id, +Calls) is nondet.
+%
+%   Property is a property that follows from the depth and flags in Info,
+%   the number Id of a call and the number of calls it made.
+%
+%   @private
+
+proof_info_property(trusted, Info, _, _) :-
+    Info /\ 0b001 =\= 0.
+proof_info_property(tabled, Info, _, _) :-
+    Info /\ 0b010 =\= 0.
+proof_info_property(cut, Info, _, _) :-
+    Info /\ 0b100 =\= 0.
+proof_info_property(hazard(Hazard), Info, _, _) :-
+    hazard_bit(Hazard, Bit),
+    Info /\ (1<<Bit) =\= 0.
+proof_info_property(depth(Depth), Info, _, _) :-
+    Depth is Info>>10.
+proof_info_property(id(Id), Info, Id, _) :-
+    Info =\= 0.
+proof_info_property(calls(Count), _, _, Count).
+
+%   Keep consistent with P_HAZARD_* in pl-incl.h and PRF_HAZARD_SHIFT in
+%   pl-ddebug.c
+
+hazard_bit(database, 3).
+hazard_bit(global,   4).
+hazard_bit(input,    5).
+hazard_bit(output,   6).
+hazard_bit(external, 7).
+hazard_bit(random,   8).
+hazard_bit(unstable, 9).
+
+%!  replay_hazard(:PredicateIndicator, +Hazard) is det.
+%
+%   Declare why running a predicate again may be unsafe or may give another
+%   result.  Built-in predicates are already declared.  Predicates that
+%   call such a predicate need no declaration.  If there is one, it covers
+%   everything the predicate calls.  So, declaring a predicate that writes
+%   a log file as `output` tells that it may be called again.  Hazard is
+%   one of
+%
+%     - database
+%       Changes the Prolog database.  Changes are undone if the goal is
+%       proved again, but the goal may run using another database than it
+%       did originally.
+%     - global
+%       Changes global variables or flags.  These changes are not undone.
+%     - input
+%       Reads data that is consumed.
+%     - output
+%       Produces output.
+%     - external
+%       Depends on or changes something outside Prolog, such as files,
+%       processes and threads.
+%     - random
+%       Uses random numbers.  This includes the arithmetic functions.
+%     - unstable
+%       May give another result each time, but is safe to run again.  For
+%       example, the time.
+%
+%   Goals that are `random` or `unstable` are proved again by default.  If
+%   the result is different this is reported as an error.
+
+replay_hazard(Spec, Hazard) :-
+    must_be(oneof([database,global,input,output,external,random,unstable]),
+            Hazard),
+    pi_head(Spec, Head),
+    atom_concat(hazard_, Hazard, Attribute),
+    '$set_predicate_attribute'(Head, Attribute, true).
+
+%!  print_proof(+Proof) is det.
+%!  print_proof(+Proof, +Options) is det.
+%
+%   Print the proof as an indented tree to `current_output`.  If Proof is
+%   the root, print its children. Options are passed to proof_children/3,
+%   except that the default for expand(Boolean) is `false`.  A node whose
+%   children are not available is followed by the number of calls below it.
+
+print_proof(Proof) :-
+    print_proof(Proof, []).
+
+print_proof(Proof, Options) :-
+    option(expand(Expand), Options, false),
+    (   proof_property(Proof, depth(0))
+    ->  print_children(Proof, 0, [expand(Expand)|Options])
+    ;   print_node(Proof, 0, [expand(Expand)|Options])
+    ).
+
+print_node(Proof, Indent, Options) :-
+    proof_goal(Proof, Goal),
+    (   proof_property(Proof, cut),
+        option(expand(false), Options)
+    ->  proof_property(Proof, calls(Calls)),
+        format(atom(Cut), ' ... (~D calls)', [Calls])
+    ;   Cut = ''
+    ),
+    \+ \+ ( numbervars(Goal, 0, _, [singletons(true)]),
+            format('~t~*|~p~w~n', [Indent, Goal, Cut])
+          ),
+    Indent1 is Indent+2,
+    print_children(Proof, Indent1, Options).
+
+print_children(Proof, Indent, Options) :-
+    proof_children(Proof, Children, Options),
+    forall(member(Child, Children),
+           print_node(Child, Indent, Options)).
+
+                /*******************************
+                *      BUILT-IN HAZARDS        *
+                *******************************/
+
+%   Predicates defined in C, and some whose implementation has hazards that
+%   are not visible to the user.  The hazards of others follow from the
+%   predicates they call.
+
+declare_hazards :-
+    forall(( hazard(Hazard, PIs),
+             member(PI, PIs),
+             pi_head(PI, Head),
+             hazard_module(Head, M)
+           ),
+           replay_hazard(M:PI, Hazard)).
+
+hazard_module(Head, M) :-
+    '$c_current_predicate'(_, system:Head),
+    (   predicate_property(system:Head, imported_from(M))
+    ->  true
+    ;   M = system
+    ).
+
+hazard(database,
+       [ assert/1, assert/2, asserta/1, asserta/2, assertz/1, assertz/2,
+         retract/1, retractall/1, abolish/1, abolish/2,
+         copy_predicate_clauses/2
+       ]).
+hazard(global,
+       [ nb_setval/2, nb_linkval/2, nb_delete/1, set_flag/2, flag/3,
+         set_prolog_flag/2, create_prolog_flag/3, op/3,
+         recorda/2, recorda/3, recordz/2, recordz/3, erase/1,
+         trie_insert/2, trie_insert/3, trie_insert/4, trie_update/3,
+         trie_delete/3, prompt/2, set_stream/2, set_random/1
+       ]).
+hazard(input,
+       [ read/1, read/2, read_term/2, read_term/3, read_clause/3,
+         get/1, get/2, get0/1, get0/2, skip/1, skip/2,
+         get_byte/1, get_byte/2, get_char/1, get_char/2,
+         get_code/1, get_code/2, get_single_char/1,
+         read_string/3, read_string/5, fast_read/2,
+         read_pending_codes/3, read_pending_chars/3, fill_buffer/1,
+         copy_stream_data/2, copy_stream_data/3
+       ]).
+hazard(output,
+       [ write/1, writeln/1, writeq/1, print/1, write_canonical/1,
+         write_term/2, nl/0, tab/1, put/1, put_byte/1, put_char/1,
+         put_code/1, format/1, format/2, flush_output/0,
+         print_message/2
+       | Stream ]) :-
+    to_stream(Stream).
+hazard(external,
+       [ see/1, seen/0, tell/1, append/1, told/0, open/3, open/4,
+         close/1, close/2, seek/4, set_stream_position/2,
+         sleep/1,
+         shell/1, shell/2, setenv/2, unsetenv/1, halt/1,
+         delete_file/1, rename_file/2, make_directory/1,
+         delete_directory/1, tmp_file/2, tmp_file_stream/3,
+         thread_create/3, thread_join/2, thread_detach/1,
+         thread_send_message/2, thread_send_message/3,
+         thread_get_message/1, thread_get_message/2,
+         thread_get_message/3, thread_signal/2, thread_wait/2,
+         engine_next/2, engine_post/2, engine_post/3, engine_fetch/1,
+         engine_destroy/1, wait_for_input/3
+       | Stream ]) :-
+    to_stream(Stream).
+
+hazard(random,
+       [ random_property/1
+       ]).
+hazard(unstable,
+       [ get_time/1, statistics/2
+       ]).
+
+%   Predicates whose first argument is an output stream.  This is known to
+%   the recorder, which decides on the hazard for each call.
+
+to_stream([ write/2, writeln/2, writeq/2, print/2, write_canonical/2,
+            write_term/3, nl/1, tab/2, put/2, put_byte/2, put_char/2,
+            put_code/2, format/3, flush_output/1, fast_write/2
+          ]).
+
+:- initialization(declare_hazards, now).

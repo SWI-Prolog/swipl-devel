@@ -1049,6 +1049,24 @@ struct PL_local_data
     } local;
   } clauses;
 
+#ifdef O_PROFILE
+  struct				/* See pl-ddebug.c */
+  { term_t	root;			/* State of the recorder */
+    bool	active;			/* We are recording */
+    unsigned	suspended;		/* >0: do not record calls */
+    Code	undef_pc;		/* PC of call to undefined predicate */
+    int64_t	session;		/* Current recording */
+    int64_t	last_session;		/* Last recording started */
+    int64_t	calls;			/* # calls recorded */
+    size_t	max_nodes;		/* Budget for the tree */
+    size_t	shed_at;		/* Prune if we have more nodes */
+    size_t	max_depth;		/* Do not record deeper calls */
+    struct dd_search *search;		/* Also record all calls and answers */
+    term_t	tmp;			/* Term to be recorded */
+    struct dd_clause_cache *clauses;	/* Clause --> clause reference */
+  } ddebug;
+#endif
+
 #ifdef O_COVERAGE
   struct
   { struct coverage *data;		/* Data for the coverage collection */

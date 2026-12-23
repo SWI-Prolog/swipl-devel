@@ -598,6 +598,13 @@ activateProfiler(DECL_LD prof_status active)
     return PL_error(NULL, 0, why, ERR_NOT_IMPLEMENTED,
 		    "exact_cputime");
 
+  if ( active && LD->ddebug.active )
+  { term_t t = PL_new_term_ref();
+
+    PL_put_atom(t, ATOM_proof);
+    return PL_permission_error("profile", "goal", t);
+  }
+
   bool gc_disabled = false;		/* nodes hold Definition pointers */
   if ( active && !LD->profile.gc_disabled )
   { LD->profile.gc_disabled = gc_disabled = true;
