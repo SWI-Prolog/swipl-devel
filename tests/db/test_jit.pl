@@ -45,7 +45,8 @@
 test_jit :-
     run_tests([ jit,
                 jit_static,
-                jit_sel
+                jit_sel,
+                jit_mixed
               ]).
 
 /** <module> Test unit for Just-In-Time indexing
@@ -390,6 +391,27 @@ mode_det(Name, Key, Mode, Det) :-
     !.
 
 :- end_tests(jit_static).
+
+%   Deep indexes must also be found if the clauses for the same functor
+%   are not adjacent.
+
+:- begin_tests(jit_mixed, [cleanup(retractall(mixed(_,_)))]).
+
+:- dynamic mixed/2.
+
+fill_mixed :-
+    retractall(mixed(_,_)),
+    forall(between(1, 100, I),
+           ( assertz(mixed(a(I), I)),
+             assertz(mixed(b(I), I))
+           )).
+
+test(deep, [ setup(fill_mixed), Det-X-Pos == true-50-[[],[1]] ]) :-
+    call_cleanup(mixed(b(50), X), Det=true),
+    predicate_property(mixed(_,_), indexed(Indexes)),
+    findall(P, ( member(I, Indexes), P = I.position ), Pos).
+
+:- end_tests(jit_mixed).
 
 %   Clause selection for small clean static predicates called with a
 %   bound primary argument.
