@@ -6452,6 +6452,10 @@ references to point to a  dummy  variable,   so  no  harm  will be done.
 Setting  it  to  NULL  would  require  a    test  in  Undo(),  which  is
 time-critical. trim_stacks normally isn't. This precaution is explicitly
 required for the trimStacks() that result from a stack-overflow.
+
+If this is a trailed assignment we must also remove the old value. Undo()
+would assign it to the dummy variable, which then refers to a term that may
+no longer exist.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 boolex_t
@@ -6487,7 +6491,11 @@ growStacks(size_t l, size_t g, size_t t)
 	continue;
 
       if ( !onStack(local, p) && !onStack(global, p) )
-      { te->address = valTermRef(LD->trim.dummy);
+      { Word dummy = valTermRef(LD->trim.dummy);
+
+	te->address = dummy;
+	if ( te+1 < tTop && isTrailVal(te[1].address) )
+	  te[1].address = dummy;
       }
     }
   }
