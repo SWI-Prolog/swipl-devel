@@ -1103,6 +1103,61 @@ setTraditional(void)
 }
 
 
+#if O_SIGNALS && defined(SIG_ALERT)
+/** Process --sigalert=SIG,...
+ *
+ * Each SIG is a signal number, where 0 means not to use a signal, or a
+ * name, e.g., `urg` or `SIGURG`.  Use the first that is supported by
+ * this platform.  As we only know the names of the signals of this
+ * platform, unknown names are skipped.
+ *
+ * @return false if the list is malformed, holds a number that is out of
+ * range or none of the signals is supported.
+ */
+
+static bool
+set_sigalert(const char *list)
+{ int alert = -1;
+
+  for(const char *s = list; ; s++)
+  { size_t len = strcspn(s, ",");
+    long sig = -1;
+
+    if ( isDigit(*s&0xff) )
+    { char *e;
+
+      sig = strtol(s, &e, 10);
+      if ( e != s+len || sig >= 32 )
+	return false;
+    } else if ( isLetter(*s&0xff) )
+    { char name[32];
+
+      if ( len < sizeof(name) )
+      { memcpy(name, s, len);
+	name[len] = EOS;
+	sig = signal_index(name);
+      }
+    } else				/* includes the empty string */
+    { return false;
+    }
+
+    if ( alert < 0 && sig >= 0 && sig < 32 )
+      alert = (int)sig;
+
+    s += len;
+    if ( *s == EOS )
+      break;
+  }
+
+  if ( alert < 0 )
+    return false;
+
+  GD->signals.sig_alert = alert;
+  return true;
+}
+#endif
+
+
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 Does the commandline option parsing.  Actually   we  should  use the GNU
 getopt package and deal nicely with long   arguments  as well as shorts,
@@ -1194,16 +1249,10 @@ parseCommandLineOptions(int argc0, char **argv0, char **argvleft)
 #endif
       } else if ( (optval=is_longopt(s, "traditional")) )
       { setTraditional();
-#if O_SIGNALS && defined(SIG_ALERT)
       } else if ( (optval=is_longopt(s, "sigalert")) )
-      { char *e;
-	long sig = strtol(optval, &e, 10);
-
-	if ( !(e > optval && *e == EOS) )
-	  sig = signal_index(optval);	/* e.g., urg or SIGURG */
-	if ( sig >= 0 && sig < 32 )
-	  GD->signals.sig_alert = (int) sig;
-	else
+      {
+#if O_SIGNALS && defined(SIG_ALERT)	/* else accept and ignore */
+	if ( !set_sigalert(optval) )
 	  return -1;
 #endif
       } else if ( (optval=is_longopt(s, "stack_limit")) )
@@ -1730,7 +1779,7 @@ usage(void)
     "    --tty[=bool]             (Dis)allow tty control\n",
     "    --packs[=bool]           Do (not) attach add-ons\n",
     "    --signals[=bool]         Do (not) modify signal handling\n",
-    "    --sigalert[=sig]         Signal (number or name) for alerting threads\n",
+    "    --sigalert=sig,...       Signal (number or name) for alerting threads\n",
     "    --threads[=bool]         Do (not) allow for threads\n",
     "    --debug[=bool]           Do (not) generate debug info\n",
     "    --debug-on-interrupt[=bool] Trap the debugger on interrupt\n",

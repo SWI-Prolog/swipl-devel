@@ -478,7 +478,7 @@ the user's browser on \verb$http://localhost:$\arg{port}. If
 \arg{port} is specified, the server is started at the given port and the
 browser is \emph{not} launched.
 
-    \cmdlineoptionitem{--sigalert=SIG}{}
+    \cmdlineoptionitem{--sigalert=SIG,...}{}
 Use signal \arg{SIG} for alerting a thread. \arg{SIG} is either a
 signal number (1\ldots{}31) or a signal name as used by on_signal/3,
 optionally with the \const{SIG} prefix, e.g., \exam{--sigalert=urg}
@@ -490,6 +490,15 @@ signal that is ignored by default and rarely used, or \const{SIGUSR2}
 on systems without \const{SIGURG}.  If \arg{SIG} is 0 (zero), this
 handler is not installed.  See prolog_alert_signal/2 to query or
 modify this value at runtime.
+
+If a comma-separated list is specified, the first signal that is
+supported by the platform is used.  For example,
+\exam{--sigalert=urg,0} uses \const{SIGURG} if this signal exists and no
+signal otherwise.  Names that are not known on the platform, which
+includes misspelled names, are skipped.  It is an error if no signal in
+the list is supported.  The option is ignored if Prolog does not use
+signals for alerting threads, e.g., on Windows and in single threaded
+versions.
 
     \cmdlineoptionitem{--no-tty}{}
 Unix only.  Switches controlling the terminal for allowing
