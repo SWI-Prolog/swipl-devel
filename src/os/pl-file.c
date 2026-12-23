@@ -2275,12 +2275,12 @@ PRED_IMPL("with_tty_raw", 1, with_tty_raw, PL_FA_TRANSPARENT)
 { PRED_LD
   bool rval;
   ttybuf buf;
-  int save;
+  bool save;
   IOSTREAM *stream = getStream(Suser_input);
 
   if ( !stream )
     return symbol_no_stream(ATOM_user_input);
-  save = ison(Sinput, SIO_ISATTY);
+  save = ison(stream, SIO_ISATTY);
 
   Sflush(stream);
   if ( save )
