@@ -44,6 +44,8 @@
             proof_clause/2,             % +Proof, -ClauseRef
             proof_call_pc/3,            % +Proof, -ClauseRef, -PC
             proof_property/2,           % +Proof, ?Property
+            table_proof/3,              % +Table, ?Answer, -Proof
+            table_proof/4,              % +Table, ?Answer, -Proof, +Options
             print_proof/1,              % +Proof
             print_proof/2,              % +Proof, +Options
                                         % Shared with prolog_proof_search
@@ -71,6 +73,7 @@ this library to access them.  The following is recorded:
     trusted predicates are not recorded, except for calls to user
     predicates.  The latter are children of the trusted predicate.
   - Calls to tabled predicates, but not how their answers were derived.
+    See table_proof/3.
 
 The goals in the tree are not copied.  They share variables with the
 recorded goal and are thus instantiated by the remainder of the
@@ -91,6 +94,7 @@ these.
 
 
 :- autoload(library(lists), [member/2, subtract/3]).
+:- autoload(library(wfs), [call_delays/2]).
 :- autoload(library(option), [option/2, option/3]).
 :- autoload(library(prolog_code), [pi_head/2]).
 :- autoload(library(error), [must_be/2, permission_error/3]).
@@ -331,6 +335,94 @@ hazard_bit(output,   6).
 hazard_bit(external, 7).
 hazard_bit(random,   8).
 hazard_bit(unstable, 9).
+
+%!  table_proof(+Table, ?Answer, -Proof) is nondet.
+%!  table_proof(+Table, ?Answer, -Proof, +Options) is nondet.
+%
+%   Proof is a node that explains Answer, an answer of Table.  Table is an
+%   answer trie as returned by current_table/2.  Answer is a qualified goal.
+%   On backtracking we get the other answers of Table, each with a single
+%   proof.
+%
+%   The proof is not stored with the table.  We run the clauses of the
+%   predicate again until they produce Answer.  Tabled goals called by the
+%   clauses get their answers from their tables and are leaves of the proof.
+%   Options are the same as for proof_children/3.  As we do not know the
+%   hazards of the clauses, they are run without checking replay_hazard/2.
+%
+%   Proof does not use Answer itself.  If tables depend on each other,
+%   opening the leaves of the proof one by one may still lead back to Answer.
+%
+%   @error permission_error(explain(incomplete), table, Table) if Table is
+%   not complete.
+%   @error permission_error(explain(undefined), goal, Answer) if Answer is
+%   undefined according to the well-founded semantics.
+%   @error permission_error(explain(circular), goal, Answer) if all proofs
+%   we found use Answer.
+%   @error permission_error(replay(different), goal, Answer) if running the
+%   clauses does not produce Answer.  This may be due to changes of the data
+%   or because the answer combines several results, as with the mode `sum`.
+
+table_proof(Table, Answer, Proof) :-
+    table_proof(Table, Answer, Proof, []).
+
+table_proof(Table, Answer, Proof, Options) :-
+    '$tbl_table_status'(Table, Status, M:NonModed, _),
+    (   Status == complete
+    ->  true
+    ;   permission_error(explain(incomplete), table, Table)
+    ),
+    M:'$table_mode'(Goal, NonModed, _),
+    !,
+    Variant = M:Goal,
+    copy_term(Variant, Answer),
+    call_delays(Answer, Delays),
+    (   Delays == true
+    ->  true
+    ;   permission_error(explain(undefined), goal, Answer)
+    ),
+    answer_proof(Variant, Answer, Proof0, Options),
+    Proof = Proof0.
+
+answer_proof(Variant, Answer, Proof, Options) :-
+    Found = found(different),
+    (   replay(Answer, [],
+               ( implementation_proof(Variant, Answer, Proof, Options),
+                 (   circular(Proof, Answer, Options)
+                 ->  nb_setarg(1, Found, circular),
+                     fail
+                 ;   true
+                 )
+               ), Options)
+    ->  true
+    ;   arg(1, Found, circular)
+    ->  permission_error(explain(circular), goal, Answer)
+    ;   permission_error(replay(different), goal, Answer)
+    ).
+
+%   Run the clauses for the variant.  Running them for the answer calls
+%   other variants of the tabled goals in the body.
+
+implementation_proof(Variant, Answer, Proof, Options) :-
+    copy_term(Variant, Copy),
+    Copy = M:_,
+    '$wrapped_implementation'(Copy, table, Implementation),
+    call_delays(record_proof(M:Implementation, Root, Options), Delays),
+    Delays == true,
+    Copy =@= Answer,
+    proof_children(Root, [Proof], Options).
+
+%   True when Proof uses Answer.
+
+circular(Proof, Answer, Options) :-
+    proof_children(Proof, Children, Options),
+    member(Child, Children),
+    (   proof_property(Child, tabled)
+    ->  proof_goal(Child, Goal),
+        Goal =@= Answer
+    ;   circular(Child, Answer, Options)
+    ),
+    !.
 
 %!  replay_hazard(:PredicateIndicator, +Hazard) is det.
 %

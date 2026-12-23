@@ -50,7 +50,8 @@ interpreter.
 test_prolog_proof :-
     run_tests([ prolog_proof,
                 proof_budget,
-                proof_hazard
+                proof_hazard,
+                proof_table
               ]).
 
 :- if(current_predicate(system:'$proof_start'/1)).
@@ -249,6 +250,88 @@ test(replay_different, error(permission_error(replay(different), goal, _))) :-
     tree(Proof).
 
 :- end_tests(proof_hazard).
+
+:- begin_tests(proof_table, [cleanup(abolish_all_tables)]).
+
+:- table tfib/2, tpath/2, tsp(_,_,min), tsum(_,sum), tself/1, tu/0, tv/0,
+         tnq/1, tnr/1.
+
+tfib(0, 0).
+tfib(1, 1).
+tfib(N, F) :-
+    N > 1,
+    N1 is N-1,
+    N2 is N-2,
+    tfib(N1, F1),
+    tfib(N2, F2),
+    F is F1+F2.
+
+te(1, 2, 5).
+te(2, 2, 1).
+te(1, 3, 1).
+te(3, 2, 1).
+
+tpath(X, Y) :- tpath(X, Z), te(Z, Y, _).
+tpath(X, Y) :- te(X, Y, _).
+
+tsp(X, Y, C) :- tsp(X, Z, C0), te(Z, Y, W), C is C0+W.
+tsp(X, Y, C) :- te(X, Y, C).
+
+tsum(X, C) :- te(X, _, C).
+
+tself(X) :- tself(X).
+tself(1).
+
+tu :- tnot(tv).
+tv :- tnot(tu).
+
+tnp(1).
+tnq(2).
+tnr(X) :- tnp(X), tnot(tnq(X)).
+
+%   Goals are the user goals used to prove Answer of the table for Variant
+
+table_goals(Variant, Answer, Goals) :-
+    forall(Variant, true),
+    current_table(Variant, Table),
+    table_proof(Table, Answer, Proof),
+    assertion(proof_clause(Proof, _)),
+    proof_children(Proof, Children),
+    findall(G, ( member(C, Children),
+                 proof_goal(C, _:G),
+                 (   G = tnot(_)
+                 ->  true
+                 ;   \+ predicate_property(G, built_in)
+                 )
+               ), Goals).
+
+test(memo, Goals == [tfib(4,3),tfib(3,2)]) :-
+    table_goals(tfib(5,_), _, Goals).
+test(self, Goals == []) :-
+    table_goals(tself(_), _, Goals).
+test(left, all(Y-Goals == [ 2-[tpath(1,3),te(3,2,1)],
+                            3-[te(1,3,1)] ])) :-
+    table_goals(tpath(1,_), _:tpath(_,Y), Goals).
+test(answer, Goals == [te(1,3,1)]) :-
+    table_goals(tpath(1,_), _:tpath(1,3), Goals).
+test(no_answer, fail) :-
+    table_goals(tpath(1,_), _:tpath(1,9), _).
+test(min, C-Goals == 2-[tsp(1,3,1),te(3,2,1)]) :-
+    table_goals(tsp(1,2,_), _:tsp(_,_,C), Goals).
+test(sum, error(permission_error(replay(different), goal, _))) :-
+    table_goals(tsum(1,_), _, _).
+test(tnot, Goals == [tnp(1),tnot(tnq(1))]) :-
+    table_goals(tnr(_), _, Goals).
+test(undefined, error(permission_error(explain(undefined), goal, _))) :-
+    table_goals(tu, _, _).
+test(no_new_tables, Count == Count0) :-
+    forall(tpath(1,_), true),
+    aggregate_all(count, current_table(_:_, _), Count0),
+    current_table(tpath(1,_), Table),
+    forall(table_proof(Table, _, _), true),
+    aggregate_all(count, current_table(_:_, _), Count).
+
+:- end_tests(proof_table).
 
                 /*******************************
                 *            HELPERS           *

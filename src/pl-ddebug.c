@@ -44,6 +44,7 @@
 #include "pl-modul.h"
 #include "pl-tabling.h"
 #include "pl-wam.h"
+#include "pl-wrap.h"
 
 #undef LD
 #define LD LOCAL_LD
@@ -747,7 +748,9 @@ dd_call(DECL_LD Code pc)
     return true;
   }
 
-  if ( def->tabling && ison(def->tabling, TP_TABLED) )
+  /* Not if we call the implementation, see table_proof/3 */
+  if ( def->tabling && ison(def->tabling, TP_TABLED) &&
+       isCallWrapper(*def->codes) )
     info |= PRF_LEAF;
 
   if ( !ensureStackSpace((PR_ARITY+1)+(arity+1)+(ST_ARITY+2), arity+2) )
