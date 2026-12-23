@@ -68,7 +68,7 @@ Then the thread runs again:
     clauses of the new thread, but backtracking continues in the clauses of the
     old one, which may be running.  This is not safe.
 
-**Proposal**: an engine that shares clauses remembers the thread it was attached
+**Decision**: an engine that shares clauses remembers the thread it was attached
 to if it has called shared predicates.  Resuming it from another thread is a
 permission error, as is resuming it after this thread ended.  An engine that
 did not call shared predicates can move freely.
@@ -166,8 +166,3 @@ agent wants its own state.  Time limits and mutexes are not options but fixes.
 
 For debugging tabled goals, 2 and 4 matter: a goal that is run again must see
 the same clauses.
-
-## Open
-
-  - Do we agree on the error if an engine that called shared thread-local
-    predicates is resumed by another thread?
