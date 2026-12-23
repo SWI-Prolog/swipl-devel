@@ -320,6 +320,8 @@ long as the calls come in the same order, which can be checked.
 
 ## Tabling and WFS
 
+See [tabling.md](tabling.md) for the current proposal.
+
 Tabled goals run as suspended and resumed continuations, so frames say
 little about who called whom.  We do not need them: a completed table
 *is* a search node, a call with all its answers.  The recorder makes a

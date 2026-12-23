@@ -8,6 +8,7 @@ scope: we record one goal in one thread.
 |----------|----------|
 | [literature.md](literature.md) | What is known, and what we take from it |
 | [data-collection.md](data-collection.md) | Design of the recorders |
+| [tabling.md](tabling.md) | Proposal for explaining answers of tabled predicates |
 | [agenda.md](agenda.md) | Where we are and what is next |
 | [gui.md](gui.md) | Plan for browsing recorded runs in the GUI tracer |
 
