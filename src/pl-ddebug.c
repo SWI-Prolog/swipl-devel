@@ -862,7 +862,7 @@ dd_clause(DECL_LD LocalFrame fr)
 { Word open;
 
   if ( (proofFrame(fr) & FRP_RECORDED) && fr->clause &&
-       (open=openCall()) && !(nodeInfo(open)&PRF_TRUSTED) )
+       (open=openCall()) && !(nodeInfo(open)&(PRF_TRUSTED|PRF_LEAF)) )
     open[PR_CLAUSE] = clauseRef(fr->clause->value.clause);
 }
 

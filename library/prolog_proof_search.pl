@@ -43,6 +43,7 @@
             search_answers/2,           % +Call, -Answers
             search_children/2,          % +Call, -Calls
             search_children/3,          % +Call, -Calls, +Options
+            search_open/3,              % +Call0, -Call, +Options
             search_before/2,            % +Call, -Answers
             answer_children/2,          % +Answer, -Answers
             answer_children/3,          % +Answer, -Answers, +Options
@@ -295,7 +296,8 @@ answers(A, S, Answers) =>
 %
 %   Calls are the calls made by Call, in the order in which they were made.
 %   This includes calls that failed.  If they were not kept, run the goal
-%   again.  See proof_children/3 for the options and errors.
+%   again.  See proof_children/3 for the options and errors.  A tabled goal
+%   has no children.  See search_open/3.
 
 search_children(Call, Calls) :-
     search_children(Call, Calls, []).
@@ -323,6 +325,23 @@ calls(I, S, Calls) =>
     Calls = ['$search'(S, I)|Rest],
     call_field(next, S, I, Next),
     calls(Next, S, Rest).
+
+%!  search_open(+Call0, -Call, +Options) is det.
+%
+%   Call is a call for the same goal as Call0, but has children if Call0 is
+%   tabled.  This runs the clauses, where the tabled goals they call use
+%   their tables.  Call may have the same answer multiple times and its
+%   caller is not known.  If Call0 is not tabled, Call is Call0.  Clauses are
+%   run without checking replay_hazard/2.
+
+search_open(Call, Call, _) :-
+    \+ search_property(Call, tabled),
+    !.
+search_open(Call, Again, Options) :-
+    search_goal(Call, Goal),
+    copy_term(Goal, M:Plain),
+    '$wrapped_implementation'(M:Plain, table, Implementation),
+    search_again(M:Implementation, [], Again, Options).
 
 %   Run the goal of a call again.  If we do not know that all answers were
 %   found, we must stop at the last one as finding the next may not

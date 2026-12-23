@@ -73,7 +73,7 @@ All output is printed using print_message/2 and a term ddebug(Message).
 :- autoload(library(option), [select_option/4]).
 :- autoload(library(pairs), [pairs_values/2, pairs_keys_values/3]).
 :- autoload(library(prolog_ddebug_session),
-            [ dd_session/3,
+            [ dd_no_children/2, dd_session/3,
               dd_current/2,
               dd_current_children/2,
               dd_callers/2,
@@ -1196,8 +1196,18 @@ found_bug -->
 bug(Node, State) -->
     { dd_kind(Node, call) },
     !,
-    bug_line('This call is wrong, but the calls it makes are correct.'),
-    bug_line('A clause of this predicate is wrong or missing.'),
+    (   { dd_current_children(State.session, Children0),
+          dd_goal(Node, Goal),
+          member(Child0, Children0),
+          dd_goal(Child0, Goal0),
+          Goal0 \=@= Goal,
+          dd_verdict(State.session, Child0, wrong)
+        }
+    ->  bug_line('This call and wrong calls it makes depend on each other.'),
+        bug_line('A clause of one of these predicates is wrong or missing.')
+    ;   bug_line('This call is wrong, but the calls it makes are correct.'),
+        bug_line('A clause of this predicate is wrong or missing.')
+    ),
     (   { dd_current_children(State.session, Children),
           member(Child, Children),
           dd_property(Child, status(pruned)),
@@ -1206,8 +1216,10 @@ bug(Node, State) -->
     ->  bug_line('Some calls may have more answers.  Check for cuts.')
     ;   []
     ).
-bug(Node, _State) -->
-    { dd_property(Node, tabled) },
+bug(Node, State) -->
+    { dd_property(Node, tabled),
+      dd_no_children(State.session, _)
+    },
     !,
     bug_line('This tabled goal is wrong.  We do not know its proof.').
 bug(Node, State) -->
@@ -1236,7 +1248,7 @@ goal_message(Goal, State) -->
     where(Goal.where),
     constraints(Goal.constraints),
     node_answers(Goal.node, State),
-    no_children(State.session.no_children),
+    no_children(State.session),
     question(State).
 
 callers([], _, _, _) -->
@@ -1450,10 +1462,12 @@ answer_step(Answer, [Step]-Answer, I, I2) :-
     atom_concat(a, I, Step),
     I2 is I+1.
 
-no_children([]) -->
-    !.
-no_children(Why) -->
-    [ ansi(warning, '% Cannot run this goal again: ~w', [Why]), nl ].
+no_children(Session) -->
+    { dd_no_children(Session, Text) },
+    !,
+    [ ansi(warning, '% ~s', [Text]), nl ].
+no_children(_) -->
+    [].
 
 %   When judging, ask for a verdict if the current node has none.
 

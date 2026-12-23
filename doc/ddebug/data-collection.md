@@ -421,14 +421,14 @@ Solvers are trusted, so their propagation is not recorded.
     dd_property(+Node, ?Property)            trusted, cut, status(S), ...
     dd_hides_goals(+Node)                    depends on failed goals, etc.
 
-    dd_next_question(+Children, :Judge, -Type, -Steps, +Options)
+    dd_next_question(+Node, +Children, :Judge, -Type, -Steps, +Options)
     dd_diagnose(+Node, :Oracle, -Bug, +Options)
 
 These are in `library(prolog_diagnose)`.  Whether a node comes from a
 proof, a search or (later) a table is hidden.  Navigator, viewer, agents
 and search strategies use only these.  Not implemented: `trust(Specs)`.
 
-**Diagnosis.**  `dd_next_question/5` takes the verdicts so far and tells
+**Diagnosis.**  `dd_next_question/6` takes the verdicts so far and tells
 which node to ask next or what the bug is.  So a user interface only
 stores verdicts.  Children are asked from left to right.  Hence, if a goal
 is inadmissible, the goals before it are known to be correct and the

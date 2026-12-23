@@ -44,11 +44,13 @@
             proof_clause/2,             % +Proof, -ClauseRef
             proof_call_pc/3,            % +Proof, -ClauseRef, -PC
             proof_property/2,           % +Proof, ?Property
+            proof_open/3,               % +Proof0, -Proof, +Options
             table_proof/3,              % +Table, ?Answer, -Proof
             table_proof/4,              % +Table, ?Answer, -Proof, +Options
             print_proof/1,              % +Proof
             print_proof/2,              % +Proof, +Options
                                         % Shared with prolog_proof_search
+            proof_leaf/2,               % +Goal, -Proof
             proof_root/3,               % +MaxNodes, +Search, -Root
             proof_info_property/4       % ?Property, +Info, +Id, +Calls
           ]).
@@ -73,7 +75,7 @@ this library to access them.  The following is recorded:
     trusted predicates are not recorded, except for calls to user
     predicates.  The latter are children of the trusted predicate.
   - Calls to tabled predicates, but not how their answers were derived.
-    See table_proof/3.
+    See proof_open/3.
 
 The goals in the tree are not copied.  They share variables with the
 recorded goal and are thus instantiated by the remainder of the
@@ -93,7 +95,7 @@ these.
 */
 
 
-:- autoload(library(lists), [member/2, subtract/3]).
+:- autoload(library(lists), [member/2, memberchk/2, subtract/3]).
 :- autoload(library(wfs), [call_delays/2]).
 :- autoload(library(option), [option/2, option/3]).
 :- autoload(library(prolog_code), [pi_head/2]).
@@ -177,6 +179,8 @@ proof_goal('$proof'(Goal, M, _,_,_,_,_,_,_,_), M:Goal).
 %       is `[database,output,random,unstable]`.  See replay_hazard/2.
 %     - max_nodes(+Count)
 %       Passed to record_proof/3.
+%
+%   A tabled goal has no children.  See proof_open/3.
 %
 %   Note that for programs that do not only depend on their  arguments we
 %   may find another proof for the same goal.
@@ -367,22 +371,118 @@ table_proof(Table, Answer, Proof) :-
     table_proof(Table, Answer, Proof, []).
 
 table_proof(Table, Answer, Proof, Options) :-
-    '$tbl_table_status'(Table, Status, M:NonModed, _),
+    '$tbl_table_status'(Table, Status),
     (   Status == complete
     ->  true
     ;   permission_error(explain(incomplete), table, Table)
     ),
-    M:'$table_mode'(Goal, NonModed, _),
-    !,
-    Variant = M:Goal,
-    copy_term(Variant, Answer),
-    call_delays(Answer, Delays),
-    (   Delays == true
+    table_answer(Table, Variant, Answer, Condition),
+    (   Condition == true
     ->  true
     ;   permission_error(explain(undefined), goal, Answer)
     ),
     answer_proof(Variant, Answer, Proof0, Options),
     Proof = Proof0.
+
+%!  table_answer(+Table, -Variant, ?Answer, -Condition) is nondet.
+%
+%   Answer is an answer of Table, which is the table for Variant. Condition
+%   is `true` if Answer is true and describes why it is undefined otherwise.
+%   Does not call Answer as this may create a new table.
+
+table_answer(Table, Variant, Answer, Condition) :-
+    table_goal(Table, Variant, _, _),
+    table_goal(Table, Answer, Skeleton, Moded),
+    '$tbl_trienode'(NoModes),
+    (   Moded == NoModes
+    ->  '$tbl_answer'(Table, Skeleton, Condition)
+    ;   '$tbl_answer'(Table, Skeleton, Moded, Condition)
+    ).
+
+table_goal(Table, M:Goal, Skeleton, Moded) :-
+    '$tbl_table_status'(Table, _, M:NonModed, Skeleton),
+    M:'$table_mode'(Goal, NonModed, Moded).
+
+%!  proof_open(+Proof0, -Proof, +Options) is det.
+%
+%   Proof is the same as Proof0, but has the clause and children if Proof0 is
+%   a tabled goal.  Any complete table that has the answer may be used, also
+%   if this is not the table that was used by the recorded goal.  If the
+%   answer has several proofs, this may not be the one that was found first.
+%   If Proof0 is not a tabled goal, Proof is Proof0.
+%
+%   This is not done by proof_children/3 because opening all goals may not
+%   terminate if tables depend on each other.
+%
+%   @error permission_error(explain(no_table), goal, Goal) if there is no
+%   such table.
+%   @error See table_proof/3 for other errors.
+
+proof_open(Leaf, Proof, Options) :-
+    tabled_leaf(Leaf),
+    !,
+    proof_goal(Leaf, Goal),
+    (   answer_table(Goal, Table)
+    ->  true
+    ;   permission_error(explain(no_table), goal, Goal)
+    ),
+    copy_term(Goal, Copy),
+    once(( table_proof(Table, Copy, Opened, Options),
+           Copy =@= Goal )),
+    Goal = Copy,
+    Leaf   = '$proof'(Plain,M,_,PC,_,Previous,Parent,Info0,Id,_),
+    Opened = '$proof'(_,_,Clause,_,Children,_,_,Info1,_,Calls),
+    Info is Info0 \/ (Info1 /\ 0b100),
+    Proof = '$proof'(Plain,M,Clause,PC,Children,Previous,Parent,Info,Id,Calls).
+proof_open(Proof, Proof, _).
+
+%   proof_leaf(+Goal, -Leaf) is det.
+%
+%   Leaf is the node for a tabled goal that is not part of a proof.  Not a
+%   PlDoc comment as this is only exported for library(prolog_diagnose).
+
+proof_leaf(M:Plain, '$proof'(Plain,M,[],0,[],[],[],Info,0,0)) :-
+    Info is (1<<10) \/ 0b010.
+
+%   Tabled goal as it was recorded, i.e., not opened.
+
+tabled_leaf(Proof) :-
+    arg(3, Proof, []),
+    arg(8, Proof, Info),
+    Info /\ 0b010 =\= 0.
+
+%   Find a complete table that has the answer Goal.  Prefer tables where
+%   this is true over those where it is undefined.
+
+answer_table(Goal, Table) :-
+    findall(Condition-Table0,
+            ( candidate_table(Goal, Table0),
+              '$tbl_table_status'(Table0, complete),
+              copy_term(Goal, Answer),
+              table_answer(Table0, _, Answer, Condition0),
+              Answer =@= Goal,
+              (   Condition0 == true
+              ->  Condition = true
+              ;   Condition = undefined
+              )
+            ), Pairs),
+    (   memberchk(true-Table1, Pairs)
+    ->  Table = Table1
+    ;   Pairs = [_-Table|_]
+    ).
+
+%   Table is the table for Goal or a more general goal.
+
+candidate_table(M:Goal, Table) :-
+    M:'$table_mode'(Goal, NonModed, _),
+    !,
+    (   '$tbl_local_variant_table'(Variants)
+    ;   '$tbl_global_variant_table'(Variants)
+    ),
+    copy_term(NonModed, General),
+    trie_gen(Variants, M:General, Table),
+    '$tbl_table_status'(Table, _, M:Variant, _),
+    subsumes_term(Variant, NonModed).
 
 answer_proof(Variant, Answer, Proof, Options) :-
     Found = found(different),

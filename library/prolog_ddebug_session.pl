@@ -37,6 +37,7 @@
           [ dd_session/3,               % +Node, +Options, -Session
             dd_current/2,               % +Session, -Node
             dd_current_children/2,      % +Session, -Children
+            dd_no_children/2,           % +Session, -Text
             dd_callers/2,               % +Session, -Callers
             dd_path/2,                  % +Session, -Path
             dd_path/3,                  % +Session, +Up, -Path
@@ -90,8 +91,9 @@ of the clause.
 :- autoload(library(solution_sequences), [limit/2]).
 :- autoload(library(option), [option/3, select_option/4]).
 :- autoload(library(prolog_diagnose),
-            [ dd_kind/2, dd_goal/2, dd_children/3, dd_property/2,
-              dd_start/2, dd_next_question/5, dd_location/2,
+            [ dd_kind/2, dd_goal/2, dd_children/3, dd_open_tabled/4,
+              dd_property/2,
+              dd_start/2, dd_next_question/6, dd_location/2,
               dd_call_location/2, dd_bindings/2, dd_hides_goals/1
             ]).
 :- autoload(library(prolog_proof), [record_proof/3, replay/4]).
@@ -135,6 +137,32 @@ dd_current(Session, Node) :-
 %   Children are the nodes below the current node.
 
 dd_current_children(Session, Session.children).
+
+%!  dd_no_children(+Session, -Text:string) is semidet.
+%
+%   Text explains why we do not know the nodes below the current node. Fails
+%   if we do.
+
+dd_no_children(Session, Text) :-
+    Why = Session.no_children,
+    Why \== [],
+    no_children_text(Why, Text).
+
+no_children_text(table(Why), Text) =>
+    table_text(Why, Text).
+no_children_text(Why, Text) =>
+    format(string(Text), 'Cannot run this goal again: ~w', [Why]).
+
+table_text(explain(no_table), Text) =>
+    Text = "The table of this goal no longer exists".
+table_text(explain(incomplete), Text) =>
+    Text = "The table of this goal is not complete".
+table_text(explain(undefined), Text) =>
+    Text = "This goal is undefined (well-founded semantics)".
+table_text(explain(circular), Text) =>
+    Text = "All proofs we found for this tabled goal depend on itself".
+table_text(replay(different), Text) =>
+    Text = "No clause of this tabled predicate gives this answer".
 
 %!  dd_callers(+Session, -Callers) is det.
 %
@@ -299,16 +327,21 @@ step_move(Step, answer(I)) :-
     integer(I).
 
 %   Make the first of Path the current node.  If we are not allowed to run
-%   the goal to find the children, we can still show the node.
+%   the goal to find the children, we can still show the node.  If this is
+%   a tabled goal, replace it by a node that has the clause and children.
 
 go(Path, S0, S) :-
-    Path = [at(_,Node,_,_)|_],
+    Path = [at(Step,Node0,I,Count)|Up],
+    dd_open_tabled(Node0, Node, WhyNot, S0.options),
     catch(dd_children(Node, Children, S0.options),
           error(permission_error(replay(Why), _, _), _),
           true),
-    (   var(Why)
-    ->  S = S0.put(#{path:Path, children:Children, no_children:[]})
-    ;   S = S0.put(#{path:Path, children:[], no_children:Why})
+    Path1 = [at(Step,Node,I,Count)|Up],
+    (   WhyNot \== []
+    ->  S = S0.put(#{path:Path1, children:[], no_children:table(WhyNot)})
+    ;   var(Why)
+    ->  S = S0.put(#{path:Path1, children:Children, no_children:[]})
+    ;   S = S0.put(#{path:Path1, children:[], no_children:Why})
     ).
 
 push(Step, Node, I, Count, S0, S) :-
@@ -367,13 +400,18 @@ wrong_path(Path, Session, WrongPath) :-
     ).
 
 continue(S0, S, Next) :-
-    (   S0.no_children == []
+    dd_current(S0, Node),
+    (   can_have_children(S0.no_children)
     ->  Children = S0.children
-    ;   dd_current(S0, Node),
-        dd_children(Node, Children, S0.options) % raises
+    ;   dd_children(Node, Children, S0.options) % raises
     ),
-    dd_next_question(Children, dd_verdict(S0), Next, Steps, S0.options),
+    dd_next_question(Node, Children, dd_verdict(S0), Next, Steps, S0.options),
     down_steps(Steps, S0, S).
+
+%   We cannot do better for a tabled goal without a proof.
+
+can_have_children([]).
+can_have_children(table(_)).
 
 %   The children of the last node may already be known.  We do not want to
 %   run its goal again.
@@ -383,7 +421,7 @@ down_steps([], S, S) :-
 down_steps(Steps, S0, S) :-
     foldl(add_step, Steps, S0.path, Path),
     last(Steps, step(_,_,_,Children)),
-    (   var(Children)
+    (   ( var(Children) ; Children == [] ) % [] if we cannot open it
     ->  go(Path, S0, S)
     ;   S = S0.put(#{path:Path, children:Children, no_children:[]})
     ).
@@ -605,8 +643,7 @@ description(child_count, S, _, Count, Options) :-
     length(S.children, Count),
     Count > Max.
 description(no_children, S, _, Why, _) :-
-    S.no_children \== [],
-    format(string(Why), 'Cannot run goal again: ~w', [S.no_children]).
+    dd_no_children(S, Why).
 description(hides_goals, _, Node, true, _) :-
     dd_hides_goals(Node).
 description(Key, S, Node, Value, Options) :-

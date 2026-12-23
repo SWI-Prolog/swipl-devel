@@ -1,7 +1,6 @@
 # Explaining answers of tabled predicates
 
-Status: step 1 has started: `table_proof/3` in `library(prolog_proof)`.  The
-remainder is a proposal.  Elaborates
+Status: step 1 is done, including `ddebug/1`.  The remainder is a proposal.  Elaborates
 [data collection](data-collection.md#tabling-and-wfs) and replaces its stamps.
 
 Tabled goals are now leaves of a proof.  We want to open them:
@@ -112,18 +111,30 @@ It runs the clauses for the *variant* and compares the answer afterwards.
 Running them for the answer calls other variants, which creates tables that
 the program did not make.
 
-To do:
+Users of proofs and searches must *open* a tabled goal: `proof_open/3` and
+`search_open/3`.  `library(prolog_diagnose)` does this if the user goes to such
+a goal or if it is wrong.  `proof_children/2` does not, because walking a
+tree may then not terminate.
+
+  - A leaf holds the goal after it was answered, `path(1,2)`, while the table
+    is for `path(1,_)`.  We do not store the table with the leaf.  Any
+    complete table that has the answer gives a valid proof, so we search for
+    one when the goal is opened.
+  - Why is this *not* an answer: `search_open/3` runs the clauses in search
+    mode.
+  - The table may not be able to explain the answer: it was abolished, it is
+    not complete or the answer is undefined.  The user is told.
+  - A call that is wrong often depends on itself.  This must be ignored when
+    searching for the cause.  If several wrong calls depend on each other
+    we cannot tell which one is the cause, and say so.
+
+Open:
 
   - Side effects: we have no recorded hazards for a table, so the clauses are
     run without checking `replay_hazard/2`.
-  - A leaf holds the goal after it was answered, `path(1,2)`, while the table
-    is for `path(1,_)`.  It must refer to its table.  The field for the
-    clause is not used for leaves.
-  - Why is this *not* an answer: `record_search/3` on the clauses.
-  - Leaves get children in `library(prolog_diagnose)`, such that `ddebug/1`
-    and the MCP tools can open them.
-  - `record_proof/3` must tell that an answer is undefined.  Now `win(4)`
-    below is shown as proved.
+  - `record_proof/3` does not tell that an answer is undefined.  `ddebug/1`
+    shows this if one goes to the goal.
+  - Going to a tabled *call* runs its clauses each time.
 
 ### 2. Recursion
 

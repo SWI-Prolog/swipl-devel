@@ -50,6 +50,7 @@
 test_prolog_ddebug_session :-
     run_tests([ dd_bindings,
                 dd_session,
+                dd_tabled,
                 dd_shared_session
               ]).
 
@@ -227,6 +228,111 @@ diagnose(question, S0, S) :-
     diagnose(Next, S1, S).
 
 :- end_tests(dd_session).
+
+:- begin_tests(dd_tabled, [cleanup(abolish_all_tables)]).
+
+:- table tb_fib/2, tb_path/2, tb_p/1, tb_q/1, tb_win/1.
+
+tb_fib(0, 0).
+tb_fib(1, 1).
+tb_fib(N, F) :-
+    N > 1,
+    N1 is N-1,
+    N2 is N-2,
+    tb_fib(N1, F1),
+    tb_fib(N2, F2),
+    tb_add(F1, F2, F).
+
+tb_add(2, 1, 4) :- !.                   % wrong
+tb_add(X, Y, Z) :- Z is X+Y.
+
+tb_top(X) :- tb_fib(6, X).
+
+tb_e(1, 2).
+tb_e(2, 3).
+tb_e(3, 1).
+
+tb_path(X, Y) :- tb_path(X, Z), tb_e(Z, Y).
+tb_path(X, Y) :- tb_e(X, Y).
+
+tb_p(X) :- tb_q(X).
+tb_p(1).
+tb_q(X) :- tb_p(X).
+
+tb_win(X) :- tb_move(X, Y), tnot(tb_win(Y)).
+tb_move(1, 2).
+tb_move(2, 1).
+
+tb_fib_oracle(Node, Verdict) :-
+    dd_goal(Node, _:Goal),
+    (   tb_ok(Goal)
+    ->  Verdict = correct
+    ;   Verdict = wrong
+    ).
+
+tb_ok(tb_fib(N, F)) :- nth0(N, [0,1,1,2,3,5,8], F).
+tb_ok(tb_add(X, Y, Z)) :- Z =:= X+Y.
+
+%   All calls are wrong, except for tb_e/2.
+
+tb_wrong(Node, Verdict) :-
+    dd_goal(Node, _:Goal),
+    (   functor(Goal, tb_e, _)
+    ->  Verdict = correct
+    ;   Verdict = wrong
+    ).
+
+tb_proof(Goal, Node) :-
+    abolish_all_tables,
+    once(record_proof(Goal, Root)),
+    dd_start(Root, Node).
+
+tb_search(Goal, Node) :-
+    abolish_all_tables,
+    record_search(Goal, Root),
+    dd_start(Root, Node).
+
+test(wrong_answer, Goal == tb_add(2,1,4)) :-
+    tb_proof(tb_top(_), Node),
+    dd_diagnose(Node, tb_fib_oracle, Bug, []),
+    assertion(Bug = bug(_)),
+    arg(1, Bug, Sub),
+    dd_goal(Sub, _:Goal).
+test(wrong_answer_search, Goal == tb_add(2,1,4)) :-
+    tb_search(tb_top(_), Call),
+    search_answers(Call, [Answer]),
+    dd_diagnose(Answer, tb_fib_oracle, bug(Sub), []),
+    dd_goal(Sub, _:Goal).
+test(open, Goals-NoText == [tb_fib(5,6),tb_fib(4,4)]-true) :-
+    tb_proof(tb_top(_), Node),
+    dd_session(Node, [], S0),
+    dd_move(down(1), S0, S),
+    dd_current(S, Current),
+    assertion(dd_clause(Current, _)),
+    dd_current_children(S, Children),
+    findall(G, ( member(C, Children),
+                 dd_property(C, tabled),
+                 dd_goal(C, _:G)
+               ), Goals),
+    (   dd_no_children(S, _)
+    ->  NoText = false
+    ;   NoText = true
+    ).
+test(self, Kind-Goal =@= call-tb_path(1,_)) :-  % does not loop
+    tb_search(tb_path(1,_), Node),
+    dd_diagnose(Node, tb_wrong, bug(Sub), []),
+    dd_kind(Sub, Kind),
+    dd_goal(Sub, _:Goal).
+test(mutual, Goal == tb_p(3)) :-        % does not loop
+    tb_search(tb_p(3), Node),
+    dd_diagnose(Node, tb_wrong, bug(Sub), []),
+    dd_goal(Sub, _:Goal).
+test(undefined, Why == explain(undefined)) :-
+    tb_proof(tb_win(1), Node),
+    dd_open_tabled(Node, Open, Why, []),
+    assertion(Open == Node).
+
+:- end_tests(dd_tabled).
 
 :- begin_tests(dd_shared_session).
 

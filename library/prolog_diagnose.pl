@@ -38,6 +38,7 @@
             dd_goal/2,                % +Node, -Goal
             dd_children/2,            % +Node, -Children
             dd_children/3,            % +Node, -Children, +Options
+            dd_open_tabled/4,         % +Node, -Open, -Why, +Options
             dd_clause/2,              % +Node, -ClauseRef
             dd_location/2,            % +Node, -Location
             dd_call_location/2,       % +Node, -Location
@@ -46,7 +47,8 @@
             dd_bindings/2,            % +Node, -Bindings
             dd_start/2,               % +Root, -Node
             dd_hides_goals/1,         % +Node
-            dd_next_question/5,       % +Children, :Judge, -Type, -Steps, +Options
+            dd_next_question/6,       % +Node, +Children, :Judge, -Type, -Steps,
+                                      % +Options
             dd_diagnose/4             % +Node, :Oracle, -Bug, +Options
           ]).
 
@@ -78,22 +80,25 @@ or in one of the goals before it.
 
 :- autoload(library(apply), [exclude/3, include/3, maplist/3]).
 :- autoload(library(lists), [append/2, last/2, member/2, memberchk/2]).
+:- autoload(library(option), [option/3]).
 :- autoload(library(pairs), [group_pairs_by_key/2]).
 :- autoload(library(prolog_code), [is_control_goal/1]).
 :- autoload(library(prolog_clause), [clause_info/5]).
 :- autoload(library(prolog_proof),
-            [ proof_goal/2, proof_children/3, proof_clause/2,
+            [ proof_goal/2, proof_children/3, proof_open/3, proof_leaf/2,
+              proof_clause/2,
               proof_call_pc/3, proof_property/2
             ]).
 :- autoload(library(prolog_proof_search),
-            [ search_goal/2, search_children/3, answer_children/3,
+            [ search_goal/2, search_children/3, search_open/3,
+              answer_children/3,
               answer_call/2, answer_clause/2, search_call_pc/3,
               search_property/2
             ]).
 :- autoload(library(prolog_stack), [clause_goal_lines/4]).
 
 :- meta_predicate
-    dd_next_question(+, 2, -, -, +),
+    dd_next_question(+, +, 2, -, -, +),
     dd_diagnose(+, 2, -, +),
     untrusted(2, +, -).
 
@@ -132,21 +137,66 @@ dd_goal(_, Node, Goal) :-
 %!  dd_children(+Node, -Children, +Options) is det.
 %
 %   Children are the nodes that Node depends on.  They have the same kind
-%   as Node.  Options and errors are the same as for proof_children/3.
+%   as Node, except for the answers of tabled goals, which have proofs as
+%   children.  Tabled goals are opened unless the option expand(false) is
+%   given.  Options and errors are the same as for proof_children/3.
+%   Children is `[]` for tabled goals that cannot be opened.  See dd_open_tabled/4.
 
 dd_children(Node, Children) :-
     dd_children(Node, Children, []).
 
 dd_children(Node, Children, Options) :-
+    (   option(expand(true), Options, true)
+    ->  dd_open_tabled(Node, Open, _, Options)
+    ;   Open = Node
+    ),
+    dd_kind(Open, Kind),
+    dd_children(Kind, Open, Children, Options).
+
+%!  dd_open_tabled(+Node, -Open, -Why, +Options) is det.
+%
+%   Open is the same as Node, but if Node is a tabled goal or an answer of a
+%   tabled goal it has the clause and children.  In this case the kind of
+%   Open is `proof`.  Why is `[]`, unless Node cannot be opened. In that case
+%   Open is Node and Why is one of the terms below.   See proof_open/3.
+%
+%     - explain(Reason)
+%       Reason is one of `no_table`, `incomplete`, `undefined` or
+%       `circular`.
+%     - replay(different)
+%       The clauses do not give the answer.
+
+dd_open_tabled(Node, Open, Why, Options) :-
+    dd_property(Node, tabled),
     dd_kind(Node, Kind),
-    dd_children(Kind, Node, Children, Options).
+    dd_open_tabled(Kind, Node, Leaf),
+    !,
+    catch(proof_open(Leaf, Open0, Options),
+          error(permission_error(Why0, _, _), _),
+          true),
+    (   var(Why0)
+    ->  Open = Open0,
+        Why = []
+    ;   Open = Node,
+        Why = Why0
+    ).
+dd_open_tabled(Node, Node, [], _).
+
+dd_open_tabled(proof, Node, Node).
+dd_open_tabled(answer, Node, Leaf) :-
+    search_goal(Node, Goal),
+    proof_leaf(Goal, Leaf).
 
 dd_children(proof, Node, Children, Options) :-
     proof_children(Node, Children, Options).
 dd_children(answer, Node, Children, Options) :-
     answer_children(Node, Children, Options).
 dd_children(call, Node, Children, Options) :-
-    search_children(Node, Children, Options).
+    (   option(expand(true), Options, true)
+    ->  search_open(Node, Open, Options)
+    ;   Open = Node
+    ),
+    search_children(Open, Children, Options).
 
 %!  dd_clause(+Node, -ClauseRef) is semidet.
 %
@@ -436,71 +486,126 @@ all_solutions(forall(C,A), (C,A)).
                 *           DIAGNOSIS          *
                 *******************************/
 
-%!  dd_next_question(+Children, :Judge, -Type, -Steps, +Options) is det.
+%!  dd_next_question(+Node, +Children, :Judge, -Type, -Steps,
+%!                   +Options) is det.
 %
-%   Children are the children of a node that is wrong.  Find out what to
-%   ask next to find the cause.  This calls call(Judge, SubNode, Verdict) on
-%   nodes below it, where Verdict is one of `correct`, `wrong` or
-%   `inadmissible`.  Judge fails if the verdict is not known.  Trusted
-%   predicates without a verdict are correct if everything they call is
-%   correct.  Steps is the path to the resulting node.  It is a list of
-%   step(Index, Node, Count, Children), where Node is child Index (from 1)
-%   out of Count.  Children are the children of Node or unbound if these
-%   were not needed.  Type is one of:
+%   Node is wrong and Children are its children.  Find out what to ask next
+%   to find the cause.  This calls call(Judge, SubNode, Verdict) on nodes
+%   below it, where Verdict is one of `correct`, `wrong` or `inadmissible`.
+%   Judge fails if the verdict is not known.  Trusted predicates without a
+%   verdict are correct if everything they call is correct.  Steps is the
+%   path to the resulting node.  It is a list of step(Index, SubNode, Count,
+%   Children), where SubNode is child Index (from 1) out of Count.  Children
+%   are the children of SubNode or unbound if these were not needed.  A
+%   tabled goal that is wrong is opened, see dd_open_tabled/4.  Type is one
+%   of:
 %
 %     - question
 %       We need a verdict on the last node.
 %     - bug
 %       The last node is wrong, but its children are correct.  If Steps
-%       is `[]`, this is the node we started with.
+%       is `[]`, this is Node.
 %     - bug_call
 %       The clause that called the last node should not have done so.  The
 %       answers of the goals before it are correct.
+%
+%   Tabled goals may depend on themselves.  If a goal that is wrong depends
+%   on itself we ignore this dependency.  If there are several goals that
+%   depend on each other, all these are wrong and there is no other cause
+%   below them, the node for the first one is returned as `bug`.  In this case
+%   it has children that are wrong.
 %
 %   Options are passed to dd_children/3.
 %
 %   @error permission_error(replay(Reasons), goal, Goal) if we need the
 %   children of a node that cannot be created.
 
-dd_next_question(Children, Judge, Type, Steps, Options) :-
-    scan(Children, Judge, Options, Type0, Steps),
-    (   Type0 == correct
+dd_next_question(Node, Children, Judge, Type, Steps, Options) :-
+    dd_goal(Node, Goal),
+    scan(Children, [Goal], Judge, Options, Type0, Steps),
+    (   no_cause(Type0)
     ->  Type = bug
     ;   Type = Type0
     ).
 
-scan(Children, Judge, Options, Type, Steps) :-
-    length(Children, Count),
-    scan(Children, 1, Count, Judge, Options, Type, Steps).
+%   Path are the goals from the current goal to the first one.  They are all
+%   wrong.  Type is `cycle(Goal)` if all nodes are correct, except for nodes
+%   that are wrong and depend on Goal, a member of Path.  If there are more
+%   it is the one that is closest to the start.
 
-scan([], _, _, _, _, Type, Steps) =>
-    Type = correct,
+no_cause(correct).
+no_cause(cycle(_)).
+
+scan(Children, Path, Judge, Options, Type, Steps) :-
+    length(Children, Count),
+    scan(Children, 1, Count, Path, Judge, Options, correct, Type, Steps).
+
+scan([], _, _, _, _, _, Type0, Type, Steps) =>
+    Type = Type0,
     Steps = [].
-scan([H|T], I, Count, Judge, Options, Type, Steps) =>
-    sub_question(H, Children, Judge, Options, Type0, Steps0),
-    (   Type0 == correct
+scan([H|T], I, Count, Path, Judge, Options, Type0, Type, Steps) =>
+    sub_question(H, Open, Children, Path, Judge, Options, Type1, Steps0),
+    (   no_cause(Type1)
     ->  I2 is I+1,
-        scan(T, I2, Count, Judge, Options, Type, Steps)
-    ;   Type = Type0,
-        Steps = [step(I,H,Count,Children)|Steps0]
+        first_cycle(Type0, Type1, Path, Type2),
+        scan(T, I2, Count, Path, Judge, Options, Type2, Type, Steps)
+    ;   Type = Type1,
+        Steps = [step(I,Open,Count,Children)|Steps0]
     ).
 
-sub_question(Node, Children, Judge, Options, Type, Steps) :-
+first_cycle(correct, Type, _, Type) :-
+    !.
+first_cycle(Type, correct, _, Type) :-
+    !.
+first_cycle(cycle(G1), cycle(G2), Path, cycle(G)) :-
+    append(_, [G0|Older], Path),
+    (   G0 =@= G1
+    ->  Other = G2
+    ;   G0 =@= G2
+    ->  Other = G1
+    ),
+    !,
+    (   member(G3, Older),
+        G3 =@= Other
+    ->  G = Other
+    ;   G = G0
+    ).
+
+sub_question(Node, Open, Children, Path, Judge, Options, Type, Steps) :-
     call(Judge, Node, Verdict),
     !,
     (   Verdict == wrong
-    ->  dd_children(Node, Children, Options),
-        dd_next_question(Children, Judge, Type, Steps, Options)
-    ;   verdict_type(Verdict, Type),
+    ->  dd_goal(Node, Goal),
+        (   member(Goal0, Path),
+            Goal0 =@= Goal
+        ->  Type = cycle(Goal),
+            Steps = []
+        ;   dd_open_tabled(Node, Open, _, Options),
+            dd_children(Open, Children, Options),
+            scan(Children, [Goal|Path], Judge, Options, Type0, Steps),
+            wrong_type(Type0, Goal, Type)
+        )
+    ;   Open = Node,
+        verdict_type(Verdict, Type),
         Steps = []
     ).
-sub_question(Node, Children, Judge, Options, Type, Steps) :-
+sub_question(Node, Node, Children, Path, Judge, Options, Type, Steps) :-
     dd_property(Node, trusted),
     \+ dd_hides_goals(Node),
     !,
     dd_children(Node, Children, Options),
-    scan(Children, Judge, Options, Type, Steps).
-sub_question(_, _, _, _, question, []).
+    scan(Children, Path, Judge, Options, Type, Steps).
+sub_question(Node, Node, _, _, _, _, question, []).
+
+%   Goal is wrong.  It is the cause if everything below it is correct or only
+%   depends on Goal.
+
+wrong_type(correct, _, Type) =>
+    Type = bug.
+wrong_type(cycle(Goal0), Goal, Type), Goal0 =@= Goal =>
+    Type = bug.
+wrong_type(Type0, _, Type) =>
+    Type = Type0.
 
 verdict_type(correct,      correct).
 verdict_type(inadmissible, bug_call).
@@ -508,7 +613,7 @@ verdict_type(inadmissible, bug_call).
 %!  dd_diagnose(+Node, :Oracle, -Bug, +Options) is semidet.
 %
 %   Find the cause of a wrong Node automatically.   Oracle is called as
-%   call(Oracle, SubNode, Verdict).  See dd_next_question/5 for the values
+%   call(Oracle, SubNode, Verdict).  See dd_next_question/6 for the values
 %   of Verdict.  Oracle is not called for trusted predicates.  Bug is one of
 %
 %     - bug(SubNode)
@@ -525,7 +630,7 @@ verdict_type(inadmissible, bug_call).
 
 dd_diagnose(Node, Oracle, Bug, Options) :-
     dd_children(Node, Children, Options),
-    dd_next_question(Children, untrusted(Oracle), Type, Steps, Options),
+    dd_next_question(Node, Children, untrusted(Oracle), Type, Steps, Options),
     step_nodes(Steps, Nodes),
     last([Node|Nodes], Sub),
     diagnosed(Type, Node, Nodes, Sub, Bug).

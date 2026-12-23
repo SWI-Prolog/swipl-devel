@@ -331,6 +331,29 @@ test(no_new_tables, Count == Count0) :-
     forall(table_proof(Table, _, _), true),
     aggregate_all(count, current_table(_:_, _), Count).
 
+test(bound_answer, Count == Count0) :-  % must not call tpath(1,2)
+    abolish_all_tables,
+    forall(tpath(1,_), true),
+    aggregate_all(count, current_table(_:_, _), Count0),
+    current_table(tpath(1,_), Table),
+    once(table_proof(Table, _:tpath(1,2), _)),
+    aggregate_all(count, current_table(_:_, _), Count).
+test(open, Goals == [tpath(1,3),te(3,2,1)]) :-
+    abolish_all_tables,
+    once((tpath(1,X), X == 2)),         % table is for tpath(1,_)
+    once(record_proof(tpath(1,_), Root)),
+    proof_children(Root, [Leaf0]),
+    proof_goal(Leaf0, M:_),
+    proof_leaf(M:tpath(1,2), Leaf),
+    proof_open(Leaf, Proof, []),
+    proof_children(Proof, Children),
+    findall(G, (member(C, Children), proof_goal(C, _:G)), Goals).
+test(open_no_table, error(permission_error(explain(no_table), goal, _))) :-
+    once(record_proof(tpath(1,_), Root)),
+    proof_children(Root, [Leaf]),
+    abolish_all_tables,
+    proof_open(Leaf, _, []).
+
 :- end_tests(proof_table).
 
                 /*******************************
