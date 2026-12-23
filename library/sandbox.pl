@@ -36,6 +36,7 @@
 
 :- module(sandbox,
           [ safe_goal/1,                % :Goal
+            safe_goal/2,                % :Goal, +Options
             safe_call/1                 % :Goal
           ]).
 :- use_module(library(apply_macros),[expand_phrase/2]).
@@ -49,6 +50,7 @@
                 permission_error/3
               ]).
 :- use_module(library(lists),[append/3]).
+:- use_module(library(option),[option/3]).
 :- use_module(library(prolog_format),[format_types/2]).
 
 :- multifile
@@ -78,6 +80,7 @@ safe_goal/1, which determines whether it is safe to call its argument.
 
 :- meta_predicate
     safe_goal(:),
+    safe_goal(:, +),
     safe_call(0).
 
 %!  safe_call(:Goal)
@@ -96,6 +99,7 @@ safe_call(Goal0) :-
     call(Goal).
 
 %!  safe_goal(:Goal) is det.
+%!  safe_goal(:Goal, +Options) is det.
 %
 %   True if calling Goal provides  no   security  risc. This implies
 %   that:
@@ -111,13 +115,32 @@ safe_call(Goal0) :-
 %     modules to predicates that are not exported or declared
 %     public.
 %
+%   Options processed:
+%
+%     - module(+Module)
+%       Module in which the sandboxed code runs.  Database updates are
+%       only allowed in this module and Goal is subject to the rules for
+%       qualified calls if it is qualified with another module.  The
+%       default is the module of Goal.  As `M1:(M2:G)` is the same as
+%       `M2:G`, this option __must__ be used if Goal comes from an
+%       untrusted source and may thus be qualified.
+%
 %   @error  instantiation_error if the analysis encounters a term in
 %           a callable position that is insufficiently instantiated
 %           to determine the predicate called.
 %   @error  permission_error(call, sandboxed, Goal) if Goal is in
 %           the call-tree and not white-listed.
 
-safe_goal(M:Goal) :-
+safe_goal(Goal) :-
+    safe_goal(Goal, []).
+
+safe_goal(M0:Goal0, Options) :-
+    option(module(M), Options, M0),
+    must_be(atom, M),
+    (   M0 == M
+    ->  Goal = Goal0
+    ;   Goal = M0:Goal0
+    ),
     empty_assoc(Safe0),
     b_setval('$sandbox_module', M),
     catch(safe(Goal, M, [], Safe0, _), E, true),
@@ -127,12 +150,12 @@ safe_goal(M:Goal) :-
     ->  true
     ;   throw(E)
     ).
-safe_goal(_) :-
+safe_goal(_, _) :-
     nb_current(sandbox_last_error, E),
     !,
     nb_delete(sandbox_last_error),
     throw(E).
-safe_goal(G) :-
+safe_goal(G, _) :-
     debug(sandbox(fail), 'safe_goal/1 failed for ~p', [G]),
     throw(error(instantiation_error, sandbox(G, []))).
 
