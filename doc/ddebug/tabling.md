@@ -147,7 +147,7 @@ Open:
   - Restrictions of an engine: it does not see thread-local clauses, global
     variables, nor uncommitted changes of a transaction or snapshot of its
     creator.  Shared tables are shared with the engine, so these need another
-    solution.
+    solution.  See [engines](../engines.md).
   - Run the clauses with the links: calls to tables of the same component get
     the answer from the link.
 
