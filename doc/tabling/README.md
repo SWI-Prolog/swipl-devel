@@ -17,6 +17,7 @@ Running `SWIPL=<build>/src/swipl ./test.sh` there stores the results as
 | [Clause borrows the atoms of the trie](borrowed-clause-atoms.md) | Delayed (branch `trie-borrow-atoms`, not on master) |
 | [Jumbo nodes for non-branching chains](jumbo-nodes.md) | Delayed |
 | [Dropping intermediate tables](intermediate-tables.md) | Experimental (flag `table_drop_intermediate`) |
+| [Tables as a cache](cache.md) | Proposal |
 | [Comparison with XSB: 1000naiveReverse](xsb-comparison.md) | Analysis |
 | [Overhead of creating a table](table-overhead.md) | Implemented, candidates open |
 | [Where the time goes: cost breakdown of the suite](cost-breakdown.md) | Analysis, candidates open |
