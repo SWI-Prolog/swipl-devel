@@ -99,7 +99,6 @@ these.
 
 :- autoload(library(apply), [maplist/2, maplist/3]).
 :- autoload(library(lists), [member/2, memberchk/2, subtract/3]).
-:- autoload(library(wfs), [call_delays/2]).
 :- autoload(library(option), [option/2, option/3]).
 :- autoload(library(prolog_code), [pi_head/2]).
 :- autoload(library(error), [must_be/2, permission_error/3]).
@@ -142,7 +141,20 @@ record_proof(Goal, Proof, Options) :-
     ->  !
     ;   true
     ),
-    Proof = '$proof'(Plain, M, [], 0, Tip, [], [], 0, 0, Calls).
+    Proof = '$proof'(Plain, M, [], 0, Tip, [], [], 0, 0, Calls,
+                     Undefined),
+    root_undefined(Tip, Undefined).
+
+%   A sequence of goals is undefined if one of them is.
+
+root_undefined([], []) :-
+    !.
+root_undefined(Node, Undefined) :-
+    (   proof_property(Node, undefined)
+    ->  Undefined = undefined
+    ;   arg(6, Node, Previous),
+        root_undefined(Previous, Undefined)
+    ).
 
 %   proof_root(+MaxNodes, +Search, -Root) is det.
 %
@@ -163,7 +175,7 @@ proof_root(MaxNodes, Search, Root) :-
 %   Goal is the qualified goal of this  node. For transparent predicates
 %   the qualification is the context module.
 
-proof_goal('$proof'(Goal, M, _,_,_,_,_,_,_,_), M:Goal).
+proof_goal('$proof'(Goal, M, _,_,_,_,_,_,_,_,_), M:Goal).
 
 %!  proof_children(+Proof, -Children:list) is det.
 %!  proof_children(+Proof, -Children:list, +Options) is det.
@@ -238,7 +250,9 @@ replay(For, Hazards, Goal, Options) :-
     option(hazards(Allowed), Options, [database,output,random,unstable]),
     subtract(Hazards, Allowed, Bad),
     (   Bad == []
-    ->  discard_output(snapshot(Goal))
+    ->  '$tbl_delay_list'(Delays),
+        discard_output(snapshot(Goal)),
+        '$tbl_set_delay_list'(Delays)   % Goal may be undefined
     ;   permission_error(replay(Bad), goal, For)
     ).
 
@@ -287,6 +301,9 @@ proof_call_pc(Proof, Clause, PC) :-
 %       Predicate is trusted.
 %     - tabled
 %       Predicate is tabled.  The derivation is not recorded.
+%     - undefined
+%       The goal is undefined according to the well-founded semantics, i.e.,
+%       it depends on tabled goals that are undefined.
 %     - cut
 %       The children of this node were not kept.  They are created on
 %       demand by proof_children/2.
@@ -305,6 +322,8 @@ proof_call_pc(Proof, Clause, PC) :-
 %       Calls that were too deep to be recorded are only counted if they
 %       call a user predicate.
 
+proof_property(Proof, undefined) :-
+    arg(11, Proof, undefined).
 proof_property(Proof, Property) :-
     arg(8, Proof, Info),
     arg(9, Proof, Id),
@@ -357,9 +376,15 @@ hazard_bit(unstable, 9).
 %   Options are the same as for proof_children/3.  As we do not know the
 %   hazards of the clauses, they are run without checking replay_hazard/2.
 %
+%   If Answer is undefined according to the well-founded semantics, Proof is
+%   for a clause whose body is undefined, i.e., some goals in it are undefined
+%   (see proof_property/2) and the others are true.  Other clauses may be
+%   undefined as well.
+%
 %   Proof does not use Answer itself.  If tables depend on each other,
 %   opening the leaves of the proof one by one may still lead back to Answer.
-%   This is avoided using the option below.
+%   For undefined goals this only happens through negation, i.e., tnot/1. For
+%   true ones this is avoided using the option below.
 %
 %     - tables(+Tables)
 %       Prefer a proof that only uses answers that were found before Answer
@@ -372,8 +397,9 @@ hazard_bit(unstable, 9).
 %
 %   @error permission_error(explain(incomplete), table, Table) if Table is
 %   not complete.
-%   @error permission_error(explain(undefined), goal, Answer) if Answer is
-%   undefined according to the well-founded semantics.
+%   @error permission_error(explain(restraint), goal, Answer) if Answer is
+%   undefined because the table is incomplete due to a restraint, such as
+%   `max_answers`.
 %   @error permission_error(explain(circular), goal, Answer) if all proofs
 %   we found use Answer.
 %   @error permission_error(replay(different), goal, Answer) if running the
@@ -391,10 +417,9 @@ table_proof(Table, Answer, Proof, Options) :-
     ),
     table_answer(Table, Variant, Answer, Condition),
     (   Condition == true
-    ->  true
-    ;   permission_error(explain(undefined), goal, Answer)
+    ->  answer_proof(Variant, Answer, Proof0, Options)
+    ;   undefined_proof(Variant, Answer, Proof0, Options)
     ),
-    answer_proof(Variant, Answer, Proof0, Options),
     Proof = Proof0.
 
 %!  table_answer(+Table, -Variant, ?Answer, -Condition) is nondet.
@@ -446,10 +471,11 @@ proof_open(Leaf, Proof, Options) :-
     once(( table_proof(Table, Copy, Opened, Options),
            Copy =@= Goal )),
     Goal = Copy,
-    Leaf   = '$proof'(Plain,M,_,PC,_,Previous,Parent,Info0,Id,_),
-    Opened = '$proof'(_,_,Clause,_,Children,_,_,Info1,_,Calls),
+    Leaf   = '$proof'(Plain,M,_,PC,_,Previous,Parent,Info0,Id,_,_),
+    Opened = '$proof'(_,_,Clause,_,Children,_,_,Info1,_,Calls,Undefined),
     Info is Info0 \/ (Info1 /\ 0b100),
-    Proof = '$proof'(Plain,M,Clause,PC,Children,Previous,Parent,Info,Id,Calls).
+    Proof = '$proof'(Plain,M,Clause,PC,Children,Previous,Parent,Info,Id,Calls,
+                     Undefined).
 proof_open(Proof, Proof, _).
 
 %   proof_leaf(+Goal, -Leaf) is det.
@@ -457,7 +483,7 @@ proof_open(Proof, Proof, _).
 %   Leaf is the node for a tabled goal that is not part of a proof.  Not a
 %   PlDoc comment as this is only exported for library(prolog_diagnose).
 
-proof_leaf(M:Plain, '$proof'(Plain,M,[],0,[],[],[],Info,0,0)) :-
+proof_leaf(M:Plain, '$proof'(Plain,M,[],0,[],[],[],Info,0,0,[])) :-
     Info is (1<<10) \/ 0b010.
 
 %   Tabled goal as it was recorded, i.e., not opened.
@@ -505,16 +531,23 @@ answer_proof(Variant, Answer, Proof, Options) :-
     ask_tables(Tables, explain(Variant, Answer), link(Linked, Serial, Premises)),
     member(Required, [Premises, []]),
     replay(Answer, [],
-           ( implementation_proof(Linked, Answer, Proof, Options),
+           ( implementation_proof(Linked, Answer, true, Proof, Options),
              tabled_goals(Proof, Goals, Options),
              linked(Goals, Required),
              maplist(older(Serial, Tables), Goals)
            ), Options),
     !.
 answer_proof(Variant, Answer, Proof, Options) :-
+    any_proof(Variant, Answer, true, Proof, Options).
+
+%   any_proof(+Variant, +Answer, +Truth, -Proof, +Options) is det.
+%
+%   Proof is the first one that does not use Answer.
+
+any_proof(Variant, Answer, Truth, Proof, Options) :-
     Found = found(different),
     (   replay(Answer, [],
-               ( implementation_proof(Variant, Answer, Proof, Options),
+               ( implementation_proof(Variant, Answer, Truth, Proof, Options),
                  (   circular(Proof, Answer, Options)
                  ->  nb_setarg(1, Found, circular),
                      fail
@@ -528,39 +561,50 @@ answer_proof(Variant, Answer, Proof, Options) :-
     ).
 
 %   Run the clauses for the variant.  Running them for the answer calls
-%   other variants of the tabled goals in the body.
+%   other variants of the tabled goals in the body.  Answer is an instance of
+%   what we get if the program made it more specific afterwards.  Truth is
+%   one of `true` or `undefined`.
 
-implementation_proof(Variant, Answer, Proof, Options) :-
+implementation_proof(Variant, Answer, Truth, Proof, Options) :-
     copy_term(Variant, Copy),
     Copy = M:_,
     '$wrapped_implementation'(Copy, table, Implementation),
-    call_delays(record_proof(M:Implementation, Root, Options), Delays),
-    Delays == true,
-    Copy =@= Answer,
+    record_proof(M:Implementation, Root, Options),
+    proof_truth(Root, Truth),
+    subsumes_term(Copy, Answer),
+    Copy = Answer,
     proof_children(Root, [Proof], Options).
+
+proof_truth(Proof, Truth) :-
+    (   proof_property(Proof, undefined)
+    ->  Truth = undefined
+    ;   Truth = true
+    ).
 
 %   True when Proof uses Answer.
 
 circular(Proof, Answer, Options) :-
-    tabled_goal(Proof, Goal, Options),
+    tabled_goal(Proof, Goal, _, Options),
     Goal =@= Answer,
     !.
 
 tabled_goals(Proof, Goals, Options) :-
-    findall(Goal, tabled_goal(Proof, Goal, Options), Goals).
+    findall(Goal, tabled_goal(Proof, Goal, _, Options), Goals).
 
-%   Goal is a tabled goal or tnot(TabledGoal) used by Proof.  Enumerates in
-%   the order in which they were called.
+%   Goal is a tabled goal or tnot(TabledGoal) used by Proof and Node is its
+%   node.  Enumerates in the order in which they were called.
 
-tabled_goal(Proof, Goal, Options) :-
+tabled_goal(Proof, Goal, Node, Options) :-
     proof_children(Proof, Children, Options),
     member(Child, Children),
     proof_goal(Child, Goal0),
     (   proof_property(Child, tabled)
-    ->  Goal = Goal0
+    ->  Goal = Goal0,
+        Node = Child
     ;   negated_goal(Goal0, Negated)
-    ->  Goal = tnot(Negated)
-    ;   tabled_goal(Child, Goal, Options)
+    ->  Goal = tnot(Negated),
+        Node = Child
+    ;   tabled_goal(Child, Goal, Node, Options)
     ).
 
 %   negated_goal(+Goal, -Negated) is semidet.
@@ -597,6 +641,223 @@ linked([], _) =>
 older(Serial, Tables, Goal) :-
     ask_tables(Tables, serial(Goal), serial(Older)),
     Older < Serial.
+
+                /*******************************
+                *       UNDEFINED ANSWERS      *
+                *******************************/
+
+%   undefined_proof(+Variant, +Answer, -Proof, +Options) is det.
+%
+%   Proof explains why Answer is undefined rather than false.  An answer is
+%   not undefined because it depends on itself without negation, as in
+%   `a :- b.  b :- a`.  To avoid such proofs, also if we follow them, all
+%   undefined goals of the proof that are not negated must have a lower rank
+%   than Answer.
+
+undefined_proof(Variant, Answer, Proof, Options) :-
+    undefined_ranks(Answer, Ranks),
+    (   Ranks == restraint
+    ->  permission_error(explain(restraint), goal, Answer)
+    ;   undefined_rank(Ranks, Answer, Rank),
+        replay(Answer, [],
+               ( implementation_proof(Variant, Answer, undefined, Proof,
+                                      Options),
+                 forall(( tabled_goal(Proof, Goal, Node, Options),
+                          Goal \= tnot(_),
+                          proof_property(Node, undefined)
+                        ),
+                        ( undefined_rank(Ranks, Goal, Lower),
+                          Lower < Rank
+                        ))
+               ), Options)
+    ->  true
+    ;   any_proof(Variant, Answer, undefined, Proof, Options)
+    ).
+
+undefined_rank(ranks(Ids, Ranks), Goal, Rank) :-
+    copy_term(Goal, Copy),
+    trie_gen(Ids, Copy, Id),
+    Copy =@= Goal,                      % Goal may be an instance
+    !,
+    arg(Id, Ranks, Rank),
+    integer(Rank).
+
+%   undefined_ranks(+Goal, -Ranks) is det.
+%
+%   Goal is an undefined answer.  Compute the rank of all undefined answers
+%   that Goal depends on without using negation.  The rank is 1 if some
+%   condition of the answer has only negated goals and one more than the
+%   highest rank of the goals in the condition otherwise, using the
+%   condition for which this is the lowest.  As the ranks follow from the
+%   completed tables, they do not depend on Goal.
+%
+%   Ranks is ranks(Ids, Vector), where Ids maps goals to their index in
+%   Vector.  Ranks is `restraint` if all conditions of Goal are due to a
+%   restraint.
+
+undefined_ranks(Goal, Ranks) :-
+    trie_new(Ids),
+    trie_insert(Ids, Goal, 1),
+    conditions(Goal, Conditions),
+    (   Conditions = [_|_],
+        forall(member(Condition, Conditions), restraint(Condition))
+    ->  Ranks = restraint
+    ;   rules([Goal-1|Tail], Tail, Ids, 1, Count, Rules, Facts),
+        functor(Vector, v, Count),
+        functor(Users, v, Count),
+        rule_users(Rules, Users),
+        fact_ranks(Facts, 1, Vector, New),
+        rank_users(New, 1, Users, Vector),
+        Ranks = ranks(Ids, Vector)
+    ).
+
+restraint(Condition) :-
+    member(system:Name, Condition),
+    memberchk(Name, [answer_count_restraint, radial_restraint]),
+    !.
+
+%   rules(+Agenda, ?Tail, +Ids, +Count0, -Count, -Rules, -Facts)
+%
+%   Rules is a list rule(HeadId, Waiting, BodyIds) for the conditions of all
+%   goals.  Facts are the ids of goals with an empty body.
+
+rules(Agenda, Tail, _, Count0, Count, Rules, Facts), Agenda == Tail =>
+    Count = Count0,
+    Rules = [],
+    Facts = [].
+rules([Goal-Id|T], Tail, Ids, Count0, Count, Rules, Facts) =>
+    conditions(Goal, Conditions),
+    goal_rules(Conditions, Id, Ids, Tail, Tail1, Count0, Count1,
+               Rules, Rules1, Facts, Facts1),
+    rules(T, Tail1, Ids, Count1, Count, Rules1, Facts1).
+
+goal_rules([], _, _, Tail, Tail1, Count0, Count, Rules0, Rules,
+           Facts0, Facts) =>
+    Tail1 = Tail,
+    Count = Count0,
+    Rules = Rules0,
+    Facts = Facts0.
+goal_rules([Body|T], Id, Ids, Tail0, Tail, Count0, Count, Rules0, Rules,
+           Facts0, Facts) =>
+    goal_ids(Body, Ids, Tail0, Tail1, Count0, Count1, BodyIds0),
+    sort(BodyIds0, BodyIds),
+    length(BodyIds, Waiting),
+    (   Waiting == 0
+    ->  Facts0 = [Id|Facts1],
+        Rules1 = Rules0
+    ;   Rules0 = [rule(Id,Waiting,BodyIds)|Rules1],
+        Facts1 = Facts0
+    ),
+    goal_rules(T, Id, Ids, Tail1, Tail, Count1, Count, Rules1, Rules,
+               Facts1, Facts).
+
+goal_ids([], _, Tail0, Tail, Count0, Count, Ids) =>
+    Tail = Tail0,
+    Count = Count0,
+    Ids = [].
+goal_ids([Goal|T], Trie, Tail0, Tail, Count0, Count, Ids) =>
+    Ids = [Id|Ids1],
+    (   trie_lookup(Trie, Goal, Id)
+    ->  goal_ids(T, Trie, Tail0, Tail, Count0, Count, Ids1)
+    ;   Id is Count0+1,
+        trie_insert(Trie, Goal, Id),
+        Tail0 = [Goal-Id|Tail1],
+        goal_ids(T, Trie, Tail1, Tail, Id, Count, Ids1)
+    ).
+
+%   Argument Id of Users is a list of the rules that have Id in their body.
+
+rule_users([], _).
+rule_users([Rule|T], Users) :-
+    Rule = rule(_, _, Body),
+    add_users(Body, Rule, Users),
+    rule_users(T, Users).
+
+add_users([], _, _).
+add_users([Id|T], Rule, Users) :-
+    arg(Id, Users, Rules0),
+    (   var(Rules0)
+    ->  Rules0 = [Rule]
+    ;   setarg(Id, Users, [Rule|Rules0])
+    ),
+    add_users(T, Rule, Users).
+
+%   Set the rank of all goals, one rank at a time.
+
+rank_users([], _, _, _) :-
+    !.
+rank_users(Ids, Rank0, Users, Vector) :-
+    Rank is Rank0+1,
+    satisfied(Ids, Users, Heads, []),
+    fact_ranks(Heads, Rank, Vector, New),
+    rank_users(New, Rank, Users, Vector).
+
+%   New are the members of Ids that did not yet have a rank.
+
+fact_ranks([], _, _, []).
+fact_ranks([Id|T], Rank, Vector, New) :-
+    arg(Id, Vector, Rank0),
+    (   var(Rank0)
+    ->  Rank0 = Rank,
+        New = [Id|New1]
+    ;   New = New1
+    ),
+    fact_ranks(T, Rank, Vector, New1).
+
+satisfied([], _, Heads, Heads).
+satisfied([Id|T], Users, Heads0, Heads) :-
+    arg(Id, Users, Rules),
+    (   var(Rules)
+    ->  Heads1 = Heads0
+    ;   satisfied_rules(Rules, Heads0, Heads1)
+    ),
+    satisfied(T, Users, Heads1, Heads).
+
+satisfied_rules([], Heads, Heads).
+satisfied_rules([Rule|T], Heads0, Heads) :-
+    Rule = rule(Head, Waiting0, _),
+    Waiting is Waiting0-1,
+    setarg(2, Rule, Waiting),
+    (   Waiting == 0
+    ->  Heads0 = [Head|Heads1]
+    ;   Heads1 = Heads0
+    ),
+    satisfied_rules(T, Heads1, Heads).
+
+%   conditions(+Goal, -Conditions) is det.
+%
+%   Conditions is a list for the alternative conditions of an undefined
+%   answer.  Each is a list of the goals that are not negated.
+
+conditions(Goal, Conditions) :-
+    (   answer_table(Goal, Table),
+        copy_term(Goal, Copy),
+        table_answer(Table, _, Copy, Condition),
+        Copy =@= Goal,
+        Condition \== true
+    ->  phrase(alternatives(Condition), Conditions)
+    ;   Conditions = []
+    ).
+
+alternatives((A;B)) ==>
+    alternatives(A),
+    alternatives(B).
+alternatives(Condition) ==>
+    { phrase(positive(Condition), Goals) },
+    [Goals].
+
+positive((A,B)) ==>
+    positive(A),
+    positive(B).
+positive(tnot(_)) ==>
+    [].
+positive((M:Variant)/ModeArgs) ==>
+    { M:'$table_mode'(Goal, Variant, ModeArgs) },
+    [M:Goal].
+positive(M:Goal) ==>
+    [M:Goal].
+positive(_) ==>                         % no information
+    [].
 
 
                 /*******************************

@@ -66,7 +66,7 @@ All output is printed using print_message/2 and a term ddebug(Message).
 @see https://doi.org/10.4204/EPTCS.385.20 by Wlodek Drabent.
 */
 
-:- autoload(library(apply), [exclude/3, maplist/3, foldl/5]).
+:- autoload(library(apply), [exclude/3, include/3, maplist/3, foldl/5]).
 :- autoload(library(edit), [edit/1]).
 :- autoload(library(listing), [listing/2]).
 :- autoload(library(lists), [nth1/3, append/3, member/2, select/3, list_to_set/2]).
@@ -95,6 +95,7 @@ All output is printed using print_message/2 and a term ddebug(Message).
 :- autoload(library(prolog_diagnose),
             [ dd_kind/2,
               dd_goal/2,
+              dd_children/3,
               dd_clause/2,
               dd_location/2,
               dd_call_location/2,
@@ -103,7 +104,7 @@ All output is printed using print_message/2 and a term ddebug(Message).
               dd_start/2,
               dd_hides_goals/1
             ]).
-:- autoload(library(prolog_proof), [record_proof/3, replay/4]).
+:- autoload(library(prolog_proof), [record_proof/3, replay/4, negated_goal/2]).
 :- autoload(library(prolog_proof_search), [record_search/3, search_answers/2]).
 :- autoload(library(readutil), [read_line_to_string/2]).
 :- autoload(library(terms), [term_factorized/3, term_size/2]).
@@ -308,7 +309,7 @@ command(more, S0, S, Show) =>
 command(search, S0, S, Show) =>
     current_node(S0, Node),
     move(search, S0, S1, _),
-    (   dd_verdict(S0.session, Node, wrong)
+    (   not_correct(S0, Node)
     ->  judge(wrong, S1, S, Show)
     ;   S = S1,
         Show = show
@@ -322,13 +323,23 @@ command(answer(I), S0, S, Show) =>
 command(correct, S0, S, Show) =>
     judge(correct, S0, S, Show).
 command(wrong, S0, S, Show) =>
-    judge(wrong, S0, S, Show).
+    current_node(S0, Node),
+    (   is_undefined(Node)
+    ->  ask_truth(S0, Command),
+        command(Command, S0, S, Show)
+    ;   judge(wrong, S0, S, Show)
+    ).
+command(true, S0, S, Show) =>
+    judge(true, S0, S, Show).
+command(false, S0, S, Show) =>
+    judge(false, S0, S, Show).
 command(inadmissible, S0, S, Show) =>
     judge(inadmissible, S0, S, Show).
 command(undo, S0, S, Show) =>
     dd_undo(S0.session, Session),
     dd_verdicts(Session, Verdicts),
-    (   memberchk(verdict(_,_,wrong,_), Verdicts)
+    (   member(verdict(_,_,Verdict,_), Verdicts),
+        memberchk(Verdict, [wrong,true,false])
     ->  Phase = judge
     ;   Phase = browse
     ),
@@ -381,6 +392,12 @@ command(abort, _, _, _) =>
 
 negate(true, false).
 negate(false, true).
+
+%   Node is wrong or undefined while it should be true.
+
+not_correct(State, Node) :-
+    dd_verdict(State.session, Node, Verdict),
+    memberchk(Verdict, [wrong,true]).
 
 current_node(State, Node) :-
     dd_current(State.session, Node).
@@ -766,17 +783,27 @@ verdict_help(Command, State, Help) :-
     dd_kind(Node, Kind),
     (   Kind == call
     ->  Type = call
+    ;   is_undefined(Node)
+    ->  Type = undefined
     ;   Type = goal
     ),
     verdict_help_(Command, Type, Help).
 
 verdict_help_(correct, goal, "Correct: this is true").
 verdict_help_(wrong,   goal, "Wrong: this is not true").
+verdict_help_(correct, undefined, "Correct: this is undefined").
+verdict_help_(wrong,   undefined, "Wrong: this is true or false").
 verdict_help_(correct, call, "Correct: the answers are true and none is missing").
 verdict_help_(wrong,   call, "Wrong: an answer is wrong or missing").
 verdict_help_(inadmissible, _,
               "Inadmissible: should not be called with these arguments").
 
+command_help(true, Help) :-
+    !,
+    Help = "Should be true".
+command_help(false, Help) :-
+    !,
+    Help = "Should be false".
 command_help(Command, Help) :-
     key_command(_, _, Command, Help0),
     !,
@@ -867,6 +894,20 @@ ask_select(What, High, State, Selected) :-
         Selected =< High
     ;   true
     ).
+
+%   Ask what the truth value of an undefined goal should be.
+
+ask_truth(State, Command) :-
+    print_message(debug, ddebug(ask_truth)),
+    read_key(State, Key),
+    print_message(debug, ddebug(end_of_line)),
+    (   Key = link(Command)
+    ->  true
+    ;   truth_key(Key, Command)
+    ).
+
+truth_key(t, true).
+truth_key(f, false).
 
 %   Show the commands that make sense now.
 
@@ -976,6 +1017,8 @@ link_command(more,         'show more goals of ~w').
 link_command(goals,        'show the goals that lead to ~w').
 link_command(correct,      'judge ~w as correct').
 link_command(wrong,        'judge ~w as wrong').
+link_command(true,         'judge ~w: it should be true').
+link_command(false,        'judge ~w: it should be false').
 link_command(inadmissible, 'judge ~w as inadmissible call').
 
 %   Run Goal, which waits for input, telling follow_link/2 how to send a
@@ -1118,6 +1161,8 @@ dd_message(argument(Name)) -->
 dd_message(select(What, High)) -->
     { select_prompt(What, Prompt) },
     [ ansi(bold, '~w (1-~d): ', [Prompt, High]), flush ].
+dd_message(ask_truth) -->
+    [ ansi(bold, 'Should it be (t)rue or (f)alse: ', []), flush ].
 dd_message(end_of_line) -->
     [ at_same_line, nl ].
 dd_message(line) -->
@@ -1194,20 +1239,15 @@ found_bug -->
     [ ansi([bold,fg(red)], 'Found the bug', []) ].
 
 bug(Node, State) -->
+    { wrong_child(Node, State) },
+    !,
+    bug_line('This goal and wrong goals it calls depend on each other.'),
+    bug_line('A clause of one of these predicates is wrong or missing.').
+bug(Node, State) -->
     { dd_kind(Node, call) },
     !,
-    (   { dd_current_children(State.session, Children0),
-          dd_goal(Node, Goal),
-          member(Child0, Children0),
-          dd_goal(Child0, Goal0),
-          Goal0 \=@= Goal,
-          dd_verdict(State.session, Child0, wrong)
-        }
-    ->  bug_line('This call and wrong calls it makes depend on each other.'),
-        bug_line('A clause of one of these predicates is wrong or missing.')
-    ;   bug_line('This call is wrong, but the calls it makes are correct.'),
-        bug_line('A clause of this predicate is wrong or missing.')
-    ),
+    bug_line('This call is wrong, but the calls it makes are correct.'),
+    bug_line('A clause of this predicate is wrong or missing.'),
     (   { dd_current_children(State.session, Children),
           member(Child, Children),
           dd_property(Child, status(pruned)),
@@ -1231,6 +1271,23 @@ bug(Node, State) -->
         link(at(Path,search), State, warning, 'Use `s` to check these.', [])
     ;   []
     ).
+
+%   A goal called by Node is wrong.  Normally this is the cause, but not if it
+%   depends on Node.
+
+wrong_child(Node, State) :-
+    dd_goal(Node, Goal),
+    dd_current_children(State.session, Children),
+    member(Child0, Children),
+    dd_goal(Child0, Goal0),
+    (   negated_goal(Goal0, _)
+    ->  dd_children(Child0, [Child], State.session.options)
+    ;   Child = Child0
+    ),
+    dd_goal(Child, Goal1),
+    Goal1 \=@= Goal,
+    not_correct(State, Child),
+    !.
 
 bug_line(Text) -->
     [ nl, ansi(warning, '~w', [Text]) ].
@@ -1382,20 +1439,46 @@ notes([Note|T]) -->
     [ Note, ansi(comment, ', ', []) ],
     notes(T).
 
-note(Node, State, Style, Verdict) :-
+note(Node, State, Style, Note) :-
     dd_verdict(State.session, Node, Verdict),
-    verdict_style(Verdict, Style).
+    verdict_style(Verdict, Style),
+    verdict_note(Verdict, Node, Note).
+note(Node, _, warning, undefined) :-
+    is_undefined(Node).
 note(Node, _, Style, Note) :-
     dd_kind(Node, call),
     dd_property(Node, status(Status)),
     dd_property(Node, answer_count(Count)),
     call_note(Status, Count, Style, Note).
+note(Node, _, warning, Note) :-         % call with undefined answers
+    dd_kind(Node, call),
+    search_answers(Node, Answers),
+    include(is_undefined, Answers, Undefined),
+    length(Undefined, Count),
+    (   Count == 0
+    ->  fail
+    ;   Undefined = Answers
+    ->  Note = undefined
+    ;   format(atom(Note), '~D undefined', [Count])
+    ).
 note(Node, _, comment, tabled) :-
     \+ \+ dd_property(Node, tabled).
 
+is_undefined(Node) :-
+    dd_property(Node, undefined).
+
 verdict_style(correct, fg(green)).
 verdict_style(wrong, fg(red)).
+verdict_style(true, fg(red)).
 verdict_style(inadmissible, fg(red)).
+
+verdict_note(true, _, 'should be true') :-
+    !.
+verdict_note(wrong, Node, Note) :-
+    is_undefined(Node),
+    !,
+    Note = 'should be false'.
+verdict_note(Verdict, _, Verdict).
 
 call_note(raised, _, warning, 'raised an exception').
 call_note(Status, 0, warning, Note) :-
@@ -1482,12 +1565,22 @@ question(State) -->
     [ ansi(bold, '~w', [Question]), '  ' ],
     link(at(Path,correct), State, comment, '(c)orrect', []),
     [ ansi(comment, ', ', []) ],
-    link(at(Path,wrong), State, comment, '(w)rong', []),
+    wrong_link(Node, Path, State),
     [ ansi(comment, ', ', []) ],
     link(at(Path,inadmissible), State, comment, '(i)nadmissible call', []),
     [ nl ].
 question(_) -->
     [].
+
+wrong_link(Node, Path, State) -->
+    { is_undefined(Node) },
+    !,
+    [ ansi(comment, '(w)rong: should be ', []) ],
+    link(at(Path,true), State, comment, 'true', []),
+    [ ansi(comment, ' or ', []) ],
+    link(at(Path,false), State, comment, 'false', []).
+wrong_link(_, Path, State) -->
+    link(at(Path,wrong), State, comment, '(w)rong', []).
 
 %   Emit a list Steps-Node, where Steps start at the current node.
 
@@ -1508,6 +1601,10 @@ goals([Steps-Node|T], [Location|LT], State, Format, I) -->
     },
     index(Format, I, at(Path,show), State),
     goal(Goal, code, Location),
+    (   { is_undefined(Node) }
+    ->  [ ansi(comment, '  % ', []), ansi(warning, 'undefined', []) ]
+    ;   []
+    ),
     [ nl ],
     goals(T, LT, State, Format, I2).
 

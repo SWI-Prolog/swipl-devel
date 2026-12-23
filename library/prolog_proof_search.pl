@@ -50,6 +50,7 @@
             answer_children/3,          % +Answer, -Answers, +Options
             answer_call/2,              % +Answer, -Call
             answer_clause/2,            % +Answer, -ClauseRef
+            answer_undefined/1,         % +Answer
             search_call_pc/3,           % +Call, -ClauseRef, -PC
             search_property/2,          % +Call, ?Property
             print_search/1,             % +Call
@@ -460,6 +461,15 @@ answer_clause('$answer'(S, A), Clause) :-
     '$search_answer'(S, A, Info),
     arg(2, Info, Clause),
     Clause \== [].
+
+%!  answer_undefined(+Answer) is semidet.
+%
+%   True when Answer is undefined according to the well-founded semantics,
+%   i.e., it depends on tabled goals that are undefined.
+
+answer_undefined('$answer'(S, A)) :-
+    '$search_answer'(S, A, Info),
+    arg(5, Info, true).
 
 %!  search_call_pc(+Call, -ClauseRef, -PC) is semidet.
 %

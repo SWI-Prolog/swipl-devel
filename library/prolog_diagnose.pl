@@ -38,6 +38,7 @@
             dd_goal/2,                % +Node, -Goal
             dd_children/2,            % +Node, -Children
             dd_children/3,            % +Node, -Children, +Options
+            dd_search/3,              % +Node, -Call, +Options
             dd_open_tabled/4,         % +Node, -Open, -Why, +Options
             dd_clause/2,              % +Node, -ClauseRef
             dd_location/2,            % +Node, -Location
@@ -47,6 +48,7 @@
             dd_bindings/2,            % +Node, -Bindings
             dd_start/2,               % +Root, -Node
             dd_hides_goals/1,         % +Node
+            dd_normal_verdict/3,      % +Node, +Verdict0, -Verdict
             dd_next_question/6,       % +Node, +Children, :Judge, -Type, -Steps,
                                       % +Options
             dd_diagnose/4             % +Node, :Oracle, -Bug, +Options
@@ -76,9 +78,28 @@ itself is the cause.  Next to `correct` and `wrong`, a node can be judged
 `inadmissible`:  the goal should not have been called this way, for example
 because an argument has the wrong type.  Now the cause is in the caller,
 or in one of the goals before it.
+
+## Undefined goals
+
+Tabled goals and goals that depend on them can be _undefined_ according to
+the well-founded semantics.  These nodes have the property `undefined`.
+Truth is ordered: false, undefined, true.  A node can be wrong in two ways:
+
+  - It is _more_ true than it should be: it is true or undefined and should
+    be false, or it is true and should be undefined.  The cause is in its
+    proof.
+  - It is _less_ true than it should be: it is undefined and should be true.
+    No clause is true, so the cause can be in any of them.  We need all calls
+    made by the goal, see dd_search/3.
+
+So, if a node of kind `proof` or `answer` is undefined, the verdict must
+tell what it should be: `true` or `false` instead of `wrong`.  See
+dd_normal_verdict/3.  For a call, the question includes whether the right
+answers are undefined.
 */
 
 :- autoload(library(apply), [exclude/3, include/3, maplist/3]).
+:- autoload(library(error), [domain_error/2]).
 :- autoload(library(lists), [append/2, last/2, member/2, memberchk/2]).
 :- autoload(library(option), [option/3]).
 :- autoload(library(pairs), [group_pairs_by_key/2]).
@@ -92,7 +113,7 @@ or in one of the goals before it.
             ]).
 :- autoload(library(prolog_proof_search),
             [ search_goal/2, search_children/3, search_open/3,
-              search_negated/3,
+              search_negated/3, proof_search/3, answer_undefined/1,
               answer_children/3,
               answer_call/2, answer_clause/2, search_call_pc/3,
               search_property/2
@@ -172,7 +193,7 @@ dd_children(Node, Children, Options) :-
 %   Open is Node and Why is one of the terms below.   See proof_open/3.
 %
 %     - explain(Reason)
-%       Reason is one of `no_table`, `incomplete`, `undefined` or
+%       Reason is one of `no_table`, `incomplete`, `restraint` or
 %       `circular`.
 %     - replay(different)
 %       The clauses do not give the answer.
@@ -208,6 +229,21 @@ dd_children(call, Node, Children, Options) :-
     ;   Open = Node
     ),
     search_children(Open, Children, Options).
+
+%!  dd_search(+Node, -Call, +Options) is semidet.
+%
+%   Call is a node of kind `call` for the goal of Node.  For a proof this
+%   runs the goal again.  For an answer it is the call that gave the answer.
+%   Fails if Node is a call.
+
+dd_search(Node, Call, Options) :-
+    dd_kind(Node, Kind),
+    dd_search(Kind, Node, Call, Options).
+
+dd_search(proof, Node, Call, Options) :-
+    proof_search(Node, Call, Options).
+dd_search(answer, Node, Call, _) :-
+    answer_call(Node, Call).
 
 %!  dd_clause(+Node, -ClauseRef) is semidet.
 %
@@ -307,7 +343,7 @@ call_pc(answer, Node, Clause, PC) :-
 %!  dd_property(+Node, ?Property) is nondet.
 %
 %   Properties of proof_property/2 or search_property/2. For an answer,
-%   these are the properties of its call.
+%   these are the properties of its call and `undefined`.
 
 dd_property(Node, Property) :-
     dd_kind(Node, Kind),
@@ -315,6 +351,8 @@ dd_property(Node, Property) :-
 
 dd_property(proof, Node, Property) :-
     proof_property(Node, Property).
+dd_property(answer, Node, undefined) :-
+    answer_undefined(Node).
 dd_property(answer, Node, Property) :-
     answer_call(Node, Call),
     search_property(Call, Property).
@@ -497,19 +535,67 @@ all_solutions(forall(C,A), (C,A)).
                 *           DIAGNOSIS          *
                 *******************************/
 
+%!  dd_normal_verdict(+Node, +Verdict0, -Verdict) is det.
+%
+%   Translate a verdict that uses the truth value that the goal should have.
+%   Verdict0 is one of
+%
+%     - correct
+%     - inadmissible
+%     - wrong
+%       Not for undefined proofs and answers, as we do not know what they
+%       should be.
+%     - true
+%     - undefined
+%     - false
+%       The truth value the goal should have.  Not for a node of kind `call`.
+%
+%   Verdict is one of `correct`, `inadmissible`, `wrong` or `true`.  The
+%   latter means that the goal is undefined and should be true.  An undefined
+%   goal that is `wrong` should be false.
+%
+%   @error domain_error(Verdicts, Verdict0) if Verdict0 is not possible for
+%   Node.
+
+dd_normal_verdict(Node, Verdict0, Verdict) :-
+    (   dd_kind(Node, call)
+    ->  Truth = call
+    ;   dd_property(Node, undefined)
+    ->  Truth = undefined
+    ;   Truth = true
+    ),
+    (   normal_verdict(Verdict0, Truth, Verdict1)
+    ->  Verdict = Verdict1
+    ;   findall(V, normal_verdict(V, Truth, _), Allowed),
+        domain_error(oneof(Allowed), Verdict0)
+    ).
+
+normal_verdict(correct,      _,         correct).
+normal_verdict(inadmissible, _,         inadmissible).
+normal_verdict(wrong,        call,      wrong).
+normal_verdict(wrong,        true,      wrong).
+normal_verdict(true,         true,      correct).
+normal_verdict(undefined,    true,      wrong).
+normal_verdict(false,        true,      wrong).
+normal_verdict(true,         undefined, true).
+normal_verdict(undefined,    undefined, correct).
+normal_verdict(false,        undefined, wrong).
+
 %!  dd_next_question(+Node, +Children, :Judge, -Type, -Steps,
 %!                   +Options) is det.
 %
 %   Node is wrong and Children are its children.  Find out what to ask next
 %   to find the cause.  This calls call(Judge, SubNode, Verdict) on nodes
-%   below it, where Verdict is one of `correct`, `wrong` or `inadmissible`.
+%   below it, where Verdict is a verdict as defined by dd_normal_verdict/3.
 %   Judge fails if the verdict is not known.  Trusted predicates without a
 %   verdict are correct if everything they call is correct.  Steps is the
 %   path to the resulting node.  It is a list of step(Index, SubNode, Count,
 %   Children), where SubNode is child Index (from 1) out of Count.  Children
 %   are the children of SubNode or unbound if these were not needed.  A
-%   tabled goal that is wrong is opened, see dd_open_tabled/4.  Type is one
-%   of:
+%   tabled goal that is wrong is opened, see dd_open_tabled/4.  If a goal is
+%   undefined and should be true, there is a step step(s, Call, 1, Children)
+%   after its step, where Call is from dd_search/3.  If this holds for Node, call
+%   this predicate for the call and its children instead.  Type is one of:
 %
 %     - question
 %       We need a verdict on the last node.
@@ -583,14 +669,22 @@ first_cycle(cycle(G1), cycle(G2), Path, cycle(G)) :-
     ).
 
 sub_question(Node, Open, Children, Path, Judge, Options, Type, Steps) :-
-    call(Judge, Node, Verdict),
+    call(Judge, Node, Verdict0),
     !,
-    (   Verdict == wrong
+    dd_normal_verdict(Node, Verdict0, Verdict),
+    (   wrong_verdict(Verdict)
     ->  dd_goal(Node, Goal),
         (   member(Goal0, Path),
             Goal0 =@= Goal
         ->  Type = cycle(Goal),
             Steps = []
+        ;   less_true(Verdict, Goal)
+        ->  Open = Node,
+            dd_search(Node, Call, Options),
+            dd_children(Call, CallChildren, Options),
+            Steps = [step(s,Call,1,CallChildren)|Steps1],
+            scan(CallChildren, [Goal|Path], Judge, Options, Type0, Steps1),
+            wrong_type(Type0, Goal, Type)
         ;   dd_open_tabled(Node, Open, _, Options),
             dd_children(Open, Children, Options),
             scan(Children, [Goal|Path], Judge, Options, Type0, Steps),
@@ -608,6 +702,15 @@ sub_question(Node, Node, Children, Path, Judge, Options, Type, Steps) :-
     scan(Children, Path, Judge, Options, Type, Steps).
 sub_question(Node, Node, _, _, _, _, question, []).
 
+wrong_verdict(wrong).
+wrong_verdict(true).
+
+%   The only child of a negated goal is its call, so there is no need to
+%   search.
+
+less_true(true, Goal) :-
+    \+ negated_goal(Goal, _).
+
 %   Goal is wrong.  It is the cause if everything below it is correct or only
 %   depends on Goal.
 
@@ -624,8 +727,9 @@ verdict_type(inadmissible, bug_call).
 %!  dd_diagnose(+Node, :Oracle, -Bug, +Options) is semidet.
 %
 %   Find the cause of a wrong Node automatically.   Oracle is called as
-%   call(Oracle, SubNode, Verdict).  See dd_next_question/6 for the values
-%   of Verdict.  Oracle is not called for trusted predicates.  Bug is one of
+%   call(Oracle, SubNode, Verdict).  See dd_normal_verdict/3 for the values
+%   of Verdict.  Oracle is not called for trusted predicates.  If Node is
+%   undefined, Oracle is called to find what Node should be.  Bug is one of
 %
 %     - bug(SubNode)
 %       SubNode is wrong, but everything it depends on is correct.  If
@@ -639,12 +743,23 @@ verdict_type(inadmissible, bug_call).
 %   be a goal that is not in the proof.  Diagnosis can be continued on the
 %   result of proof_search/2.  Options are passed to dd_children/3.
 
-dd_diagnose(Node, Oracle, Bug, Options) :-
+dd_diagnose(Node0, Oracle, Bug, Options) :-
+    diagnose_node(Node0, Oracle, Node, Options),
     dd_children(Node, Children, Options),
     dd_next_question(Node, Children, untrusted(Oracle), Type, Steps, Options),
     step_nodes(Steps, Nodes),
     last([Node|Nodes], Sub),
     diagnosed(Type, Node, Nodes, Sub, Bug).
+
+diagnose_node(Node, Oracle, Call, Options) :-
+    dd_property(Node, undefined),
+    call(Oracle, Node, Verdict0),
+    dd_normal_verdict(Node, Verdict0, Verdict),
+    dd_goal(Node, Goal),
+    less_true(Verdict, Goal),
+    !,
+    dd_search(Node, Call, Options).
+diagnose_node(Node, _, Node, _).
 
 step_nodes([], []).
 step_nodes([step(_,Node,_,_)|T0], [Node|T]) :-

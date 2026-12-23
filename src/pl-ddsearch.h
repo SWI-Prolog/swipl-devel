@@ -78,6 +78,7 @@ typedef struct sr_answer
   sr_index	call;			/* 0: free */
   sr_index	next;			/* Next answer of the call */
   sr_index	tip;			/* Answer of the last goal */
+  bool		undefined;		/* Undefined according to the WFS */
 } sr_answer;
 
 typedef struct dd_search

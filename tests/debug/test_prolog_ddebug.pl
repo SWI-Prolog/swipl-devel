@@ -43,6 +43,7 @@
 :- autoload(library(apply), [exclude/3, maplist/3]).
 :- autoload(library(aggregate), [aggregate_all/3]).
 :- autoload(library(lists), [member/2, numlist/3]).
+:- autoload(library(wfs), [call_delays/2]).
 
 /** <module> Test declarative debugging
 
@@ -52,8 +53,10 @@ latter reads commands from a string.
 
 test_prolog_ddebug :-
     run_tests([ diagnose,
-                ddebug
+                ddebug,
+                ddebug_undefined
               ]).
+
 
 :- if(current_predicate(system:'$search_new'/2)).
 
@@ -308,6 +311,30 @@ test(find_more, true) :-
 
 :- end_tests(ddebug).
 
+:- begin_tests(ddebug_undefined, [cleanup(abolish_all_tables)]).
+
+%   move(2,1) is wrong: win(1) should be true and win(2) false.
+
+test(false, true) :-
+    dd_undefined(win(2), "wfwq", Out),
+    has(Out, "win(2) :-  % undefined, tabled"),
+    has(Out, "Should it be (t)rue or (f)alse"),
+    has(Out, "Found the bug").
+test(true, true) :-
+    dd_undefined(win(1), "wtq", Out),
+    has(Out, "Should it be (t)rue or (f)alse"),
+    has(Out, "All calls and answers of goal s.1").
+test(correct, true) :-
+    dd_undefined(win(1), "cq", Out),
+    has(Out, "win(1) :-  % correct, undefined, tabled"),
+    lacks(Out, "Should it be").
+
+dd_undefined(Goal, Commands, Out) :-
+    abolish_all_tables,
+    call_delays(dd(ddebug(Goal), Commands, Out), _).
+
+:- end_tests(ddebug_undefined).
+
                 /*******************************
                 *            HELPERS           *
                 *******************************/
@@ -460,6 +487,13 @@ half_sum(X, Y, Z) :- add(X, Y, S), half(S, Z).
 add(X, Y, Z) :- Z is X+Y.
 
 half(X, Y) :- Y is X//2.
+
+:- table win/1.
+
+win(X) :- move(X, Y), tnot(win(Y)).
+
+move(1, 2).
+move(2, 1).                             % bug
 
 choose(X, Y) :- ( ok(X) -> Y = yes ; Y = no ).
 

@@ -410,7 +410,7 @@ PRED_IMPL("$search_calls", 3, search_calls, 0)
 
 /** '$search_answer'(+Search, +Index, -Answer) is semidet.
 
-Answer is a term answer(Call, Clause, Next, Tip).
+Answer is a term answer(Call, Clause, Next, Tip, Undefined).
 */
 
 static
@@ -426,11 +426,12 @@ PRED_IMPL("$search_answer", 3, search_answer, 0)
   if ( !a->call )
     return false;
 
-  return PL_unify_term(A3, PL_FUNCTOR_CHARS, "answer", 4,
+  return PL_unify_term(A3, PL_FUNCTOR_CHARS, "answer", 5,
 			 PL_INT64, (int64_t)a->call,
 			 PL_ATOM, a->clause ? a->clause : ATOM_nil,
 			 PL_INT64, (int64_t)a->next,
-			 PL_INT64, (int64_t)a->tip);
+			 PL_INT64, (int64_t)a->tip,
+			 PL_BOOL, (int)a->undefined);
 }
 
 #define unify_record(t, r) LDFUNC(unify_record, t, r)

@@ -59,7 +59,7 @@ those of the profiler.
 Each recorded call is a term on the global stack:
 
     '$proof'(Goal, Module, Clause, PC, Children, Previous, Parent,
-	     Info, Id, Size)
+	     Info, Id, Size, Delays)
 
   - Clause is the clause that was used or [] if there is none.
   - PC is the return address in the clause of Parent or 0 if the call was
@@ -71,6 +71,9 @@ Each recorded call is a term on the global stack:
   - Id is the number of the call since recording started.
   - Size is the number of calls made below this one, including calls that
     failed.  Set on exit.
+  - Delays is the delay list (WFS) at the time of the call.  On exit this
+    is set to the atom `undefined` if the goal added conditions to this
+    list.
 
 The *open* calls, those that did not yet exit, form a list linked by
 Parent.  The state is the innermost open call and its last child:
@@ -105,6 +108,7 @@ enum
   PR_INFO,
   PR_ID,
   PR_SIZE,
+  PR_DELAYS,
   PR_ARITY
 };
 
@@ -535,6 +539,7 @@ searchExit(DECL_LD Word node, word tip)
       return PL_no_memory();
     a = &s->answers[ai];
     a->tip = lastAnswer(tip);
+    a->undefined = node[PR_DELAYS] == ATOM_undefined;
     if ( node[PR_CLAUSE] != ATOM_nil )
     { a->clause = node[PR_CLAUSE];
       PL_register_atom(a->clause);
@@ -602,6 +607,55 @@ dd_raise(DECL_LD LocalFrame fr)
 	c->status = SR_RAISED;
     }
   }
+}
+
+
+/* The current delay list: `[]` unless some goal we depend on is undefined */
+
+#define delayList(_) LDFUNC(delayList, _)
+static inline word
+delayList(DECL_LD)
+{ Word p = argTermP(*valTermRef(LD->tabling.delay_list), 0);
+
+  deRef(p);
+  return *p;
+}
+
+#define listTail(w) LDFUNC(listTail, w)
+static inline word
+listTail(DECL_LD word w)
+{ Word p = argTermP(w, 1);
+
+  deRef(p);
+  return *p;
+}
+
+/* True if the exiting call `node` made the delay list longer.  `tip` is its
+   last child.  Conditions are normally pushed.  In this case we find the old
+   list.  Call_delays/2 copies the list, so we may have to compare the
+   lengths.
+*/
+
+#define addedDelays(node) LDFUNC(addedDelays, node)
+static bool
+addedDelays(DECL_LD Word node)
+{ word old = node[PR_DELAYS];
+  word new = delayList();
+
+  if ( likely(new == old) || !isTerm(new) )
+    return false;
+  if ( !isTerm(old) )
+    return true;
+  for(word l=new; isTerm(l); l=listTail(l))
+  { if ( l == old )
+      return true;
+  }
+  while( isTerm(old) && isTerm(new) )
+  { old = listTail(old);
+    new = listTail(new);
+  }
+
+  return isTerm(new);
 }
 
 
@@ -784,7 +838,7 @@ dd_call(DECL_LD Code pc)
   count = valInt(argTermP(*rootArg(), 0)[ST_COUNT]);
   p = gTop;
   gTop += PR_ARITY+1;
-  *p = FUNCTOR_dproof10;
+  *p = FUNCTOR_dproof11;
   p[1+PR_GOAL]     = goal;
   p[1+PR_MODULE]   = module;
   p[1+PR_CLAUSE]   = ATOM_nil;
@@ -795,6 +849,7 @@ dd_call(DECL_LD Code pc)
   p[1+PR_INFO]     = consInt(((depth+1)<<PRF_BITS)|info);
   p[1+PR_ID]       = consInt(++LD->ddebug.calls);
   p[1+PR_SIZE]     = consInt(0);
+  p[1+PR_DELAYS]   = delayList();
   setState(consCompound(p), ATOM_nil, count+1);
   setProofFrame(fr, ((depth+1)<<FRP_BITS)|FRP_RECORDED|quiet);
   if ( LD->ddebug.search )
@@ -886,19 +941,28 @@ dd_exit(DECL_LD LocalFrame fr)
     return true;
 
   count = nodeDepth(open)-depth;
-  if ( !ensureStackSpace(count+ST_ARITY+2, 2*count+2) )
+  if ( !ensureStackSpace(2*count+ST_ARITY+2, 4*count+2) )
     return false;
 
   open = openCall();
   tip = argTermP(*rootArg(), 0)[ST_TIP];
   while ( open && nodeDepth(open) > depth )
   { word parent = open[PR_PARENT];
+    bool child_undefined = ( isTerm(tip) &&
+			     argTermP(tip, 0)[PR_DELAYS] == ATOM_undefined );
 
     if ( !LD->ddebug.search )
       open[PR_SIZE] = consInt(LD->ddebug.calls-valInt(open[PR_ID]));
     if ( nodeDepth(open) >= LD->ddebug.max_depth && tip != ATOM_nil )
     { tip = ATOM_nil;			/* tree was pruned */
       setNodeFlags(open, PRF_CUT);
+    }
+    /* The last child avoids walking a long list for each parent.  Nodes
+       that are too deep are not kept. */
+    if ( nodeDepth(open) <= LD->ddebug.max_depth &&
+	 unlikely(child_undefined || addedDelays(open)) )
+    { TrailAssignment(&open[PR_DELAYS]);
+      open[PR_DELAYS] = ATOM_undefined;
     }
     if ( LD->ddebug.search && !searchExit(open, tip) )
       return false;

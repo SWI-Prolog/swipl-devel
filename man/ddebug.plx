@@ -238,10 +238,20 @@ each other, the goal is explained using answers that were found before it.
 This requires evaluating the goal once more, which is done in an engine using
 its own tables (see \predref{proof_tables}{1}).
 Going to \term{tnot}{Goal} or \term{not_exists}{Goal} shows the call to
-\arg{Goal}, i.e., why it has no answers. Goals that are undefined
-according to the well-founded semantics are reported, but not explained.
-This also holds for answers that combine several results, such as those of
-the mode \const{sum}.
+\arg{Goal}, i.e., why it has no answers.  Answers that combine several
+results, such as those of the mode \const{sum}, are reported, but not
+explained.
+
+    \definition{Undefined goals}
+Goals that are undefined according to the well-founded semantics (see
+\secref{WFS}) are marked \emph{undefined}.  Going to such a goal shows a
+clause for which some goals are undefined and the others are true.  Following
+the undefined goals leads to a loop through tnot/1.  If one judges an
+undefined goal as wrong, Prolog asks whether it should be true or false.  If
+it should be false, the cause is in the clause that is shown.  If it should be
+true, Prolog continues with all calls made by the goal.  Goals that are
+undefined because a table is incomplete due to a \jargon{restraint} are
+reported, but not explained.
 
     \definition{Constraints}
 Goals are shown using the values the variables have after completing the

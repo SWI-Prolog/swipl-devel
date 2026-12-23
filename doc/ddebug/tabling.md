@@ -106,7 +106,7 @@ when the user asks.  Such a proof can be stored with the table.
 (*done*) `table_proof(+Table, ?Answer, -Proof)` runs the clauses again, using
 the completed tables.  It avoids the answer itself as premise, but proofs of
 tables that depend on each other can be circular if one follows them.  It
-refuses undefined answers and incomplete tables.
+refuses incomplete tables.  For undefined answers, see step 4.
 
 It runs the clauses for the *variant* and compares the answer afterwards.
 Running them for the answer calls other variants, which creates tables that
@@ -124,7 +124,7 @@ tree may then not terminate.
   - Why is this *not* an answer: `search_open/3` runs the clauses in search
     mode.
   - The table may not be able to explain the answer: it was abolished, it is
-    not complete or the answer is undefined.  The user is told.
+    not complete or a restraint made the answer undefined.  The user is told.
   - A call that is wrong often depends on itself.  This must be ignored when
     searching for the cause.  If several wrong calls depend on each other
     we cannot tell which one is the cause, and say so.
@@ -133,8 +133,6 @@ Open:
 
   - Side effects: we have no recorded hazards for a table, so the clauses are
     run without checking `replay_hazard/2`.
-  - `record_proof/3` does not tell that an answer is undefined.  `ddebug/1`
-    shows this if one goes to the goal.
   - Going to a tabled *call* runs its clauses each time.
 
 ### 2. Recursion
@@ -223,6 +221,8 @@ number.  `tests/tabling/test_table_links.pl` does this for 40 programs.
 
 ### 4. Well-founded semantics
 
+(*done*)
+
 | Truth | Explanation |
 |-------|-------------|
 | true  | as above |
@@ -241,8 +241,29 @@ gives for `win(4)`
     win(5) :- tnot win(6).
     win(6) :- tnot win(5).
 
-Asking questions needs a third verdict: the user expects true, false or
-undefined and a goal is wrong if its truth value is not the expected one.
+*Recording*: a goal is undefined if the delay list grew between its call and
+its exit.  The recorder stores this with the node and with each answer of a
+search.  See the property `undefined`.
+
+*Proof*: a clause whose body is undefined.  `a :- b.  b :- a.` does not make `a`
+undefined, so a proof may not lead back to the answer without passing `tnot/1`.
+We do not need links for this.  The residual program gives each answer a rank:
+1 if some set of conditions has only negated goals and otherwise one more than
+the highest rank in the set.  The undefined goals of the proof that are not
+negated must have a lower rank.  Loops through `tnot/1` remain: they are why the
+goal is undefined.  Answers that are undefined due to a restraint
+(`max_answers`, ...) are not explained.
+
+*Judging*: false < undefined < true.  Asking whether a goal is correct is not
+enough; if it is undefined and wrong we ask what it should be.
+
+  - *More* true than it should be: the cause is in the proof.
+  - *Less* true, i.e., undefined while it should be true: no clause is true, so
+    any clause may be to blame.  We go to all calls made by the goal, as for a
+    missing answer.
+
+*Verified* by changing one fact in 9,600 random programs and using the original
+program as oracle: all wrong goals we diagnosed lead to the changed fact.
 
 ### 5. Moded tabling
 

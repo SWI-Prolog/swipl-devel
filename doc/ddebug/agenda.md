@@ -17,7 +17,7 @@ A tabled goal is a leaf when recorded and opened when the user goes to it.
   1. (*done*) Memoizing: tables that do not depend on themselves.
   2. (*done*) Recursion: find a proof that is not circular.
   3. (*done*) `tnot/1`.
-  4. Undefined answers (WFS).
+  4. (*done*) Undefined answers (WFS).
   5. Moded tabling.
 
 Design: [tabling](tabling.md).  This is

@@ -40,6 +40,7 @@
 :- autoload(library(apply), [maplist/3]).
 :- autoload(library(aggregate), [aggregate_all/3]).
 :- autoload(library(lists), [numlist/3, member/2, memberchk/2, append/3]).
+:- autoload(library(wfs), [call_delays/2]).
 
 /** <module> Test recording proof trees
 
@@ -51,7 +52,8 @@ test_prolog_proof :-
     run_tests([ prolog_proof,
                 proof_budget,
                 proof_hazard,
-                proof_table
+                proof_table,
+                proof_undefined
               ]).
 
 :- if(current_predicate(system:'$proof_start'/1)).
@@ -378,8 +380,8 @@ test(sum, error(permission_error(replay(different), goal, _))) :-
     table_goals(tsum(1,_), _, _).
 test(tnot, Goals == [tnp(1),tnot(tnq(1))]) :-
     table_goals(tnr(_), _, Goals).
-test(undefined, error(permission_error(explain(undefined), goal, _))) :-
-    table_goals(tu, _, _).
+test(undefined, Goals == [tnot(tv)]) :-
+    table_goals(tu, _, Goals).
 test(no_new_tables, Count == Count0) :-
     forall(tpath(1,_), true),
     aggregate_all(count, current_table(_:_, _), Count0),
@@ -434,6 +436,112 @@ test(open_no_table, error(permission_error(explain(no_table), goal, _))) :-
     proof_open(Leaf, _, []).
 
 :- end_tests(proof_table).
+
+:- begin_tests(proof_undefined, [cleanup(abolish_all_tables)]).
+
+:- table loop_a/0, loop_b/0, loop_c/0, loop_d/0, un/1, ut/1, us/1.
+
+loop_a :- loop_b.                       % loop_a and loop_b support each other
+loop_a :- tnot(loop_c).
+loop_b :- loop_a.
+loop_b :- tnot(loop_d).
+loop_c :- tnot(loop_a).
+loop_d :- tnot(loop_b).
+
+un(X) :- um(X, Y), tnot(un(Y)).
+um(1, 1).
+um(2, 3).
+
+ut(X) :- member(X, [1,2,3]).
+us(X) :- un(X).
+us(3).
+
+plain(X) :- um(X, _), helper(X).
+helper(X) :- us(X).
+
+:- table ur/1 as max_answers(1).
+
+ur(X) :- member(X, [1,2,3]).
+
+undefined_goals(Proof, Goals) :-
+    findall(G, ( sub_proof(Proof, Sub),
+                 proof_property(Sub, undefined),
+                 proof_goal(Sub, _:G)
+               ), Goals).
+
+sub_proof(Proof, Proof).
+sub_proof(Proof, Sub) :-
+    proof_children(Proof, Children),
+    member(Child, Children),
+    sub_proof(Child, Sub).
+
+%   Open Goal and follow the first undefined goal.  Path are the goals.
+
+follow(Goal, Path) :-
+    abolish_all_tables,
+    ignore(call_delays(Goal, _)),
+    strip_module(Goal, M, Plain),
+    proof_leaf(M:Plain, Leaf),
+    follow_leaf(Leaf, [], Path).
+
+follow_leaf(Leaf, Path0, Path) :-
+    proof_goal(Leaf, _:Goal),
+    (   memberchk(Goal, Path0)
+    ->  Path = [again(Goal)|Path0]
+    ;   proof_open(Leaf, Proof, []),
+        proof_children(Proof, Children),
+        (   member(Child, Children),
+            proof_property(Child, tabled),
+            proof_property(Child, undefined)
+        ->  follow_leaf(Child, [Goal|Path0], Path)
+        ;   Path = [Goal|Path0]
+        )
+    ).
+
+test(recorded, Goals == [plain(1), helper(1), us(1)]) :-
+    abolish_all_tables,
+    call_delays(record_proof(plain(1), Root), _),
+    proof_children(Root, [Proof]),
+    undefined_goals(Proof, Goals).
+test(root, true) :-
+    abolish_all_tables,
+    call_delays(record_proof((ut(1),us(1),ut(2)), Root), _),
+    assertion(proof_property(Root, undefined)).
+test(true, Goals == []) :-
+    abolish_all_tables,
+    record_proof((ut(1),us(3)), Root),
+    undefined_goals(Root, Goals).
+test(backtrack, Goals == []) :-         % us(1) is undone
+    abolish_all_tables,
+    record_proof((member(X, [1,3]), us(X), X > 1), Root),
+    undefined_goals(Root, Goals).
+test(delays, Delays == true) :-         % opening does not add delays
+    abolish_all_tables,
+    ignore(call_delays(us(_), _)),
+    proof_leaf(plunit_proof_undefined:us(1), Leaf),
+    call_delays(proof_open(Leaf, _, []), Delays).
+test(answer, Goals == [us(1), un(1)]) :-
+    abolish_all_tables,
+    ignore(call_delays(us(_), _)),
+    current_table(us(_), Table),
+    once(table_proof(Table, _:us(1), Proof)),
+    undefined_goals(Proof, Goals).
+test(true_answer, Goals == []) :-
+    abolish_all_tables,
+    ignore(call_delays(us(_), _)),
+    current_table(us(_), Table),
+    once(table_proof(Table, _:us(3), Proof)),
+    undefined_goals(Proof, Goals).
+test(not_circular, Path-Path2 == [loop_a]-[loop_b]) :- % use the tnot/1 clause
+    follow(loop_a, Path),
+    follow(loop_b, Path2).
+test(restraint, error(permission_error(explain(restraint), goal, _))) :-
+    abolish_all_tables,
+    forall(call_delays(ur(_), _), true),
+    current_table(ur(_), Table),
+    forall(table_proof(Table, _, _), true).
+
+:- end_tests(proof_undefined).
 
                 /*******************************
                 *            HELPERS           *

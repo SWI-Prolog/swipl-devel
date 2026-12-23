@@ -314,6 +314,29 @@ tb_wrong(Node, Verdict) :-
     ;   Verdict = wrong
     ).
 
+%   tb_move(2,1) should not be there.  So, tb_win(1) must be true and
+%   tb_win(2) must be false.
+
+tb_win_oracle(Node, Verdict) :-
+    dd_goal(Node, _:Goal),
+    dd_kind(Node, Kind),
+    (   Kind == call
+    ->  (   ( Goal = tb_win(_) ; Goal = tnot(_) ; Goal = tb_move(2,_) )
+        ->  Verdict = wrong
+        ;   Verdict = correct
+        )
+    ;   tb_win_truth(Goal, Verdict)
+    ).
+
+tb_win_truth(tb_win(1),       true).
+tb_win_truth(tb_win(2),       false).
+tb_win_truth(tnot(_:tb_win(1)), false).
+tb_win_truth(tnot(_:tb_win(2)), true).
+tb_win_truth(tnot(tb_win(1)), false).
+tb_win_truth(tnot(tb_win(2)), true).
+tb_win_truth(tb_move(1,2),    true).
+tb_win_truth(tb_move(2,1),    false).
+
 tb_proof(Goal, Node) :-
     abolish_all_tables,
     once(record_proof(Goal, Root)),
@@ -375,10 +398,46 @@ test(mutual, Goal == tb_p(3)) :-        % does not loop
     tb_search(tb_p(3), Node),
     dd_diagnose(Node, tb_wrong, bug(Sub), []),
     dd_goal(Sub, _:Goal).
-test(undefined, Why == explain(undefined)) :-
+test(undefined, Goals == [tb_move(1,2),tnot(tb_win(2))]) :-
     tb_proof(tb_win(1), Node),
-    dd_open_tabled(Node, Open, Why, []),
-    assertion(Open == Node).
+    assertion(dd_property(Node, undefined)),
+    dd_session(Node, [], S),
+    dd_current_children(S, Children),
+    findall(G, (member(C, Children), dd_goal(C, _:G)), Goals).
+test(undefined_wrong, error(domain_error(_, wrong))) :-
+    tb_proof(tb_win(1), Node),          % must tell what it should be
+    dd_normal_verdict(Node, wrong, _).
+test(undefined_diagnose, Bugs =@= [proof-tb_move(2,1), call-tb_move(2,_)]) :-
+    findall(Kind-Goal,                  % should be false and true
+            ( member(Win, [tb_win(2),tb_win(1)]),
+              tb_proof(Win, Node),
+              dd_diagnose(Node, tb_win_oracle, bug(Sub), []),
+              dd_kind(Sub, Kind),
+              dd_goal(Sub, _:Goal)
+            ), Bugs).
+test(undefined_true, true) :-           % true: search all calls
+    tb_proof(tb_win(1), Node),
+    dd_session(Node, [], S0),
+    dd_judge(true, S0, S, _),
+    dd_path(S, Path),
+    split_string(Path, ".", "", Steps),
+    assertion(memberchk("s", Steps)).
+test(undefined_verdict, Kind-V == answer-false) :-
+    tb_proof(tb_win(2), Node),
+    dd_session(Node, [], S0),
+    dd_judge(false, S0, S, _),
+    dd_verdicts(S, [verdict(Kind, _, V, _)]).
+test(undefined_describe, true) :-
+    tb_proof(tb_win(1), Node),
+    dd_session(Node, [], S),
+    dd_describe(S, Dict, []),
+    assertion(Dict.undefined == true),
+    assertion(Dict.question == "Is it correct that this is undefined?"),
+    findall(G, ( member(C, Dict.children),
+                 get_dict(undefined, C, true),
+                 G = C.goal
+               ), Goals),
+    assertion(Goals = [_]).
 
 test(tnot, Kind-Goal-Count == call-tn_reach(1,3)-0) :-
     tb_proof(tn_unreachable(1,_), Node),
