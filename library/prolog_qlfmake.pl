@@ -469,13 +469,15 @@ excluded_directory(Dir) :-
     absolute_file_name(Spec, Dir1,
                        [ file_type(directory),
                          access(read),
-                         solutions(all)
+                         solutions(all),
+                         file_errors(fail)
                        ]),
     sub_atom(Dir, 0, _, _, Dir1),
     !,
     report_excluded(excluded(rule(Spec), Dir)).
 
 exclude_dir(swi(xpce/prolog/lib/compatibility)).
+exclude_dir(library(protobufs/bootstrap)). % Generated in the build directory
 
 
                 /*******************************
