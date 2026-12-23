@@ -3176,7 +3176,7 @@ assess_remove_duplicates(hash_assessment *a, size_t clause_count)
       *++o = *s;
     } else
     { o->count  += s->count;
-      s->nvcomp += s->nvcomp;
+      o->nvcomp += s->nvcomp;
     }
   }
   if ( i > 0 && clause_count )
