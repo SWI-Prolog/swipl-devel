@@ -8796,11 +8796,13 @@ PRED_IMPL("$tbl_answer_dl", 4, tbl_answer_dl, PL_FA_NONDETERMINISTIC)
  *
  * Obtain an answer from ATrie.  If the answer is conditional, update
  * the global delay list.  If the answer is ground with a term
- * ATrie+ANode and otherwise ATrie+Wrapper
+ * ATrie+ANode and otherwise ATrie+Wrapper.  Wrapper is Skeleton/ModeArgs
+ * for moded tables.
  */
 
 typedef struct
 { term_t atrie;
+  term_t skeleton;			/* Skeleton for moded tables or 0 */
 } update_dl_ctx;
 
 #define answer_update_delay_list(wrapper, answer, vctx) \
@@ -8813,6 +8815,13 @@ answer_update_delay_list(DECL_LD term_t wrapper, trie_node *answer, void *vctx)
   if ( answer_is_conditional(answer) )
   { Word p;
 
+    if ( ctx->skeleton && !is_ground_trie_node(answer) )
+    { term_t tmp = PL_new_term_ref();
+
+      if ( !PL_cons_functor(tmp, FUNCTOR_divide2, ctx->skeleton, wrapper) )
+	return false;
+      wrapper = tmp;
+    }
     if ( !ensureStackSpace(10, 2) )
       return false;
     p = valTermRef(ctx->atrie);
@@ -8830,7 +8839,8 @@ PRED_IMPL("$tbl_answer_update_dl", 2, tbl_answer_update_dl,
 	  PL_FA_NONDETERMINISTIC)
 { update_dl_ctx ctx;
 
-  ctx.atrie = A1;
+  ctx.atrie    = A1;
+  ctx.skeleton = 0;
 
   return trie_gen(A1, 0, A2, 0, A2, answer_update_delay_list, &ctx, PL__ctx);
 }
@@ -8858,7 +8868,8 @@ PRED_IMPL("$tbl_answer_update_dl", 3, tbl_answer_update_dl,
     if ( rc == true )
     { update_dl_ctx ctx;
 
-      ctx.atrie = A1;
+      ctx.atrie    = A1;
+      ctx.skeleton = A2;
       return trie_gen_raw(trie, root, A3, 0, A3,
 			  answer_update_delay_list, &ctx, PL__ctx);
     } else

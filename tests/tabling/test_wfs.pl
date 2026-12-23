@@ -42,7 +42,8 @@
 
 test_wfs :-
     run_tests([ wfs_delays,
-		wfs_dwin
+		wfs_dwin,
+		wfs_moded
 	      ]).
 
 :- begin_tests(wfs_delays).
@@ -126,6 +127,32 @@ move(0,1).
 move(0,0).
 
 :- end_tests(wfs_dwin).
+
+
+:- begin_tests(wfs_moded).
+
+%   Undefined answers of a moded table that are not ground
+
+:- table ma/2, mm(_,min), mq/1.
+
+ma(X,Y) :- member(X-Y, [1-3,f(_)-4]), undefined.
+mm(X,Y) :- ma(X,Y).
+mq(X)   :- mm(X,_).
+
+test(not_ground, Xs =@= [1-false,f(_)-false]) :-
+    findall(X-B, ( call_delays(mq(X), D),
+                   (D == true -> B = true ; B = false) ), Xs0),
+    sort(Xs0, Xs).
+test(residual, C =@= [ (mq(f(X)):-mm(f(X),4)),
+                       (mm(f(X),4):-ma(f(X),4)),
+                       (ma(f(X),4):-undefined)
+                     ]) :-
+    findall(X0-C0, call_residual_program(mq(X0), C0), Pairs),
+    member(X1-C, Pairs),
+    X1 = f(_),
+    !.
+
+:- end_tests(wfs_moded).
 
 
 % Use imported definitions to test qualification
