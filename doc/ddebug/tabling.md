@@ -1,8 +1,8 @@
 # Explaining answers of tabled predicates
 
-Status: proposal, 2026-12-23.  Nothing is implemented.  Elaborates
-[data collection](data-collection.md#tabling-and-wfs) and replaces its
-section on stamps where they differ.
+Status: step 1 has started: `table_proof/3` in `library(prolog_proof)`.  The
+remainder is a proposal.  Elaborates
+[data collection](data-collection.md#tabling-and-wfs) and replaces its stamps.
 
 Tabled goals are now leaves of a proof.  We want to open them:
 
@@ -36,107 +36,160 @@ These are circular.  In the second example each step is fine by itself.  When
 the user opens `b(1)` it is too late: we should have explained `a(1)` by its
 fact.  So we need to know in which **order** answers were found.
 
-|  | Record | Regenerate, with order |
-|--|--------|------------------------|
-| Circular proofs | impossible: only the first derivation of an answer is kept, and it uses answers that existed | avoided by only using older answers |
-| Which proof | the one that happened | the first one found, may be another |
-| Suspension | the open part of the proof must be saved with each continuation and restored for each answer | not involved: completed tables do not suspend |
-| Side effects in clauses | not repeated | repeated, subject to `replay_hazard/2` |
-| Memory for each answer | 384 bytes (`path/2`), 1,544 (`fib/2`), on 40-79 for the answer itself | 4 bytes, which are now padding |
-| Work for each question | none | at most evaluating the clauses of one variant |
-| Answer subsumption | the values that were used | open: a premise may have been improved later |
+## Order from the answer tries
 
-The memory was measured as term size on the global stack; records are more
-compact.
+Answer tries preserve the order in which answers were added, also if they are
+compiled.  This is not enough:
 
-## Proposal
+  - It is the order for each *node*.  Adding `a-1, b-1, a-2` gives
+    `a-1, a-2, b-1`.
+  - It says nothing about answers in different tables, such as `a/1` and
+    `b/1` above.
+  - Moded answers are updated in place.  In `sp(_,_,min)`, `sp(1,2,2)` is
+    based on `sp(1,3,1)`, but comes before it.
 
-Regenerate, using order.  Users look at tens of answers out of possibly
-millions.  Recording pays for all of them and needs the most delicate part of
-the kernel, continuations, to know about proofs.  A proof that was made can
-be stored with the table, so we find the same one next time.
+## Links from continuations
 
-If regenerating turns out to be too slow or too often blocked by side
-effects, recording can be added behind the same interface.
+Tabling suspends a goal that calls an incomplete table and saves its
+continuation (*suspension*) with that table.  Completion takes a suspension
+and an answer of the table and runs the continuation.  This either adds an
+answer or suspends again on the next tabled goal.  So we know the pair
+
+    (suspension, answer)
+
+that led to each new answer *and* to each new suspension.  Following these
+links back from an answer gives all answers from incomplete tables that were
+used, in the order of the calls.
+
+  - The proof is the first one found.  It cannot be circular, as a pair only
+    has an answer that already exists.
+  - Goals that called a *completed* table are not in the links.  They need
+    not be: that table does not depend on ours.
+  - We need no continuation to follow the links, only the source table, the
+    answer and the previous pair.  That is a few words for each answer and
+    each suspension.
+
+Prototype: `delim/4` and `completion_step/1` were redefined in Prolog to
+remember the pairs.  Results, for edges 1-2, 2-2, 2-3 and 3-1:
+
+| Program | Links |
+|---------|-------|
+| `path(X,Y) :- path(X,Z), e(Z,Y)` | `path(1,2)`: none; `path(1,3)`: `path(1,2)`; `path(1,1)`: `path(1,3)` |
+| `dd(X,Y) :- dd(X,Z), dd(Z,Y)` | `dd(1,3)`: `dd(1,2), dd(2,3)` |
+| `o(X,Y) :- o(Y,X)` | `o(2,a)`: `o(a,2)`; `o(a,2)`: none |
+| `a(X) :- b(X).  a(1).  b(X) :- a(X)` | `a(1)`: none; `b(1)`: `a(1)` |
+| `w(X) :- mv(X,Y), tnot(w(Y))` | `w(1)`: `tnot(w(2))` |
+
+Running the continuations *afterwards*, as monotonic tabling can do, does not
+give this.  From the saved continuations of a monotonic `m/2`, `m(1,2)`
+leads to `m(1,2)`: circular again.  It also only shows the goals after the
+tabled call.  The value is in the link, made when the answer was added.
+
+## Alternatives
+
+| | Proof with each answer | Stamp for each answer | Links |
+|--|--|--|--|
+| Circular proofs | impossible | avoided by using older answers | impossible |
+| Which proof | first | any | first, except for choices between other goals |
+| Suspension | save the open proof with each continuation | not involved | a link to the previous pair |
+| Memory for each answer | 384 bytes (`path/2`), 1,544 (`fib/2`), as term | 4 bytes | a few words |
+| Side effects in clauses | not repeated | repeated, subject to `replay_hazard/2` | same |
+| Work for each question | none | run the clauses for a variant, trying all older answers | run the clauses, where each tabled call has one answer |
+
+**Proposal**: links, and create the proof from them by running the clauses
+when the user asks.  Such a proof can be stored with the table.
 
 ## Steps
 
-### 0. Know the table
-
-A leaf holds the goal *after* it was answered: `path(1,2)`, while the table is
-for `path(1,_)`.  There may also be a table for `path(1,2)`, with another
-history.  The leaf must therefore refer to its table.  The field for the clause
-is not used for leaves.
-
 ### 1. Memoizing
 
-`table_proof/3` from completed tables, for programs without recursion through
-tables, and the same for "why is this not an answer": record a search of the
-clauses.  This works today:
+(*done*) `table_proof(+Table, ?Answer, -Proof)` runs the clauses again, using
+the completed tables.  It avoids the answer itself as premise, but proofs of
+tables that depend on each other can be circular if one follows them.  It
+refuses undefined answers and incomplete tables.
 
-    path(1,A), edge(A,9)  [failed]
-      path(1,_)  => path(1,2), path(1,3), path(1,1)
-      edge(2,9) [failed]  edge(3,9) [failed]  edge(1,9) [failed]
+It runs the clauses for the *variant* and compares the answer afterwards.
+Running them for the answer calls other variants, which creates tables that
+the program did not make.
 
-Points to deal with:
+To do:
 
-  - Run the clauses for the *variant* and compare with the answer
-    afterwards.  Running them for the answer calls other variants, which
-    creates tables that the program did not make.
-  - Detect that a proof depends on itself and say so, until step 2.
-  - Tables that were changed or abolished, and data that changed since.
-  - `ddebug/1`, sessions and the MCP tools follow if the leaves get children.
+  - Side effects: we have no recorded hazards for a table, so the clauses are
+    run without checking `replay_hazard/2`.
+  - A leaf holds the goal after it was answered, `path(1,2)`, while the table
+    is for `path(1,_)`.  It must refer to its table.  The field for the
+    clause is not used for leaves.
+  - Why is this *not* an answer: `record_search/3` on the clauses.
+  - Leaves get children in `library(prolog_diagnose)`, such that `ddebug/1`
+    and the MCP tools can open them.
+  - `record_proof/3` must tell that an answer is undefined.  Now `win(4)`
+    below is shown as proved.
 
 ### 2. Recursion
 
-Give each answer a 32 bit stamp when it is added.  While regenerating the
-proof of an answer, tabled goals only return answers with a lower stamp.
-
-  - The stamp needs the nodes of the answer trie.  These are discarded after
-    compiling an answer trie, and restoring them does not restore stamps.  So
-    we need a flag that keeps the nodes.
-  - Tables made without the flag must be evaluated again.  Abolishing a single
-    table is not enough: other tables that were completed with it still
-    have answers derived from it, which brings the circular proofs back.
-    Either abolish all tables or, better, evaluate in a separate, empty set
-    of tables.  Then the tables of the program are not touched and we only
-    evaluate what the goal needs.  To be verified; the private tables of a
-    thread are reached through one pointer.  Shared tables are different.
-  - *False* answers need no order: "depends only on itself" is a valid reason
-    for being false.
+  - Store the links.  Tables of the program do not have them, so we must
+    evaluate the goal again.
+  - Do this in an **engine**.  It has its own private tables, so it starts
+    without tables and leaves those of the program alone (verified).  Links
+    are enabled for this engine only.  It lives as long as the session, as it
+    holds the tables.
+  - Restrictions of an engine: it does not see thread-local clauses, global
+    variables, nor uncommitted changes of a transaction or snapshot of its
+    creator.  Shared tables are shared with the engine, so these need another
+    solution.
+  - Run the clauses with the links: calls to tables of the same component get
+    the answer from the link.
 
 ### 3. tnot/1
 
-`tnot(G)` is true because G is false, so its explanation is a search, as in
-step 1.  In a proof it is a leaf that opens as a search node; in a search,
-`tnot(G)` that failed opens as a proof of G.
+`tnot(G)` is true because G is false, so its explanation is a search.  In a
+proof it is a leaf that opens as a search node; in a search, `tnot(G)` that
+failed opens as a proof of G.
 
-Order matters here as well: "p is true as q is false" and "q is false as p is
-true" explains nothing.  The stamp for q must be the moment it is *found* to be
-false.  That can be before its table is completed, if both are completed
-together.  This corrects data-collection.md, which uses completion.
+A link through `tnot/1` has a table but no answer.  False answers need no
+order among themselves: "depends only on itself" is a valid reason.
 
 ### 4. Well-founded semantics
 
-Three truth values, hence three explanations:
-
 | Truth | Explanation |
 |-------|-------------|
-| true  | as above.  The stamp is set when the answer becomes unconditional, which may be after it was added |
+| true  | as above |
 | false | as above, where each clause has a false goal |
 | undefined | for each clause no false goal and at least one undefined goal |
 
-The conditions are available: `call_residual_program/2` gives for `win(4)`
+An answer may be added with conditions and become true by simplification.  It
+can have several sets of conditions, each from its own pair.  So links belong
+to the set of conditions, and we keep the link of the set that became true.
+
+The conditions of undefined answers are available: `call_residual_program/2`
+gives for `win(4)`
 
     win(4) :- tnot win(5).
     win(5) :- tnot win(4).
     win(5) :- tnot win(6).
     win(6) :- tnot win(5).
 
-Asking questions needs a third verdict.  The user expects true, false or
-undefined; a goal is wrong if its truth value is not the expected one.  Now
-`record_proof/3` does not tell that `win(4)` is undefined.  That must be
-fixed first, as it presents an undefined answer as proved.
+Asking questions needs a third verdict: the user expects true, false or
+undefined and a goal is wrong if its truth value is not the expected one.
+
+### 5. Moded tabling
+
+There are two kinds.
+
+  - *Selecting* (`min`, `max`, `first`, `last`, `po`): the answer comes from
+    one derivation.  `table_proof/3` works: `sp(1,2,2)` is explained by
+    `sp(1,3,1), w(3,2,1)`.  The link is replaced if the value is updated.  Zero
+    weights give circular proofs, as for normal tables.
+  - *Combining* (`sum`, most uses of `lattice`): the answer comes from several
+    derivations.  `cnt(1,6)` is the sum of `5` and `1`; no clause gives 6.
+    The explanation is the list of all derivations that changed the value.
+    So here we must keep all links.
+
+A premise may be updated after it was used.  If this does not change our
+answer, the link refers to a value that is no longer in the table.  Either the
+link holds the value or the proof uses the new one.  Open.
+
+A missing answer becomes "is there a better value?".
 
 ## Tests
 
@@ -149,8 +202,3 @@ Then seed bugs by mutation, as we did for normal programs.
 Shared tables that are completed by another thread, monotonic tabling, and
 incremental tables that are re-evaluated (an answer that is kept needs a new
 stamp).
-
-## To decide
-
-  1. Regenerate or record?
-  2. Evaluate again in separate tables or abolish?

@@ -18,6 +18,7 @@ Currently a tabled goal is a leaf: we can judge it, but not look inside.
   2. Recursion: find a proof that is not circular.
   3. `tnot/1`.
   4. Undefined answers (WFS).
+  5. Moded tabling.
 
 Design: [tabling](tabling.md).  This is
 mostly kernel work and independent of B-D.
