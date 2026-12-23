@@ -385,7 +385,7 @@ subdirectory will be created if it does not exist.
 Disable handling of signals.  Often used if SWI-Prolog is embedded in
 another application on Unix systems.
 .TP
-.BR \-\-sigalert= "SIG"
+.BR \-\-sigalert= "SIG,..."
 Use signal
 .I SIG
 (a number or a name such as
@@ -394,6 +394,12 @@ for unblocking system calls.  Default is
 .BR SIGUSR2 "."
 Using 0 disables installing a signal handler, delaying the delivery
 of thread signals until the blocking system call completes.
+If multiple signals are specified, use the first that is supported by
+the platform.  For example,
+.B \-\-sigalert=urg,0
+uses
+.B SIGURG
+if this signal exists and no signal otherwise.
 .TP
 .BR \-\-threads [=bool]
 Disable creating threads in the multi-threaded version.  This notably
