@@ -1,6 +1,6 @@
 # Explaining answers of tabled predicates
 
-Status: steps 1 and 2 are done, including `ddebug/1`.  The remainder is a
+Status: steps 1 to 3 are done, including `ddebug/1`.  The remainder is a
 proposal.  Elaborates
 [data collection](data-collection.md#tabling-and-wfs) and replaces its stamps.
 
@@ -153,7 +153,7 @@ premises of an answer.
   - *Cost.*  Not enabled: < 0.1% more instructions (path, double recursion, fib,
     shortest path).  If enabled, answer tries are not discarded and
     intermediate tables are not dropped.
-  - Answers are numbered in the order in which they are added.
+  - Answers are numbered in the order in which they become true.
 
 `proof_tables(-Tables)` creates the **engine**, used with the option
 `tables(Tables)` of `proof_open/3` and `table_proof/4`.  `dd_session/3` does so
@@ -179,17 +179,47 @@ Restrictions:
     uncommitted changes of a transaction or snapshot of its creator.  Shared
     tables are shared with the engine, so they have no links unless the engine
     creates them.  See [engines](../engines.md).
-  - Links through `tnot/1` are recorded, but not used.
   - `dd_diagnose/4` needs the option `tables(Tables)`.  It has no default.
 
 ### 3. tnot/1
 
-`tnot(G)` is true because G is false, so its explanation is a search.  In a
-proof it is a leaf that opens as a search node; in a search, `tnot(G)` that
-failed opens as a proof of G.
+(*done*) `tnot(G)` is true because G is false, so its explanation is a search.
+Its only child is a node of kind `call` for G.  It has no answers if `tnot(G)`
+is true, and shows why each clause fails.  If `tnot(G)` failed, G has an answer
+that opens as a proof.  `not_exists/1` is handled the same way.  See
+`search_negated/3` and `dd_children/3`.
 
-A link through `tnot/1` has a table but no answer.  False answers need no
-order among themselves: "depends only on itself" is a valid reason.
+Negation can make proofs circular as well:
+
+    win(X) :- move(X,Y), tnot(win(Y)).      with 1->2, 1->4, 2->1
+
+`win(1)` is true because `win(4)` is false.  Afterwards `win(2)` is false
+because `win(1)` is true.  Running the clauses with the completed tables first
+finds `tnot(win(2))`.  So we must also know *when* a goal became false:
+
+  - Within a component, `tnot(G)` first makes the answer conditional.  An answer
+    that becomes unconditional gets a new number and keeps its link.
+  - A table gets a number when we know that it is false:  if it has no answers
+    when we start simplifying the component, when its last answer is removed or
+    when it is completed.  See `'$tbl_false_serial'/2`.
+  - Tables that become false without an answer becoming true in between get the
+    same number, as they may depend on each other.
+  - Answer completion finds several false goals before it deletes their
+    answers.  With links, it deletes them in the order in which it derived that
+    they are false.
+  - All tabled goals of a proof, including `tnot(G)`, must have a lower number
+    than the answer.  This now also holds for the premises from the links: if
+    there are several sets of conditions the link may be of another set.  If
+    there is no such proof with these premises, any proof with lower numbers
+    is accepted.
+
+False answers need no order among themselves: "depends only on itself" is a
+valid reason.  A search may thus show the same goal again below itself.
+
+*Verified* on 21,000 random programs with positive and negative loops: each
+true goal has a clause with only lower numbers, and each clause of a false goal
+has a goal that is false for a reason with the same (positive goals) or a lower
+number.  `tests/tabling/test_table_links.pl` does this for 40 programs.
 
 ### 4. Well-founded semantics
 

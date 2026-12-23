@@ -2506,8 +2506,7 @@ answer_completion_guarded(AnswerTrie, Return, Propagated) :-
 
 delete_answers_for_failing_calls(Propagated) :-
     State = state(0),
-    (   subgoal_residual_trie(ASGF, ESGF),
-        \+ trie_gen(ESGF, _ETmp),
+    (   failing_call(ASGF),
         tdebug(trie_goal(ASGF, Goal0, _)),
         tdebug(trie_goal(ASGF, Goal, _0Return)),
         '$trie_gen_node'(ASGF, _0Return, ALeaf),
@@ -2519,6 +2518,42 @@ delete_answers_for_failing_calls(Propagated) :-
 	fail
     ;   arg(1, State, Propagated)
     ).
+
+%   If we remember why answers are true (see '$tbl_links'/2) we must delete
+%   the answers in the order in which we know that the calls fail.
+
+failing_call(ASGF) :-
+    '$tbl_links'(true, true),
+    !,
+    findall(Serial-ASGF0,
+            ( subgoal_residual_trie(ASGF0, ESGF),
+              '$tbl_false_serial'(ESGF, Serial)
+            ), Pairs),
+    keysort(Pairs, Sorted),
+    failing_call(Sorted, ASGF).
+failing_call(ASGF) :-
+    subgoal_residual_trie(ASGF, ESGF),
+    \+ trie_gen(ESGF, _ETmp).
+
+failing_call([Serial-ASGF0|T0], ASGF) :-
+    same_serial(T0, Serial, Same, T),
+    '$tbl_set_false'(ASGF0),
+    set_false(Same),
+    (   ASGF = ASGF0
+    ;   '$member'(ASGF, Same)
+    ;   failing_call(T, ASGF)
+    ).
+
+same_serial([Serial-ASGF|T0], Serial, Same, T) :-
+    !,
+    Same = [ASGF|Same1],
+    same_serial(T0, Serial, Same1, T).
+same_serial(T, _, [], T).
+
+set_false([]).
+set_false([ASGF|T]) :-
+    '$tbl_set_false'(ASGF),
+    set_false(T).
 
 mark_succeeding_calls_as_answer_completed :-
     (   subgoal_residual_trie(ASGF, _ESGF),

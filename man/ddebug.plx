@@ -236,7 +236,9 @@ See \chapref{tabling}.  Going to a tabled goal runs its clauses again, using
 the answers in the completed tables.  If tables depend on themselves or on
 each other, the goal is explained using answers that were found before it.
 This requires evaluating the goal once more, which is done in an engine using
-its own tables (see \predref{proof_tables}{1}). Goals that are undefined
+its own tables (see \predref{proof_tables}{1}).
+Going to \term{tnot}{Goal} or \term{not_exists}{Goal} shows the call to
+\arg{Goal}, i.e., why it has no answers. Goals that are undefined
 according to the well-founded semantics are reported, but not explained.
 This also holds for answers that combine several results, such as those of
 the mode \const{sum}.

@@ -181,6 +181,9 @@ typedef struct
 #define	link_suspension(susp, dep)			LDFUNC(link_suspension, susp, dep)
 #define	link_work(wl, sp, an, answer, target)		LDFUNC(link_work, wl, sp, an, answer, target)
 #define	unlink_work(link)				LDFUNC(unlink_work, link)
+#define	link_true(node)					LDFUNC(link_true, node)
+#define	link_false(atrie)				LDFUNC(link_false, atrie)
+#define	link_fresh(atrie)				LDFUNC(link_fresh, atrie)
 #define	claim_answer_table(atrie, clrefp, flags)	LDFUNC(claim_answer_table, atrie, clrefp, flags)
 #define	table_status_reeval_wait(atrie)			LDFUNC(table_status_reeval_wait, atrie)
 #define	tripwire_answers_for_subgoal(wl)		LDFUNC(tripwire_answers_for_subgoal, wl)
@@ -258,6 +261,9 @@ static bool	link_suspension(record_t susp, term_t dependency);
 static size_t	link_work(worklist *wl, const suspension *sp,
 			  trie_node *an, term_t answer, term_t target);
 static void	unlink_work(size_t link);
+static void	link_true(trie_node *node);
+static void	link_false(trie *atrie);
+static void	link_fresh(trie *atrie);
 static void	clear_links(PL_local_data_t *ld);
 static void	free_links(PL_local_data_t *ld);
 #ifdef O_PLMT
@@ -2610,7 +2616,8 @@ static void print_delay(const char *msg, trie_node *variant, trie_node *answer);
 
 static bool
 make_answer_unconditional(spf_agenda *agenda, trie_node *answer)
-{ delay_info *di = node_delayinfo(answer);
+{ GET_LD
+  delay_info *di = node_delayinfo(answer);
 
   if ( DL_IS_DELAY_LIST(di) )
   { trie *at = value_trie(di->variant->value);
@@ -2621,6 +2628,8 @@ make_answer_unconditional(spf_agenda *agenda, trie_node *answer)
 	  print_delay("   Making answer unconditional", di->variant, answer));
 
     destroy_delay_info(at, answer, true);
+    if ( unlikely(LD->tabling.links != NULL) )
+      link_true(answer);
     agenda->done++;
     wl->undefined--;
     wl->has_answers = true;
@@ -2840,7 +2849,12 @@ destroy the answer), so we re-examine the buffer after each step.
 static bool
 propagate_result(spf_agenda *agenda,
 		 worklist *wl, trie_node *panswer, int result)
-{ size_t i = 0;
+{ GET_LD
+  size_t i = 0;
+
+  if ( unlikely(LD->tabling.links != NULL) && !result &&
+       !(wl->has_answers || wl->undefined) ) /* see propagate_to_answer() */
+    link_false(wl->table);
 
   DEBUG(MSG_TABLING_SIMPLIFY,
 	{ print_delay(result ? "Propagating true" : "Propagating false",
@@ -2933,6 +2947,14 @@ simplify_component(tbl_component *scc)
 	  Sdprintf("Simplifying SCC %zd; leader = ", pointerToInt(scc));
 	  PL_write_term(Serror, t, 999, PL_WRT_NEWLINE);
 	});
+
+  GET_LD
+  if ( unlikely(LD->tabling.links != NULL) )
+  { for(wlp = wlp0; wlp < top; wlp++)	/* these are false before we start */
+    { if ( table_has_no_answers((*wlp)->table) )
+	link_false((*wlp)->table);
+    }
+  }
 
   init_spf_agenda(&agenda);
 
@@ -5161,6 +5183,8 @@ complete_worklist(DECL_LD worklist *wl, int destroy)
 
   if ( tt_has_modified_dependencies(atrie) )
     tt_add_table(atrie, TT_TBL_INVALIDATE);
+  if ( unlikely(LD->tabling.links != NULL) && table_has_no_answers(atrie) )
+    link_false(atrie);
 
   if ( destroy )
   { free_worklist(wl);
@@ -5649,6 +5673,8 @@ tbl_add_worklist(trie *atrie, tbl_component *scc)
   wl->component = scc;
   add_global_worklist(wl);
   add_newly_created_worklist(wl);
+  if ( unlikely(LD->tabling.links != NULL) )
+    link_fresh(atrie);
   clear(atrie, TRIE_COMPLETE);
 
   return wl;
@@ -15150,6 +15176,14 @@ Answers and suspensions refer to a link by its index+1, where 0 means none.
 The keys of the hash tables are not dereferenced and may be dangling. New
 answers and suspensions always update the table, so reusing an address is
 safe.  A link holds a copy of the answer because moded answers are replaced.
+
+Answers have a serial number that tells when they became true.  A conditional
+answer gets a new one, but keeps its link, if it becomes unconditional.  Tables
+without answers have one as well, telling when we knew that the goal is false:
+if we start simplifying the component, if its last answer is removed or when the
+table is completed.  So, an answer can be explained from goals that have a
+lower number.  Tables that become false without an answer becoming true in
+between have the same number.  They may depend on each other.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 typedef struct tbl_link
@@ -15165,6 +15199,8 @@ typedef struct tbl_links
   buffer	answers;		/* Serial --> link */
   TablePW	answer_serial;		/* trie_node* --> serial+1 */
   TablePW	suspension_link;	/* record_t --> link+1 */
+  TablePW	false_serial;		/* trie* --> serial+1 */
+  size_t	last_false;		/* Last serial+1 for a false table */
 } tbl_links;
 
 static inline tbl_link *
@@ -15185,6 +15221,8 @@ init_links(tbl_links *ls)
   initBuffer(&ls->answers);
   ls->answer_serial   = newHTablePW(256);
   ls->suspension_link = newHTablePW(256);
+  ls->false_serial    = newHTablePW(256);
+  ls->last_false      = 0;
 }
 
 static void
@@ -15198,6 +15236,7 @@ discard_links(tbl_links *ls)
   discardBuffer(&ls->answers);
   destroyHTablePW(ls->answer_serial);
   destroyHTablePW(ls->suspension_link);
+  destroyHTablePW(ls->false_serial);
 }
 
 static void
@@ -15249,6 +15288,43 @@ link_answer(DECL_LD worklist *wl, trie_node *node)
   addBuffer(&ls->answers, link, size_t);
   updateHTablePW(ls->answer_serial, node,
 		 entriesBuffer(&ls->answers, size_t));
+}
+
+static void
+link_true(DECL_LD trie_node *node)
+{ tbl_links *ls = LD->tabling.links;
+  word serial = lookupHTablePW(ls->answer_serial, node);
+  size_t link = serial ? fetchBuffer(&ls->answers, serial-1, size_t) : 0;
+
+  addBuffer(&ls->answers, link, size_t);
+  updateHTablePW(ls->answer_serial, node,
+		 entriesBuffer(&ls->answers, size_t));
+}
+
+static void
+link_false(DECL_LD trie *atrie)
+{ tbl_links *ls = LD->tabling.links;
+
+  if ( !lookupHTablePW(ls->false_serial, atrie) )
+  { if ( ls->last_false == 0 ||
+	 ls->last_false != entriesBuffer(&ls->answers, size_t) )
+    { size_t link = 0;
+
+      addBuffer(&ls->answers, link, size_t);
+      ls->last_false = entriesBuffer(&ls->answers, size_t);
+    }
+    addNewHTablePW(ls->false_serial, atrie, ls->last_false);
+  }
+}
+
+/* We start evaluating atrie. This may be a new trie at the same address */
+
+static void
+link_fresh(DECL_LD trie *atrie)
+{ tbl_links *ls = LD->tabling.links;
+
+  if ( lookupHTablePW(ls->false_serial, atrie) )
+    deleteHTablePW(ls->false_serial, atrie);
 }
 
 /* `dependency` is the dependency/5 term that is recorded as `susp` */
@@ -15331,6 +15407,7 @@ unlink_work(DECL_LD size_t link)
  *
  * Query or set whether we maintain links for the tables that are created
  * by this thread or engine.  Setting this to `false` discards the links.
+ * '$tbl_links'(true, true) succeeds if links are maintained.
  */
 
 static
@@ -15355,10 +15432,47 @@ PRED_IMPL("$tbl_links", 2, tbl_links, 0)
   return true;
 }
 
+/** '$tbl_false_serial'(+Trie, -Serial) is semidet.
+ *
+ * True when Trie has no answers.  Serial is comparable to the serial numbers
+ * of '$tbl_answer_link'/4 and tells when this was known.
+ */
+
+static
+PRED_IMPL("$tbl_false_serial", 2, tbl_false_serial, 0)
+{ PRED_LD
+  tbl_links *ls = LD->tabling.links;
+  trie *atrie;
+  word serial;
+
+  return ( ls && get_trie(A1, &atrie) &&
+	   (serial=lookupHTablePW(ls->false_serial, atrie)) &&
+	   PL_unify_uint64(A2, serial) );
+}
+
+/** '$tbl_set_false'(+Trie) is det.
+ *
+ * Answer completion found that Trie will have no answers.  Called for all
+ * tables that depend on each other before deleting their answers.
+ */
+
+static
+PRED_IMPL("$tbl_set_false", 1, tbl_set_false, 0)
+{ PRED_LD
+  trie *atrie;
+
+  if ( !get_trie(A1, &atrie) )
+    return false;
+  if ( LD->tabling.links )
+    link_false(atrie);
+
+  return true;
+}
+
 /** '$tbl_answer_link'(+Trie, +Skeleton, -Serial, -Premises) is semidet.
  *
  * Skeleton is an answer of Trie, using Ret/ModedArgs if Trie is moded.
- * Serial numbers the answers in the order in which they were added.  Premises
+ * Serial numbers the answers in the order in which they became true.  Premises
  * is a list of the answers of incomplete tables used to derive this answer, in
  * the order in which they were used.  Each premise is `answer(Trie,Skeleton)`
  * or `tnot(Trie)`.  Fails if the answer or its links are not known.
@@ -15432,6 +15546,8 @@ BeginPredDefs(tabling)
   PRED_DEF("$tbl_sync_wanted",		0, tbl_sync_wanted,	     0)
 #endif
   PRED_DEF("$tbl_links",		2, tbl_links,		     0)
+  PRED_DEF("$tbl_false_serial",		2, tbl_false_serial,	     0)
+  PRED_DEF("$tbl_set_false",		1, tbl_set_false,	     0)
   PRED_DEF("$tbl_answer_link",		4, tbl_answer_link,	     0)
   PRED_DEF("$tbl_pop_worklist",		2, tbl_pop_worklist,	     0)
   PRED_DEF("$tbl_wkl_add_answer",	4, tbl_wkl_add_answer,	     0)

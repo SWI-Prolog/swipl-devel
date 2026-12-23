@@ -86,11 +86,13 @@ or in one of the goals before it.
 :- autoload(library(prolog_clause), [clause_info/5]).
 :- autoload(library(prolog_proof),
             [ proof_goal/2, proof_children/3, proof_open/3, proof_leaf/2,
+              negated_goal/2,
               proof_clause/2,
               proof_call_pc/3, proof_property/2
             ]).
 :- autoload(library(prolog_proof_search),
             [ search_goal/2, search_children/3, search_open/3,
+              search_negated/3,
               answer_children/3,
               answer_call/2, answer_clause/2, search_call_pc/3,
               search_property/2
@@ -139,12 +141,21 @@ dd_goal(_, Node, Goal) :-
 %   Children are the nodes that Node depends on.  They have the same kind
 %   as Node, except for the answers of tabled goals, which have proofs as
 %   children.  Tabled goals are opened unless the option expand(false) is
-%   given.  Options and errors are the same as for proof_children/3.
+%   given.  The only child of tnot(Goal) and not_exists(Goal) is a node of
+%   kind `call` for Goal, unless expand(false) is given. It has no answers
+%   if the negation is true.  Options and errors are the same as for proof_children/3.
 %   Children is `[]` for tabled goals that cannot be opened.  See dd_open_tabled/4.
 
 dd_children(Node, Children) :-
     dd_children(Node, Children, []).
 
+dd_children(Node, Children, Options) :-
+    option(expand(true), Options, true),
+    dd_goal(Node, Goal),
+    negated_goal(Goal, Negated),
+    !,
+    search_negated(Negated, Call, Options),
+    Children = [Call].
 dd_children(Node, Children, Options) :-
     (   option(expand(true), Options, true)
     ->  dd_open_tabled(Node, Open, _, Options)

@@ -51,6 +51,7 @@
             print_proof/1,              % +Proof
             print_proof/2,              % +Proof, +Options
                                         % Shared with prolog_proof_search
+            negated_goal/2,             % +Goal0, -Goal
             proof_leaf/2,               % +Goal, -Proof
             proof_root/3,               % +MaxNodes, +Search, -Root
             proof_info_property/4       % ?Property, +Info, +Id, +Calls
@@ -96,7 +97,7 @@ these.
 */
 
 
-:- autoload(library(apply), [convlist/3]).
+:- autoload(library(apply), [maplist/2, maplist/3]).
 :- autoload(library(lists), [member/2, memberchk/2, subtract/3]).
 :- autoload(library(wfs), [call_delays/2]).
 :- autoload(library(option), [option/2, option/3]).
@@ -502,10 +503,12 @@ candidate_table(M:Goal, Table) :-
 answer_proof(Variant, Answer, Proof, Options) :-
     option(tables(Tables), Options),
     ask_tables(Tables, explain(Variant, Answer), link(Linked, Serial, Premises)),
+    member(Required, [Premises, []]),
     replay(Answer, [],
            ( implementation_proof(Linked, Answer, Proof, Options),
              tabled_goals(Proof, Goals, Options),
-             linked(Goals, Premises, Serial, Tables)
+             linked(Goals, Required),
+             maplist(older(Serial, Tables), Goals)
            ), Options),
     !.
 answer_proof(Variant, Answer, Proof, Options) :-
@@ -546,31 +549,54 @@ circular(Proof, Answer, Options) :-
 tabled_goals(Proof, Goals, Options) :-
     findall(Goal, tabled_goal(Proof, Goal, Options), Goals).
 
-%   Goal is a tabled goal used by Proof.  Enumerates in the order in which
-%   they were called.
+%   Goal is a tabled goal or tnot(TabledGoal) used by Proof.  Enumerates in
+%   the order in which they were called.
 
 tabled_goal(Proof, Goal, Options) :-
     proof_children(Proof, Children, Options),
     member(Child, Children),
+    proof_goal(Child, Goal0),
     (   proof_property(Child, tabled)
-    ->  proof_goal(Child, Goal)
+    ->  Goal = Goal0
+    ;   negated_goal(Goal0, Negated)
+    ->  Goal = tnot(Negated)
     ;   tabled_goal(Child, Goal, Options)
     ).
 
-%   linked(+Goals, +Premises, +Serial, +Tables) is semidet.
+%   negated_goal(+Goal, -Negated) is semidet.
+%
+%   Goal is true because the qualified goal Negated is false.  Not a PlDoc
+%   comment as this is only exported for library(prolog_diagnose).
+
+negated_goal(M:Goal0, Negated) :-
+    callable(Goal0),
+    (   Goal0 = tnot(Goal)
+    ;   Goal0 = not_exists(Goal)
+    ),
+    !,
+    strip_module(M:Goal, M1, Plain),
+    Negated = M1:Plain.
+
+%   linked(+Goals, +Premises) is semidet.
 %
 %   True when the tabled goals Goals include Premises, in this order.  Other
-%   goals called a complete table.  We verify that these answers are older
-%   than the one we explain, i.e., have a lower serial number.
+%   goals called a complete table.
 
-linked([], Premises, _, _) =>
-    Premises == [].
-linked([G|T], [P|PT], Serial, Tables), G =@= P =>
-    linked(T, PT, Serial, Tables).
-linked([G|T], Premises, Serial, Tables) =>
-    ask_tables(Tables, serial(G), serial(Older)),
-    Older < Serial,
-    linked(T, Premises, Serial, Tables).
+linked(_, []) =>
+    true.
+linked([G|T], [P|PT]), G =@= P =>
+    linked(T, PT).
+linked([_|T], Premises) =>
+    linked(T, Premises).
+linked([], _) =>
+    fail.
+
+%   True when we knew that Goal is true before the answer with number Serial.
+%   This ensures that following the proofs of the goals always ends.
+
+older(Serial, Tables, Goal) :-
+    ask_tables(Tables, serial(Goal), serial(Older)),
+    Older < Serial.
 
 
                 /*******************************
@@ -618,15 +644,21 @@ table_server(Reply) :-
 %   Evaluating Variant may already have been done to explain a goal that
 %   depends on it.
 
-serve(explain(Variant, Answer), link(Linked, Serial, Premises)) :-
+serve(explain(Variant, Answer), Reply) =>
+    Reply = link(Linked, Serial, Premises),
     (   answer_link(Answer, Linked, Serial, Links)
     ->  true
     ;   copy_term(Variant, Goal),
         discard_output(snapshot(forall(Goal, true))),
         answer_link(Answer, Linked, Serial, Links)
     ),
-    convlist(link_goal, Links, Premises).
-serve(serial(Answer), serial(Serial)) :-
+    maplist(link_goal, Links, Premises).
+serve(serial(tnot(Goal)), Reply) =>
+    Reply = serial(Serial),
+    false_table(Goal, Table),
+    '$tbl_false_serial'(Table, Serial).
+serve(serial(Answer), Reply) =>
+    Reply = serial(Serial),
     answer_link(Answer, _, Serial, _).
 
 %   Several tables may have the answer.  Use the one that was the first to
@@ -653,9 +685,25 @@ answer_skeleton(Skeleton, Moded, Table, Key) :-
         '$tbl_answer'(Table, Skeleton, Moded, true)
     ).
 
-%   We do not (yet) use the links through tnot/1.
+%   Table used by tnot(Goal) or not_exists(Goal)
 
-link_goal(answer(Table, Key), Goal) :-
+false_table(Goal, Table) :-
+    '$get_predicate_attribute'(Goal, tabled, 1),
+    '$tnot_implementation'(Goal, Tabled),
+    current_table(Tabled, Table),
+    !.
+false_table(Goal, Table) :-
+    '$tnot_implementation'(system:tabled_call(Goal), Tabled),
+    current_table(Tabled, Table).
+
+link_goal(tnot(Table), Goal) =>
+    Goal = tnot(Negated),
+    table_goal(Table, Goal0, _, _),
+    (   Goal0 = _:tabled_call(Called)
+    ->  Negated = Called
+    ;   Negated = Goal0
+    ).
+link_goal(answer(Table, Key), Goal) =>
     table_goal(Table, Goal, Skeleton, Moded),
     (   no_modes(Moded)
     ->  Key = Skeleton

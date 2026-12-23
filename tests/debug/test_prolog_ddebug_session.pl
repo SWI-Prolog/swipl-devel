@@ -231,6 +231,7 @@ diagnose(question, S0, S) :-
 
 :- begin_tests(dd_tabled, [cleanup(abolish_all_tables)]).
 
+:- table tn_reach/2, tn_p/0, tn_q/0, tn_s/0.
 :- table tb_fib/2, tb_path/2, tb_p/1, tb_q/1, tb_win/1.
 
 tb_fib(0, 0).
@@ -262,6 +263,37 @@ tb_q(X) :- tb_p(X).
 tb_win(X) :- tb_move(X, Y), tnot(tb_win(Y)).
 tb_move(1, 2).
 tb_move(2, 1).
+
+tn_reach(X, Y) :- tn_e(X, Y).
+tn_reach(X, Y) :- tn_reach(X, Z), tn_e(Z, Y).
+tn_e(1, 2).
+tn_e(2, 1).                             % tn_e(2,3) is missing
+tn_e(3, 4).
+
+tn_unreachable(X, Y) :-
+    member(Y, [1,2,3]),
+    tnot(tn_reach(X, Y)).
+tn_no_way(X, Y) :-
+    not_exists(tn_reach(X, Y)).
+
+tn_p :- tnot(tn_q).                     % tn_q is false because tn_p is true
+tn_p :- tnot(tn_s).
+tn_q :- tnot(tn_p).
+tn_s :- tn_s.
+
+tn_oracle(Node, Verdict) :-
+    dd_goal(Node, _:Goal),
+    dd_kind(Node, Kind),
+    (   Kind == call, Goal = tn_e(2,_)
+    ->  Verdict = wrong                 % tn_e(2,3) must be true
+    ;   Kind == call, Goal = tn_reach(1,_)
+    ->  Verdict = wrong
+    ;   Verdict = correct
+    ).
+
+tb_child(Node, Child) :-
+    dd_children(Node, Children),
+    member(Child, Children).
 
 tb_fib_oracle(Node, Verdict) :-
     dd_goal(Node, _:Goal),
@@ -347,6 +379,35 @@ test(undefined, Why == explain(undefined)) :-
     tb_proof(tb_win(1), Node),
     dd_open_tabled(Node, Open, Why, []),
     assertion(Open == Node).
+
+test(tnot, Kind-Goal-Count == call-tn_reach(1,3)-0) :-
+    tb_proof(tn_unreachable(1,_), Node),
+    once(( tb_child(Node, TNot), dd_goal(TNot, _:tnot(_)) )),
+    dd_children(TNot, [Call]),
+    dd_kind(Call, Kind),
+    dd_goal(Call, _:Goal),
+    dd_property(Call, answer_count(Count)).
+test(tnot_failed, Goal-Count == tn_reach(1,2)-1) :-
+    tb_search(tn_unreachable(1,2), Node),
+    once(( tb_child(Node, TNot), dd_goal(TNot, _:tnot(_)) )),
+    dd_children(TNot, [Call]),
+    dd_goal(Call, _:Goal),
+    dd_property(Call, answer_count(Count)).
+test(not_exists, Goal =@= tn_reach(4,_)) :-
+    tb_proof(tn_no_way(4,_), Node),
+    dd_children(Node, [Not]),
+    dd_children(Not, [Call]),
+    dd_goal(Call, _:Goal).
+test(tnot_wrong, Kind-Goal =@= call-tn_e(2,_)) :-
+    tb_proof(tn_unreachable(1,_), Node),
+    dd_diagnose(Node, tn_oracle, bug(Sub), []),
+    dd_kind(Sub, Kind),
+    dd_goal(Sub, _:Goal).
+test(tnot_not_circular, Goals == [tnot(tn_s)]) :-
+    tb_proof(tn_p, Node),
+    dd_session(Node, [], S),
+    dd_current_children(S, Children),
+    findall(G, (member(C, Children), dd_goal(C, _:G)), Goals).
 
 :- end_tests(dd_tabled).
 

@@ -44,6 +44,7 @@
             search_children/2,          % +Call, -Calls
             search_children/3,          % +Call, -Calls, +Options
             search_open/3,              % +Call0, -Call, +Options
+            search_negated/3,           % +Goal, -Call, +Options
             search_before/2,            % +Call, -Answers
             answer_children/2,          % +Answer, -Answers
             answer_children/3,          % +Answer, -Answers, +Options
@@ -342,6 +343,16 @@ search_open(Call, Again, Options) :-
     copy_term(Goal, M:Plain),
     '$wrapped_implementation'(M:Plain, table, Implementation),
     search_again(M:Implementation, [], Again, Options).
+
+%!  search_negated(:Goal, -Call, +Options) is det.
+%
+%   Call is a call for Goal, where tnot(Goal) or not_exists(Goal) was called.
+%   It has no answers if the negation is true.  Goal is called  again, which
+%   uses its table if this still exists.
+
+search_negated(Goal, Call, Options) :-
+    copy_term(Goal, Copy),
+    search_again(Copy, [], Call, Options).
 
 %   Run the goal of a call again.  If we do not know that all answers were
 %   found, we must stop at the last one as finding the next may not
