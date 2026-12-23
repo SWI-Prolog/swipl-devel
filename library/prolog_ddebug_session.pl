@@ -89,14 +89,14 @@ of the clause.
 :- autoload(library(error), [must_be/2, existence_error/2]).
 :- autoload(library(lists), [last/2, member/2, nth1/3, reverse/2, append/3]).
 :- autoload(library(solution_sequences), [limit/2]).
-:- autoload(library(option), [option/3, select_option/4]).
+:- autoload(library(option), [option/2, option/3, select_option/4]).
 :- autoload(library(prolog_diagnose),
             [ dd_kind/2, dd_goal/2, dd_children/3, dd_open_tabled/4,
               dd_property/2,
               dd_start/2, dd_next_question/6, dd_location/2,
               dd_call_location/2, dd_bindings/2, dd_hides_goals/1
             ]).
-:- autoload(library(prolog_proof), [record_proof/3, replay/4]).
+:- autoload(library(prolog_proof), [record_proof/3, replay/4, proof_tables/1]).
 :- autoload(library(prolog_proof_search),
             [ record_search/3, proof_search/3, search_answers/2,
               answer_call/2
@@ -118,9 +118,15 @@ of the clause.
 %!  dd_session(+Node, +Options, -Session) is det.
 %
 %   Create a session, starting at Node.  Options are passed to
-%   dd_children/3.
+%   dd_children/3.  The default for tables(Tables) is a new handle, see
+%   proof_tables/1.
 
-dd_session(Node, Options, Session) :-
+dd_session(Node, Options0, Session) :-
+    (   option(tables(_), Options0)
+    ->  Options = Options0
+    ;   proof_tables(Tables),
+        Options = [tables(Tables)|Options0]
+    ),
     go([at(top,Node,1,1)],
        #{ path:[], children:[], judged:[], options:Options },
        Session).

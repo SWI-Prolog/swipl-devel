@@ -39,7 +39,7 @@
 :- use_module(library(debug), [assertion/1]).
 :- autoload(library(apply), [maplist/3]).
 :- autoload(library(aggregate), [aggregate_all/3]).
-:- autoload(library(lists), [numlist/3, member/2, append/3]).
+:- autoload(library(lists), [numlist/3, member/2, memberchk/2, append/3]).
 
 /** <module> Test recording proof trees
 
@@ -254,7 +254,7 @@ test(replay_different, error(permission_error(replay(different), goal, _))) :-
 :- begin_tests(proof_table, [cleanup(abolish_all_tables)]).
 
 :- table tfib/2, tpath/2, tsp(_,_,min), tsum(_,sum), tself/1, tu/0, tv/0,
-         tnq/1, tnr/1.
+         tnq/1, tnr/1, tdd/2, tma/1, tmb/1, tlog/1.
 
 tfib(0, 0).
 tfib(1, 1).
@@ -282,6 +282,27 @@ tsum(X, C) :- te(X, _, C).
 tself(X) :- tself(X).
 tself(1).
 
+tdd(X, Y) :- tdd(X, Z), tdd(Z, Y).
+tdd(X, Y) :- tde(X, Y).
+
+tde(1, 2).
+tde(2, 3).
+tde(3, 1).
+
+tma(X) :- tmb(X).
+tma(1).
+tmb(X) :- tma(X).
+
+:- dynamic tlogged/1.
+
+tlog(X) :-
+    thread_self(Me),
+    (   Me == main
+    ->  assertz(tlogged(main))
+    ;   assertz(tlogged(other))
+    ),
+    X = 1.
+
 tu :- tnot(tv).
 tv :- tnot(tu).
 
@@ -303,6 +324,41 @@ table_goals(Variant, Answer, Goals) :-
                  ->  true
                  ;   \+ predicate_property(G, built_in)
                  )
+               ), Goals).
+
+%   Used is a list holding, for each tabled goal in the full proof of
+%   Answer, the tabled goals it uses.  Fails if the proof is circular.
+
+linked_proof(Variant, Answer, Goals, Used) :-
+    abolish_all_tables,
+    forall(Variant, true),
+    current_table(Variant, Table),
+    proof_tables(Tables),
+    Options = [tables(Tables)],
+    once(table_proof(Table, _:Answer, Proof, Options)),
+    user_goals(Proof, Goals),
+    findall(Us, used(Proof, [], Options, Us), Used0),
+    sort(0, @=<, Used0, Used).
+
+used(Proof, Path, Options, Used) :-
+    proof_goal(Proof, Goal),
+    \+ memberchk(Goal, Path),
+    proof_open(Proof, Open, Options),
+    proof_children(Open, Children),
+    findall(C, (member(C, Children), proof_property(C, tabled)), Tabled),
+    (   findall(G, (member(C, Tabled), proof_goal(C, _:G)), Used)
+    ;   member(C, Tabled),
+        (   used(C, [Goal|Path], Options, Used)
+        *-> true
+        ;   Used = circular
+        )
+    ).
+
+user_goals(Proof, Goals) :-
+    proof_children(Proof, Children),
+    findall(G, ( member(C, Children),
+                 proof_goal(C, _:G),
+                 \+ predicate_property(G, built_in)
                ), Goals).
 
 test(memo, Goals == [tfib(4,3),tfib(3,2)]) :-
@@ -348,6 +404,29 @@ test(open, Goals == [tpath(1,3),te(3,2,1)]) :-
     proof_open(Leaf, Proof, []),
     proof_children(Proof, Children),
     findall(G, (member(C, Children), proof_goal(C, _:G)), Goals).
+test(links, Goals-Used == [te(1,2,5)]-[[]]) :- % not the first proof otherwise
+    linked_proof(tpath(1,_), tpath(1,2), Goals, Used).
+test(links_double, Used == [ [], [], [], [tdd(1,2),tdd(2,1)],
+                             [tdd(2,3),tdd(3,1)] ]) :-
+    linked_proof(tdd(1,_), tdd(1,1), _, Used).
+test(links_min, Goals == [tsp(1,3,1),te(3,2,1)]) :-
+    linked_proof(tsp(1,_,_), tsp(1,2,2), Goals, _).
+test(links_mutual, Used == [[],[tma(1)]]) :-
+    linked_proof(tmb(_), tmb(1), _, Used).
+test(links_private, Count == Count0) :- % does not affect our tables
+    abolish_all_tables,
+    forall(tpath(1,_), true),
+    aggregate_all(count, current_table(_:_, _), Count0),
+    current_table(tpath(1,_), Table),
+    proof_tables(Tables),
+    once(table_proof(Table, _:tpath(1,2), _, [tables(Tables)])),
+    aggregate_all(count, current_table(_:_, _), Count).
+test(links_database, Count == 0) :-     % evaluation does not change facts
+    abolish_all_tables,
+    retractall(tlogged(_)),
+    linked_proof(tlog(_), tlog(1), _, _),
+    retractall(tlogged(main)),
+    aggregate_all(count, tlogged(_), Count).
 test(open_no_table, error(permission_error(explain(no_table), goal, _))) :-
     once(record_proof(tpath(1,_), Root)),
     proof_children(Root, [Leaf]),

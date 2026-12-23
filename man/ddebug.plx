@@ -234,10 +234,12 @@ goals.
     \definition{Tabling}
 See \chapref{tabling}.  Going to a tabled goal runs its clauses again, using
 the answers in the completed tables.  If tables depend on themselves or on
-each other, a goal may be explained using an answer that itself depends on
-this goal.  Goals that are undefined according to the well-founded semantics
-are reported, but not explained.  This also holds for answers that combine
-several results, such as those of the mode \const{sum}.
+each other, the goal is explained using answers that were found before it.
+This requires evaluating the goal once more, which is done in an engine using
+its own tables (see \predref{proof_tables}{1}). Goals that are undefined
+according to the well-founded semantics are reported, but not explained.
+This also holds for answers that combine several results, such as those of
+the mode \const{sum}.
 
     \definition{Constraints}
 Goals are shown using the values the variables have after completing the

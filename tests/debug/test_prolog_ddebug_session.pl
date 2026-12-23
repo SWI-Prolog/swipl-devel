@@ -287,6 +287,18 @@ tb_proof(Goal, Node) :-
     once(record_proof(Goal, Root)),
     dd_start(Root, Node).
 
+tb_first(S0, Goals0, Goals) :-
+    dd_current(S0, Node),
+    dd_goal(Node, _:Goal),
+    (   Goal = tb_path(_,_)
+    ->  assertion(\+ memberchk(Goal, Goals0)),
+        length(Goals0, Len),
+        assertion(Len < 5),
+        dd_move(down(1), S0, S),
+        tb_first(S, [Goal|Goals0], Goals)
+    ;   Goals = Goals0
+    ).
+
 tb_search(Goal, Node) :-
     abolish_all_tables,
     record_search(Goal, Root),
@@ -318,6 +330,10 @@ test(open, Goals-NoText == [tb_fib(5,6),tb_fib(4,4)]-true) :-
     ->  NoText = false
     ;   NoText = true
     ).
+test(not_circular, Goals == [tb_path(1,2),tb_path(1,3),tb_path(1,1)]) :-
+    tb_proof(tb_path(1,1), Node),       % follow the first goal
+    dd_session(Node, [], S0),
+    tb_first(S0, [], Goals).
 test(self, Kind-Goal =@= call-tb_path(1,_)) :-  % does not loop
     tb_search(tb_path(1,_), Node),
     dd_diagnose(Node, tb_wrong, bug(Sub), []),

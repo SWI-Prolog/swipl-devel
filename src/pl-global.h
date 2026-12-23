@@ -854,6 +854,8 @@ struct PL_local_data
     unsigned int flags;			/* Global flags (TF_*) */
     term_t delay_list;			/* Global delay list */
     term_t idg_current;			/* Current node in IDG (trie symbol) */
+    term_t link_current;		/* Current link (index+1), see links */
+    struct tbl_links *links;		/* Remember what answers depend on */
 #ifdef O_PLMT
     struct				/* See GD->tabling.update_log */
     { uint64_t cursor;			/* Next entry to apply */

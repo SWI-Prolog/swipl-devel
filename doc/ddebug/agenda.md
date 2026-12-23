@@ -12,10 +12,10 @@ unless it is about showing things.
 ## A. Tabling
 
 *Goal*: explain answers of tabled predicates: true, false and undefined.
-Currently a tabled goal is a leaf: we can judge it, but not look inside.
+A tabled goal is a leaf when recorded and opened when the user goes to it.
 
-  1. Memoizing: tables that do not depend on themselves.
-  2. Recursion: find a proof that is not circular.
+  1. (*done*) Memoizing: tables that do not depend on themselves.
+  2. (*done*) Recursion: find a proof that is not circular.
   3. `tnot/1`.
   4. Undefined answers (WFS).
   5. Moded tabling.

@@ -160,6 +160,7 @@ typedef struct
   sindex_key	keys[SINDEX_MAX]; /* suspension matching */
   sindex_table *sindex;		/* Index of scp or NULL */
   int		candidates;	/* CAND_* below */
+  size_t	link;		/* Link for the last work or 0 */
 } wkl_step_state;
 
 #define CAND_UNDECIDED	0	/* new answer, its candidates not looked up */
@@ -176,6 +177,10 @@ typedef struct
 #define	unify_component_status(t, scc)			LDFUNC(unify_component_status, t, scc)
 #define	idg_add_edge(atrie, ctrie)			LDFUNC(idg_add_edge, atrie, ctrie)
 #define	idg_set_current_wl(wlref)			LDFUNC(idg_set_current_wl, wlref)
+#define	link_answer(wl, node)				LDFUNC(link_answer, wl, node)
+#define	link_suspension(susp, dep)			LDFUNC(link_suspension, susp, dep)
+#define	link_work(wl, sp, an, answer, target)		LDFUNC(link_work, wl, sp, an, answer, target)
+#define	unlink_work(link)				LDFUNC(unlink_work, link)
 #define	claim_answer_table(atrie, clrefp, flags)	LDFUNC(claim_answer_table, atrie, clrefp, flags)
 #define	table_status_reeval_wait(atrie)			LDFUNC(table_status_reeval_wait, atrie)
 #define	tripwire_answers_for_subgoal(wl)		LDFUNC(tripwire_answers_for_subgoal, wl)
@@ -248,6 +253,13 @@ static bool	table_is_incomplete(trie *trie);
 static void	free_node_array(node_array *a);
 static int	idg_add_edge(trie *atrie, trie *ctrie);
 static bool	idg_set_current_wl(term_t wlref);
+static void	link_answer(worklist *wl, trie_node *node);
+static bool	link_suspension(record_t susp, term_t dependency);
+static size_t	link_work(worklist *wl, const suspension *sp,
+			  trie_node *an, term_t answer, term_t target);
+static void	unlink_work(size_t link);
+static void	clear_links(PL_local_data_t *ld);
+static void	free_links(PL_local_data_t *ld);
 #ifdef O_PLMT
 static bool	claim_answer_table(trie *atrie, atom_t *clrefp,
 				   int flags);
@@ -4339,6 +4351,10 @@ void
 clearThreadTablingData(PL_local_data_t *ld, bool exit)
 { reset_global_worklist(ld->tabling.component);
   reset_newly_created_worklists(ld, ld->tabling.component, WLFS_KEEP_COMPLETE);
+  if ( exit )
+    free_links(ld);
+  else
+    clear_links(ld);
   clear_variant_table(ld, &ld->tabling.variant_table, &ld->tabling.start_nodes);
   free_tbl_free_objects(ld, exit);
   if ( exit || ld->tabling.mdeps.walks == 0 )
@@ -4738,6 +4754,9 @@ new_suspension(DECL_LD suspension *sp, term_t term, int is_tnot,
     sp->keys = NULL;
   }
 
+  if ( unlikely(LD->tabling.links != NULL) &&
+       !link_suspension(sp->term, term) )
+    return false;
   sp->term = TNOT(sp->term, is_tnot);
 
   return true;
@@ -5147,7 +5166,8 @@ complete_worklist(DECL_LD worklist *wl, int destroy)
   { free_worklist(wl);
     COMPLETE_WORKLIST(atrie,
 		      { atrie->data.worklist = NULL;
-			if ( answer_nodes_discardable(atrie) )
+			if ( !LD->tabling.links &&
+			     answer_nodes_discardable(atrie) )
 			  set(atrie, TRIE_DISCARDABLE);
 			set(atrie, TRIE_COMPLETE);
 			MONO_TAKE_PENDING(atrie);
@@ -5299,6 +5319,8 @@ wkl_add_answer(DECL_LD worklist *wl, trie_node *an)
 { potentially_add_to_global_worklist(wl);
   answer ans = {an};
 
+  if ( unlikely(LD->tabling.links != NULL) )
+    link_answer(wl, an);
   if ( !answer_is_conditional(an) )
     wl->has_answers = true;
 
@@ -5978,7 +6000,12 @@ tbl_add_answer_found(DECL_LD worklist *wl, term_t answer, term_t delays,
 	    goto update_dl;
 	  } else
 	  { if ( answer_is_conditional(node) )
-	    { if ( update_delay_list(wl, node, answer, delays) == UDL_COMPLETE )
+	    { int udl = update_delay_list(wl, node, answer, delays);
+
+	      if ( unlikely(LD->tabling.links != NULL) &&
+		   !answer_is_conditional(node) )
+		link_answer(wl, node); /* this made it true */
+	      if ( udl == UDL_COMPLETE )
 		return TBL_ANSWER_COMPLETE;
 	    }
 	  }
@@ -6948,6 +6975,7 @@ PRED_IMPL("$tbl_wkl_work", 6, tbl_wkl_work, PL_FA_NONDETERMINISTIC)
 	    state->keys_inited      = 0;
 	    state->sindex	    = scp_index(scp, sz_acp);
 	    state->candidates       = CAND_UNDECIDED;
+	    state->link             = 0;
 	    wl->executing	    = true;
 
 	    goto work;
@@ -6959,6 +6987,10 @@ PRED_IMPL("$tbl_wkl_work", 6, tbl_wkl_work, PL_FA_NONDETERMINISTIC)
     }
     case FRG_REDO:
       state = CTX_PTR;
+      if ( state->link )
+      { unlink_work(state->link);
+	state->link = 0;
+      }
       break;
     case FRG_CUTTED:
       state = CTX_PTR;
@@ -7116,6 +7148,9 @@ work:
       }
 				/* unifies A4..A8 */
       if ( !unify_dependency(A2, susp, state->list, an, can == an) )
+	break;			/* resource errors */
+      if ( unlikely(LD->tabling.links != NULL) &&
+	   !(state->link=link_work(state->list, sp, an, A2, A5)) )
 	break;			/* resource errors */
     }
 
@@ -7945,7 +7980,7 @@ table_complete_all(DECL_LD term_t scc, term_t status, term_t cl,
     if ( rc && leader_stays )		/* compiled by unify_leader_clause() */
       trie_maybe_discard_nodes(leader);
     c->inferences = LD->statistics.inferences - c->inferences;
-    if ( LD->table_flags.drop_intermediate )
+    if ( LD->table_flags.drop_intermediate && !LD->tabling.links )
     { if ( c->parent )
       { if ( rc && ntables == 1 && leader_stays &&
 	     ison(leader, TRIE_DISCARDABLE|TRIE_DISCARDED) &&
@@ -15091,6 +15126,300 @@ cleanupTabling(void)
 
 
 		 /*******************************
+		 *	      LINKS		*
+		 *******************************/
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Links tell on which answers of incomplete tables an answer depends.  They
+are used to explain answers (see doc/ddebug/tabling.md) and only maintained
+if LD->tabling.links is not NULL, see '$tbl_links'/2.
+
+'$tbl_wkl_work'/6 combines an answer with a suspension.  Running the
+continuation produces answers and suspensions.  For each such pair we create
+a link that holds the answer and the link that was current when the suspension
+was created.  Following the links from an answer gives all answers of
+incomplete tables that were used to derive it, last one first.  An answer that
+has no link was derived without suspending.
+
+LD->tabling.link_current is the current link.  As idg_current, it is set using
+a trailed assignment, so it is restored if we backtrack.  A link only applies to
+its target table.  This implies that it does not apply to a table that is
+called by the continuation.
+
+Answers and suspensions refer to a link by its index+1, where 0 means none.
+The keys of the hash tables are not dereferenced and may be dangling. New
+answers and suspensions always update the table, so reusing an address is
+safe.  A link holds a copy of the answer because moded answers are replaced.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+typedef struct tbl_link
+{ atom_t	source;			/* Table of the answer */
+  record_t	answer;			/* Its skeleton or NULL for tnot */
+  trie	       *target;			/* Table we work for */
+  size_t	previous;		/* Link of the suspension */
+  bool		used;			/* An answer or suspension refers to me */
+} tbl_link;
+
+typedef struct tbl_links
+{ buffer	links;			/* Array of tbl_link */
+  buffer	answers;		/* Serial --> link */
+  TablePW	answer_serial;		/* trie_node* --> serial+1 */
+  TablePW	suspension_link;	/* record_t --> link+1 */
+} tbl_links;
+
+static inline tbl_link *
+get_link(tbl_links *ls, size_t link)
+{ return &fetchBuffer(&ls->links, link-1, tbl_link);
+}
+
+static void
+discard_link(tbl_link *l)
+{ PL_unregister_atom(l->source);
+  if ( l->answer )
+    PL_erase(l->answer);
+}
+
+static void
+init_links(tbl_links *ls)
+{ initBuffer(&ls->links);
+  initBuffer(&ls->answers);
+  ls->answer_serial   = newHTablePW(256);
+  ls->suspension_link = newHTablePW(256);
+}
+
+static void
+discard_links(tbl_links *ls)
+{ tbl_link *l   = baseBuffer(&ls->links, tbl_link);
+  tbl_link *top = topBuffer(&ls->links, tbl_link);
+
+  for(; l < top; l++)
+    discard_link(l);
+  discardBuffer(&ls->links);
+  discardBuffer(&ls->answers);
+  destroyHTablePW(ls->answer_serial);
+  destroyHTablePW(ls->suspension_link);
+}
+
+static void
+clear_links(PL_local_data_t *ld)
+{ tbl_links *ls = ld->tabling.links;
+
+  if ( ls )
+  { discard_links(ls);
+    init_links(ls);
+  }
+}
+
+static void
+free_links(PL_local_data_t *ld)
+{ tbl_links *ls = ld->tabling.links;
+
+  if ( ls )
+  { ld->tabling.links = NULL;
+    discard_links(ls);
+    freeHeap(ls, sizeof(*ls));
+  }
+}
+
+/* Current link or 0.  The index may be invalid after clear_links() */
+
+#define current_link(_) LDFUNC(current_link, _)
+static size_t
+current_link(DECL_LD)
+{ word w = *valTermRef(LD->tabling.link_current);
+  size_t link = w ? (size_t)valInt(w) : 0;
+
+  return link <= entriesBuffer(&LD->tabling.links->links, tbl_link) ? link : 0;
+}
+
+static void
+link_answer(DECL_LD worklist *wl, trie_node *node)
+{ tbl_links *ls = LD->tabling.links;
+  size_t link = current_link();
+
+  if ( link )
+  { tbl_link *l = get_link(ls, link);
+
+    if ( l->target == wl->table )
+      l->used = true;
+    else
+      link = 0;
+  }
+
+  addBuffer(&ls->answers, link, size_t);
+  updateHTablePW(ls->answer_serial, node,
+		 entriesBuffer(&ls->answers, size_t));
+}
+
+/* `dependency` is the dependency/5 term that is recorded as `susp` */
+
+static bool
+link_suspension(DECL_LD record_t susp, term_t dependency)
+{ tbl_links *ls = LD->tabling.links;
+  size_t link = current_link();
+
+  if ( link )
+  { term_t target = PL_new_term_ref();
+    tbl_link *l = get_link(ls, link);
+    worklist *wl;
+
+    if ( !PL_get_arg(4, dependency, target) ||
+	 !get_worklist(target, &wl) )
+      return false;
+    if ( l->target == wl->table )
+      l->used = true;
+    else
+      link = 0;
+  }
+  updateHTablePW(ls->suspension_link, susp, link+1);
+
+  return true;
+}
+
+static size_t
+link_work(DECL_LD worklist *wl, const suspension *sp, trie_node *an,
+	  term_t answer, term_t target)
+{ tbl_links *ls = LD->tabling.links;
+  worklist *twl;
+  tbl_link l = {0};
+  size_t link;
+  word w;
+
+  if ( !get_worklist(target, &twl) )
+    return 0;
+  if ( an && !IS_TNOT(sp->term) && !(l.answer = PL_record(answer)) )
+    return 0;
+  if ( !ensureGlobalSpace(0, ALLOW_GC) )
+  { if ( l.answer )
+      PL_erase(l.answer);
+    return 0;
+  }
+  l.source = trie_symbol(wl->table);
+  PL_register_atom(l.source);
+  l.target = twl->table;
+  if ( (w=lookupHTablePW(ls->suspension_link, UNTNOT(sp->term))) )
+    l.previous = w-1;
+  addBuffer(&ls->links, l, tbl_link);
+  link = entriesBuffer(&ls->links, tbl_link);
+
+  Word p = valTermRef(LD->tabling.link_current);
+  TrailAssignment(p);
+  *p = consInt(link);
+
+  return link;
+}
+
+/* We backtracked into '$tbl_wkl_work'/6.  Reclaim the link if it did not
+ * produce anything.
+ */
+
+static void
+unlink_work(DECL_LD size_t link)
+{ tbl_links *ls = LD->tabling.links;
+
+  if ( ls && link == entriesBuffer(&ls->links, tbl_link) )
+  { tbl_link *l = get_link(ls, link);
+
+    if ( !l->used )
+    { discard_link(l);
+      (void)popBuffer(&ls->links, tbl_link);
+    }
+  }
+}
+
+/** '$tbl_links'(-Old, +New) is det.
+ *
+ * Query or set whether we maintain links for the tables that are created
+ * by this thread or engine.  Setting this to `false` discards the links.
+ */
+
+static
+PRED_IMPL("$tbl_links", 2, tbl_links, 0)
+{ PRED_LD
+  int new;
+
+  if ( !PL_unify_bool(A1, LD->tabling.links != NULL) ||
+       !PL_get_bool_ex(A2, &new) )
+    return false;
+
+  if ( new && !LD->tabling.links )
+  { if ( LD->tabling.component )
+      return PL_permission_error("enable", "table_links", A2);
+    tbl_links *ls = allocHeapOrHalt(sizeof(*ls));
+    init_links(ls);
+    LD->tabling.links = ls;
+  } else if ( !new )
+  { free_links(LD);
+  }
+
+  return true;
+}
+
+/** '$tbl_answer_link'(+Trie, +Skeleton, -Serial, -Premises) is semidet.
+ *
+ * Skeleton is an answer of Trie, using Ret/ModedArgs if Trie is moded.
+ * Serial numbers the answers in the order in which they were added.  Premises
+ * is a list of the answers of incomplete tables used to derive this answer, in
+ * the order in which they were used.  Each premise is `answer(Trie,Skeleton)`
+ * or `tnot(Trie)`.  Fails if the answer or its links are not known.
+ */
+
+static
+PRED_IMPL("$tbl_answer_link", 4, tbl_answer_link, 0)
+{ PRED_LD
+  tbl_links *ls = LD->tabling.links;
+  trie *atrie;
+  trie_node *node;
+  word serial;
+  int rc;
+
+  if ( !ls || !get_trie_nodes(A1, &atrie) )
+    return false;
+
+  term_t tmp = PL_new_term_refs(2);
+  term_t list = PL_new_term_ref();
+  if ( !PL_put_term(tmp, A2) )
+    return false;
+
+  if ( ison(atrie, TRIE_ISMAP) )
+  { trie_node *root;
+
+    if ( !PL_is_functor(A2, FUNCTOR_divide2) )
+      return PL_domain_error("moded_answer", A2);
+    _PL_get_arg(1, A2, tmp+0);
+    _PL_get_arg(2, A2, tmp+1);
+    rc = trie_lookup(atrie, NULL, &root, valTermRef(tmp+0), false, NULL);
+    if ( rc == true )
+      rc = trie_lookup(atrie, root, &node, valTermRef(tmp+1), false, NULL);
+  } else
+  { rc = trie_lookup(atrie, NULL, &node, valTermRef(tmp+0), false, NULL);
+  }
+  if ( rc != true )
+    return trie_error(rc, A2);
+  if ( !(serial=lookupHTablePW(ls->answer_serial, node)) )
+    return false;
+
+  PL_put_nil(list);
+  for(size_t link = fetchBuffer(&ls->answers, serial-1, size_t); link; )
+  { tbl_link *l = get_link(ls, link);
+    term_t av = PL_new_term_refs(2);
+
+    if ( !PL_put_atom(av+0, l->source) ||
+	 !( l->answer ? ( PL_recorded(l->answer, av+1) &&
+			  PL_cons_functor_v(av+0, FUNCTOR_answer2, av) )
+		      : PL_cons_functor_v(av+0, FUNCTOR_tnot1, av) ) ||
+	 !PL_cons_list(list, av+0, list) )
+      return false;
+    PL_reset_term_refs(av);
+    link = l->previous;
+  }
+
+  return ( PL_unify_uint64(A3, serial) &&
+	   PL_unify(A4, list) );
+}
+
+
+		 /*******************************
 		 *      PUBLISH PREDICATES	*
 		 *******************************/
 
@@ -15102,6 +15431,8 @@ BeginPredDefs(tabling)
   PRED_DEF("$tbl_update_log",		1, tbl_update_log,	     0)
   PRED_DEF("$tbl_sync_wanted",		0, tbl_sync_wanted,	     0)
 #endif
+  PRED_DEF("$tbl_links",		2, tbl_links,		     0)
+  PRED_DEF("$tbl_answer_link",		4, tbl_answer_link,	     0)
   PRED_DEF("$tbl_pop_worklist",		2, tbl_pop_worklist,	     0)
   PRED_DEF("$tbl_wkl_add_answer",	4, tbl_wkl_add_answer,	     0)
   PRED_DEF("$tbl_wkl_make_follower",    1, tbl_wkl_make_follower,    0)

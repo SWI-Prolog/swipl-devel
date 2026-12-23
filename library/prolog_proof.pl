@@ -47,6 +47,7 @@
             proof_open/3,               % +Proof0, -Proof, +Options
             table_proof/3,              % +Table, ?Answer, -Proof
             table_proof/4,              % +Table, ?Answer, -Proof, +Options
+            proof_tables/1,             % -Tables
             print_proof/1,              % +Proof
             print_proof/2,              % +Proof, +Options
                                         % Shared with prolog_proof_search
@@ -95,6 +96,7 @@ these.
 */
 
 
+:- autoload(library(apply), [convlist/3]).
 :- autoload(library(lists), [member/2, memberchk/2, subtract/3]).
 :- autoload(library(wfs), [call_delays/2]).
 :- autoload(library(option), [option/2, option/3]).
@@ -356,6 +358,16 @@ hazard_bit(unstable, 9).
 %
 %   Proof does not use Answer itself.  If tables depend on each other,
 %   opening the leaves of the proof one by one may still lead back to Answer.
+%   This is avoided using the option below.
+%
+%     - tables(+Tables)
+%       Prefer a proof that only uses answers that were found before Answer
+%       when evaluating the goal.  This includes the answers of incomplete
+%       tables that were used to find Answer first. Tables is created by
+%       proof_tables/1 and must be the same when opening the leaves of the
+%       proof.  If there is no such proof, act as without this option.  This
+%       happens for moded tables if the proof uses a value that was replaced
+%       later.
 %
 %   @error permission_error(explain(incomplete), table, Table) if Table is
 %   not complete.
@@ -393,8 +405,7 @@ table_proof(Table, Answer, Proof, Options) :-
 table_answer(Table, Variant, Answer, Condition) :-
     table_goal(Table, Variant, _, _),
     table_goal(Table, Answer, Skeleton, Moded),
-    '$tbl_trienode'(NoModes),
-    (   Moded == NoModes
+    (   no_modes(Moded)
     ->  '$tbl_answer'(Table, Skeleton, Condition)
     ;   '$tbl_answer'(Table, Skeleton, Moded, Condition)
     ).
@@ -402,6 +413,10 @@ table_answer(Table, Variant, Answer, Condition) :-
 table_goal(Table, M:Goal, Skeleton, Moded) :-
     '$tbl_table_status'(Table, _, M:NonModed, Skeleton),
     M:'$table_mode'(Goal, NonModed, Moded).
+
+no_modes(Moded) :-
+    '$tbl_trienode'(NoModes),
+    Moded == NoModes.
 
 %!  proof_open(+Proof0, -Proof, +Options) is det.
 %
@@ -485,6 +500,15 @@ candidate_table(M:Goal, Table) :-
     subsumes_term(Variant, NonModed).
 
 answer_proof(Variant, Answer, Proof, Options) :-
+    option(tables(Tables), Options),
+    ask_tables(Tables, explain(Variant, Answer), link(Linked, Serial, Premises)),
+    replay(Answer, [],
+           ( implementation_proof(Linked, Answer, Proof, Options),
+             tabled_goals(Proof, Goals, Options),
+             linked(Goals, Premises, Serial, Tables)
+           ), Options),
+    !.
+answer_proof(Variant, Answer, Proof, Options) :-
     Found = found(different),
     (   replay(Answer, [],
                ( implementation_proof(Variant, Answer, Proof, Options),
@@ -515,14 +539,128 @@ implementation_proof(Variant, Answer, Proof, Options) :-
 %   True when Proof uses Answer.
 
 circular(Proof, Answer, Options) :-
+    tabled_goal(Proof, Goal, Options),
+    Goal =@= Answer,
+    !.
+
+tabled_goals(Proof, Goals, Options) :-
+    findall(Goal, tabled_goal(Proof, Goal, Options), Goals).
+
+%   Goal is a tabled goal used by Proof.  Enumerates in the order in which
+%   they were called.
+
+tabled_goal(Proof, Goal, Options) :-
     proof_children(Proof, Children, Options),
     member(Child, Children),
     (   proof_property(Child, tabled)
-    ->  proof_goal(Child, Goal),
-        Goal =@= Answer
-    ;   circular(Child, Answer, Options)
+    ->  proof_goal(Child, Goal)
+    ;   tabled_goal(Child, Goal, Options)
+    ).
+
+%   linked(+Goals, +Premises, +Serial, +Tables) is semidet.
+%
+%   True when the tabled goals Goals include Premises, in this order.  Other
+%   goals called a complete table.  We verify that these answers are older
+%   than the one we explain, i.e., have a lower serial number.
+
+linked([], Premises, _, _) =>
+    Premises == [].
+linked([G|T], [P|PT], Serial, Tables), G =@= P =>
+    linked(T, PT, Serial, Tables).
+linked([G|T], Premises, Serial, Tables) =>
+    ask_tables(Tables, serial(G), serial(Older)),
+    Older < Serial,
+    linked(T, Premises, Serial, Tables).
+
+
+                /*******************************
+                *        LINKED TABLES         *
+                *******************************/
+
+%!  proof_tables(-Tables) is det.
+%
+%   Tables is a handle for the option tables(Tables) of table_proof/4  and
+%   proof_open/3. It is an engine that evaluates the goals we want to explain
+%   again, remembering for each answer which answers of incomplete tables were
+%   used to derive it. This happens the first time an answer of a table is
+%   explained.  It is evaluated in snapshot/1 and output is discarded.  The
+%   tables of the calling thread are not affected.
+%
+%   An engine does not see the clauses of thread local predicates, global
+%   variables and flags of the calling thread, nor the changes to the database
+%   made by its current transaction.
+%
+%   Tables is subject to (atom) garbage collection.  It may also be destroyed
+%   using engine_destroy/1.
+
+proof_tables(Tables) :-
+    engine_create(Reply, table_server(Reply), Tables).
+
+ask_tables(Tables, Request, Reply) :-
+    engine_post(Tables, Request, Reply0),
+    (   Reply0 = error(Error)
+    ->  throw(Error)
+    ;   Reply = Reply0
+    ).
+
+table_server(Reply) :-
+    '$tbl_links'(_, true),
+    repeat,
+    engine_fetch(Request),
+    (   catch(serve(Request, Reply0), Error, true)
+    ->  (   var(Error)
+        ->  Reply = Reply0
+        ;   Reply = error(Error)
+        )
+    ;   Reply = false
+    ).
+
+%   Evaluating Variant may already have been done to explain a goal that
+%   depends on it.
+
+serve(explain(Variant, Answer), link(Linked, Serial, Premises)) :-
+    (   answer_link(Answer, Linked, Serial, Links)
+    ->  true
+    ;   copy_term(Variant, Goal),
+        discard_output(snapshot(forall(Goal, true))),
+        answer_link(Answer, Linked, Serial, Links)
     ),
-    !.
+    convlist(link_goal, Links, Premises).
+serve(serial(Answer), serial(Serial)) :-
+    answer_link(Answer, _, Serial, _).
+
+%   Several tables may have the answer.  Use the one that was the first to
+%   find it.
+
+answer_link(Goal, Variant, Serial, Links) :-
+    findall(link(Serial0, Table, Links0),
+            ( candidate_table(Goal, Table),
+              '$tbl_table_status'(Table, complete),
+              copy_term(Goal, Answer),
+              table_goal(Table, Answer, Skeleton, Moded),
+              answer_skeleton(Skeleton, Moded, Table, Key),
+              Answer =@= Goal,
+              '$tbl_answer_link'(Table, Key, Serial0, Links0)
+            ), Found),
+    sort(1, @<, Found, [link(Serial, Table, Links)|_]),
+    table_goal(Table, Variant, _, _).
+
+answer_skeleton(Skeleton, Moded, Table, Key) :-
+    (   no_modes(Moded)
+    ->  Key = Skeleton,
+        '$tbl_answer'(Table, Skeleton, true)
+    ;   Key = Skeleton/Moded,
+        '$tbl_answer'(Table, Skeleton, Moded, true)
+    ).
+
+%   We do not (yet) use the links through tnot/1.
+
+link_goal(answer(Table, Key), Goal) :-
+    table_goal(Table, Goal, Skeleton, Moded),
+    (   no_modes(Moded)
+    ->  Key = Skeleton
+    ;   Key = Skeleton/Moded
+    ).
 
 %!  replay_hazard(:PredicateIndicator, +Hazard) is det.
 %

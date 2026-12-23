@@ -1,6 +1,7 @@
 # Explaining answers of tabled predicates
 
-Status: step 1 is done, including `ddebug/1`.  The remainder is a proposal.  Elaborates
+Status: steps 1 and 2 are done, including `ddebug/1`.  The remainder is a
+proposal.  Elaborates
 [data collection](data-collection.md#tabling-and-wfs) and replaces its stamps.
 
 Tabled goals are now leaves of a proof.  We want to open them:
@@ -138,18 +139,48 @@ Open:
 
 ### 2. Recursion
 
-  - Store the links.  Tables of the program do not have them, so we must
-    evaluate the goal again.
-  - Do this in an **engine**.  It has its own private tables, so it starts
-    without tables and leaves those of the program alone (verified).  Links
-    are enabled for this engine only.  It lives as long as the session, as it
-    holds the tables.
-  - Restrictions of an engine: it does not see thread-local clauses, global
-    variables, nor uncommitted changes of a transaction or snapshot of its
-    creator.  Shared tables are shared with the engine, so these need another
-    solution.  See [engines](../engines.md).
-  - Run the clauses with the links: calls to tables of the same component get
-    the answer from the link.
+(*done*) `'$tbl_links'(-Old, +New)` makes the kernel remember links for the
+tables created by this thread or engine.  `'$tbl_answer_link'/4` gets the
+premises of an answer.
+
+  - *Storage.*  An array of links (source table, copy of the answer, target
+    table, previous link) and two hash tables: answer node to link and suspension
+    to link.  Thus the normal data structures do not change.  The answer is a
+    copy because moded answers are replaced.
+  - *Current link.*  A trailed global, as the current IDG node.  It only applies
+    to answers and suspensions of its target table, so a table that is called by
+    the continuation starts without links.
+  - *Cost.*  Not enabled: < 0.1% more instructions (path, double recursion, fib,
+    shortest path).  If enabled, answer tries are not discarded and
+    intermediate tables are not dropped.
+  - Answers are numbered in the order in which they are added.
+
+`proof_tables(-Tables)` creates the **engine**, used with the option
+`tables(Tables)` of `proof_open/3` and `table_proof/4`.  `dd_session/3` does so
+by default.  The engine evaluates a goal in `snapshot/1` when it is first
+explained and keeps the tables.
+
+The clauses are not run with the answers from the links, as proposed above.
+We run them as in step 1, and take the first proof where
+
+  - the tabled goals include the premises from the links, in this order; and
+  - all other tabled goals have a lower number than the answer.
+
+The second alone guarantees that proofs are not circular, also if we follow
+them.  If several tables have the answer, we use the one that found it first.
+This needs no support to intercept calls.  It may have to try many proofs of
+the clause, each requiring a call to the engine for goals not in the links.
+
+Restrictions:
+
+  - If there is no such proof we use step 1.  This happens for moded tables if
+    a premise was replaced by a better value later.
+  - The engine does not see thread-local clauses, global variables, nor
+    uncommitted changes of a transaction or snapshot of its creator.  Shared
+    tables are shared with the engine, so they have no links unless the engine
+    creates them.  See [engines](../engines.md).
+  - Links through `tnot/1` are recorded, but not used.
+  - `dd_diagnose/4` needs the option `tables(Tables)`.  It has no default.
 
 ### 3. tnot/1
 

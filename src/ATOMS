@@ -43,6 +43,7 @@ A alternative		"alternative"
 A and			"/\\"
 A android		"android"
 A android_api		"android_api"
+A answer		"answer"
 A answer_abstract	"answer_abstract"
 A anonvar		"_"
 A append		"append"
@@ -1123,6 +1124,7 @@ F acos			1
 F acosh			1
 F alias			1
 F and			2
+F answer		2
 F automaton		1
 F ar_equals		2
 F ar_not_equal		2
