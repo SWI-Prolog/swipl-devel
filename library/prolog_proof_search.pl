@@ -133,7 +133,7 @@ record_search(Goal, Call, Options) :-
     option(max_solutions(Max), Options, infinite),
     '$search_new'(Search, MaxAnswers),
     proof_root(MaxNodes, Search, Root),
-    catch(run_limited(Options, Root, Goal, Max), Ex, true),
+    catch(\+ \+ run_limited(Options, Root, Goal, Max), Ex, true),
     (   var(Ex)
     ->  Ex = []
     ;   pass_exception(Ex)

@@ -81,6 +81,9 @@ test(pruned, Status-Answers == pruned-[q(1)]) :-
     find(S, q(_), Q),
     search_status(Q, Status),
     goals(Q, Answers).
+test(max_solutions_unbound, true) :-    % does not bind the goal
+    record_search(p(X), _, [max_solutions(1)]),
+    assertion(var(X)).
 test(max_solutions, Status-Answers == pruned-[p(2)]) :-
     record_search(p(_), S, [max_solutions(1)]),
     find(S, p(_), P),
