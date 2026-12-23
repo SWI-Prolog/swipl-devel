@@ -172,7 +172,7 @@ the clause, each requiring a call to the engine for goals not in the links.
 Restrictions:
 
   - If there is no such proof we use step 1.  This happens for moded tables if
-    a premise was replaced by a better value later.
+    a premise was replaced by a better value later.  See also step 5.
   - The engine does not see thread-local clauses, global variables, nor
     uncommitted changes of a transaction or snapshot of its creator.  Shared
     tables are shared with the engine, so they have no links unless the engine
@@ -267,22 +267,54 @@ program as oracle: all wrong goals we diagnosed lead to the changed fact.
 
 ### 5. Moded tabling
 
-There are two kinds.
+(*done*) There are two kinds.
 
   - *Selecting* (`min`, `max`, `first`, `last`, `po`): the answer comes from
-    one derivation.  `table_proof/3` works: `sp(1,2,2)` is explained by
-    `sp(1,3,1), w(3,2,1)`.  The link is replaced if the value is updated.  Zero
-    weights give circular proofs, as for normal tables.
-  - *Combining* (`sum`, most uses of `lattice`): the answer comes from several
-    derivations.  `cnt(1,6)` is the sum of `5` and `1`; no clause gives 6.
-    The explanation is the list of all derivations that changed the value.
-    So here we must keep all links.
+    one derivation, so `table_proof/3` works as for normal tables.
+  - *Combining* (`sum`, `lattice`, or several arguments with a mode): the answer
+    may come from several derivations.  `cnt(1,6)` is the sum of `5` and `1`; no
+    clause gives 6.
 
-A premise may be updated after it was used.  If this does not change our
-answer, the link refers to a value that is no longer in the table.  Either the
-link holds the value or the proof uses the new one.  Open.
+*Proof*.  We do not need to keep all links.  We run all clauses using the
+completed tables and combine the results with the update predicate of the table.
+If this gives the answer, the proof is a node with property `combined` that has
+the results as children (property `contribution`).  A result that does not
+change the combined value is dropped.  If one result remains, it is the proof.
 
-A missing answer becomes "is there a better value?".
+The order matters if tables depend on each other.  In
+
+    reach(X, S) :- edge(X, Y), reach(Y, S).       % lattice(union/3)
+    reach(X, [X]) :- edge(X, _).
+
+all nodes of a cycle have the same set.  Using a single derivation explains each
+set by the next one and never shows where a member comes from.  So we first
+combine results that do not use tables, then the ones that use answers with a
+lower number and finally, if needed, the others.
+
+*Judging*.
+
+  - A selected answer that is wrong can have a correct proof: a better result is
+    missing.  If everything in the proof is correct we continue with all calls
+    made by the goal.
+  - A combined answer that is wrong may have a wrong result or miss one.  We
+    go to all calls immediately.
+  - A result is not an answer, so its verdict is kept apart from the one of an
+    answer for the same goal.
+  - If all calls are correct, the predicate that combines them can be wrong.
+
+A call on such a table is opened with the moded arguments unbound.  Its answers
+are all results.  Tabling does not allow for calling with these arguments bound.
+
+*Not explained*: tables that depend on themselves where combining a result
+twice matters, such as counting paths using `sum`.  These use values that were
+replaced later.  Running the clauses with the final values gives another
+answer.  This is reported as `replay(different)`.  The user can still go to all
+calls.  A solution needs all links, holding the values that were replaced.
+
+*Verified* on 32,000 random programs with nested sums, recursive `min` and
+`max`, unions over cycles and two modes, changing one fact and using the
+original program as oracle.  All answers have a proof and all 717,000 wrong goals
+lead to the changed fact.
 
 ## Tests
 

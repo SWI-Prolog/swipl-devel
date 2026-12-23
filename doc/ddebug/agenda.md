@@ -18,7 +18,7 @@ A tabled goal is a leaf when recorded and opened when the user goes to it.
   2. (*done*) Recursion: find a proof that is not circular.
   3. (*done*) `tnot/1`.
   4. (*done*) Undefined answers (WFS).
-  5. Moded tabling.
+  5. (*done*) Moded tabling.
 
 Design: [tabling](tabling.md).  This is
 mostly kernel work and independent of B-D.

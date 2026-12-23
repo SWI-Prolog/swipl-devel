@@ -51,6 +51,7 @@ test_prolog_ddebug_session :-
     run_tests([ dd_bindings,
                 dd_session,
                 dd_tabled,
+                dd_moded,
                 dd_shared_session
               ]).
 
@@ -469,6 +470,92 @@ test(tnot_not_circular, Goals == [tnot(tn_s)]) :-
     findall(G, (member(C, Children), dd_goal(C, _:G)), Goals).
 
 :- end_tests(dd_tabled).
+
+:- begin_tests(dd_moded, [cleanup(abolish_all_tables)]).
+
+:- table total(_,sum), sp(_,_,min).
+
+total(P, C) :- part(P, S, N), price(S, C0), C is N*C0.
+part(bike, wheel, 2).
+part(bike, frame, 1).
+part(bike, bell, 1).
+price(wheel, 50).
+price(frame, 20).                       % should be 200
+price(bell, 5).
+
+cost(X, C) :- total(X, C0), C is C0+10.
+
+sp(X, Y, C) :- sp(X, Z, C0), road(Z, Y, C1), C is C0+C1.
+sp(X, Y, C) :- road(X, Y, C).
+road(a, b, 10).
+road(a, c, 2).
+road(c, d, 2).                          % road(d,b,1) is missing
+
+correct(cost(bike,315)).
+correct(total(bike,305)).
+correct(part(P,S,N)) :- part(P,S,N).
+correct(price(wheel,50)).
+correct(price(bell,5)).
+correct(sp(a,c,2)).
+correct(sp(a,d,4)).
+correct(sp(a,b,5)).
+correct(road(X,Y,Z)) :- road(X,Y,Z).
+
+moded_oracle(Node, Verdict) :-
+    dd_goal(Node, _:Goal),
+    (   dd_kind(Node, call)
+    ->  search_answers(Node, Answers),
+        (   \+ Goal = road(d,_,_),
+            forall(member(A, Answers), (dd_goal(A, _:G), correct(G)))
+        ->  Verdict = correct
+        ;   Verdict = wrong
+        )
+    ;   correct(Goal)
+    ->  Verdict = correct
+    ;   Verdict = wrong
+    ).
+
+moded_proof(Goal, Node) :-
+    abolish_all_tables,
+    once(record_proof(Goal, Root)),
+    dd_start(Root, Node).
+
+test(combined, Goal =@= price(frame,_)) :-
+    moded_proof(cost(bike,_), Node),
+    dd_diagnose(Node, moded_oracle, bug(Sub), []),
+    dd_goal(Sub, _:Goal).
+test(combined_top, Goal =@= price(frame,_)) :-
+    moded_proof(total(bike,_), Node),
+    dd_diagnose(Node, moded_oracle, bug(Sub), []),
+    dd_goal(Sub, _:Goal).
+test(better, Goal =@= road(d,_,_)) :-   % proof of sp(a,b,10) is correct
+    moded_proof(sp(a,b,_), Node),
+    dd_diagnose(Node, moded_oracle, bug(Sub), []),
+    dd_goal(Sub, _:Goal).
+test(session, Path-Goal =@= "1.s.1"-part(bike,_,_)) :-
+    moded_proof(cost(bike,_), Node),
+    dd_session(Node, [], S0),
+    dd_judge(wrong, S0, S1, _),
+    dd_judge(wrong, S1, S, _),
+    dd_path(S, Path0),
+    format(string(Path), '~w', [Path0]),
+    dd_current(S, Current),
+    dd_goal(Current, _:Goal).
+test(contribution, Kinds-V == [contribution]-none) :- % not an answer
+    moded_proof(total(bike,_), Node),
+    dd_session(Node, [], S0),
+    dd_describe(S0, Dict, []),
+    assertion(Dict.combined == true),
+    dd_move(down(2), S0, S1),
+    dd_judge(correct, S1, S, _),
+    dd_verdicts(S, Verdicts),
+    findall(K, member(verdict(K,_,_,_), Verdicts), Kinds),
+    (   dd_verdict(S, Node, V)
+    ->  true
+    ;   V = none
+    ).
+
+:- end_tests(dd_moded).
 
 :- begin_tests(dd_shared_session).
 

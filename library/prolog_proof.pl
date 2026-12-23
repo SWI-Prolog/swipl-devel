@@ -52,6 +52,8 @@
             print_proof/2,              % +Proof, +Options
                                         % Shared with prolog_proof_search
             negated_goal/2,             % +Goal0, -Goal
+            moded_goal/2,               % +Goal, -General
+            combines_answers/1,         % +Goal
             proof_leaf/2,               % +Goal, -Proof
             proof_root/3,               % +MaxNodes, +Search, -Root
             proof_info_property/4       % ?Property, +Info, +Id, +Calls
@@ -97,7 +99,7 @@ these.
 */
 
 
-:- autoload(library(apply), [maplist/2, maplist/3]).
+:- autoload(library(apply), [maplist/2, maplist/3, partition/4]).
 :- autoload(library(lists), [member/2, memberchk/2, subtract/3]).
 :- autoload(library(option), [option/2, option/3]).
 :- autoload(library(prolog_code), [pi_head/2]).
@@ -280,7 +282,7 @@ siblings(Node, Children0, Children) :-
 
 proof_clause(Proof, Clause) :-
     arg(3, Proof, Clause),
-    Clause \== [].
+    blob(Clause, clause).
 
 %!  proof_call_pc(+Proof, -ClauseRef, -PC) is semidet.
 %
@@ -291,6 +293,7 @@ proof_call_pc(Proof, Clause, PC) :-
     arg(4, Proof, PC),
     PC > 0,
     arg(7, Proof, Parent),
+    compound(Parent),
     proof_clause(Parent, Clause).
 
 %!  proof_property(+Proof, ?Property) is nondet.
@@ -304,6 +307,12 @@ proof_call_pc(Proof, Clause, PC) :-
 %     - undefined
 %       The goal is undefined according to the well-founded semantics, i.e.,
 %       it depends on tabled goals that are undefined.
+%     - combined
+%       This is the answer of a table that combines several results, for
+%       example using the mode `sum`.  Its children are the results that were
+%       combined.  See table_proof/3.
+%     - contribution
+%       This is a child of a node that has the property `combined`.
 %     - cut
 %       The children of this node were not kept.  They are created on
 %       demand by proof_children/2.
@@ -324,6 +333,10 @@ proof_call_pc(Proof, Clause, PC) :-
 
 proof_property(Proof, undefined) :-
     arg(11, Proof, undefined).
+proof_property(Proof, combined) :-
+    arg(3, Proof, combined).
+proof_property(Proof, contribution) :-
+    arg(7, Proof, contribution).
 proof_property(Proof, Property) :-
     arg(8, Proof, Info),
     arg(9, Proof, Id),
@@ -381,6 +394,13 @@ hazard_bit(unstable, 9).
 %   (see proof_property/2) and the others are true.  Other clauses may be
 %   undefined as well.
 %
+%   If the table has modes that combine results, such as `sum` and `lattice`,
+%   there may be no clause that gives Answer.  In that case Proof has the
+%   property `combined` and its children are the results of the clauses
+%   that, when combined, give Answer.  Results that do not change the
+%   combination are not included.  For example, if `total(6)` combines 1 and
+%   5, the children are the proofs of `total(1)` and `total(5)`.
+%
 %   Proof does not use Answer itself.  If tables depend on each other,
 %   opening the leaves of the proof one by one may still lead back to Answer.
 %   For undefined goals this only happens through negation, i.e., tnot/1. For
@@ -404,7 +424,7 @@ hazard_bit(unstable, 9).
 %   we found use Answer.
 %   @error permission_error(replay(different), goal, Answer) if running the
 %   clauses does not produce Answer.  This may be due to changes of the data
-%   or because the answer combines several results, as with the mode `sum`.
+%   or because a combined answer used values that were replaced later.
 
 table_proof(Table, Answer, Proof) :-
     table_proof(Table, Answer, Proof, []).
@@ -527,6 +547,10 @@ candidate_table(M:Goal, Table) :-
     subsumes_term(Variant, NonModed).
 
 answer_proof(Variant, Answer, Proof, Options) :-
+    combines_answers(Answer),
+    combined_proof(Variant, Answer, Proof, Options),
+    !.
+answer_proof(Variant, Answer, Proof, Options) :-
     option(tables(Tables), Options),
     ask_tables(Tables, explain(Variant, Answer), link(Linked, Serial, Premises)),
     member(Required, [Premises, []]),
@@ -641,6 +665,183 @@ linked([], _) =>
 older(Serial, Tables, Goal) :-
     ask_tables(Tables, serial(Goal), serial(Older)),
     Older < Serial.
+
+                /*******************************
+                *        COMBINED ANSWERS      *
+                *******************************/
+
+%   moded_goal(:Goal, -General) is semidet.
+%
+%   Goal is a goal on a table with modes, such as `min` or `sum`.  General
+%   is the same goal, where the arguments that have a mode are unbound.  Not
+%   a PlDoc comment as this is only exported for related libraries.
+
+moded_goal(M0:Goal, M0:General) :-
+    '$get_predicate_attribute'(M0:Goal, tabled, 1),
+    table_module(M0:Goal, M),
+    M:'$table_mode'(Goal, NonModed, Moded),
+    \+ no_modes(Moded),
+    !,
+    copy_term(NonModed, Copy),
+    M:'$table_mode'(General, Copy, _).
+
+table_module(Goal, M) :-
+    (   predicate_property(Goal, imported_from(M0))
+    ->  M = M0
+    ;   strip_module(Goal, M, _)
+    ).
+
+%   combines_answers(:Answer) is semidet.
+%
+%   True if the table may combine results rather than selecting one of them.
+%   This is the case for sum/3, user defined lattices and if multiple
+%   arguments have a mode, as each is updated independently.  Not a PlDoc
+%   comment as this is only exported for library(prolog_ddebug).
+
+combines_answers(M0:Goal) :-
+    moded_goal(M0:Goal, _),
+    table_module(M0:Goal, M),
+    clause(M:'$table_update'(Goal, _, _, _), Body),
+    !,
+    \+ selects(Body).
+
+selects((_->_;_)).                      % po(Pred)
+selects(_:Goal) :-
+    selects(Goal).
+selects('$tabling':Goal) :-
+    functor(Goal, Name, 3),
+    memberchk(Name, [first,last,min,max]).
+
+%   combined_proof(+Variant, +Answer, -Proof, +Options) is semidet.
+%
+%   Combine the results of all clauses.  We start with the results that do
+%   not depend on tables, such that these are shown if tables depend on each
+%   other.  Results that depend on goals that became true after Answer are
+%   only used if we need them.  Fails if this does not give Answer.  This
+%   happens if tables depend on each other and combining a result twice
+%   matters.
+
+combined_proof(Variant, Answer, Proof, Options) :-
+    (   option(tables(Tables), Options)
+    ->  ask_tables(Tables, explain(Variant, Answer), link(_, Serial, _)),
+        Than = older(Serial, Tables)
+    ;   Than = any
+    ),
+    replay(Answer, [],
+           findall(part(Rank, Value, Part),
+                   contribution(Variant, Answer, Than, Rank, Value, Part,
+                                Options),
+                   Parts0), Options),
+    sort(1, @=<, Parts0, Parts1),
+    partition(older_part, Parts1, Older, _),
+    (   contributing(Older, Answer, Proofs)
+    ->  true
+    ;   contributing(Parts1, Answer, Proofs)
+    ),
+    (   Proofs = [Proof]
+    ->  true
+    ;   combined_node(Answer, Proofs, Proof)
+    ).
+
+older_part(part(Rank, _, _)) :-
+    Rank < 2.
+
+%   Enumerate the results of the clauses.  Rank is 0 if the result does not
+%   depend on tables, 1 if it only depends on goals older than Answer and 2
+%   otherwise.
+
+contribution(Variant, Answer, Than, Rank, Value, Part, Options) :-
+    Answer = M:Plain,
+    copy_term(Variant, Copy),
+    Copy = M:Head,
+    copy_term(Plain, Plain1),
+    M:'$table_mode'(Plain1, NonModed, _),
+    '$wrapped_implementation'(Copy, table, Implementation),
+    record_proof(M:Implementation, Root, Options),
+    proof_truth(Root, true),
+    M:'$table_mode'(Head, NonModed1, Value),
+    NonModed1 =@= NonModed,
+    proof_children(Root, [Part], Options),
+    tabled_goals(Part, Goals, Options),
+    \+ ( member(Goal, Goals),
+         Goal =@= Answer
+       ),
+    contribution_rank(Goals, Than, Rank).
+
+contribution_rank([], _, Rank) =>
+    Rank = 0.
+contribution_rank(Goals, older(Serial, Tables), Rank),
+    \+ maplist(older(Serial, Tables), Goals) =>
+    Rank = 2.
+contribution_rank(_, _, Rank) =>
+    Rank = 1.
+
+%   combine(+Old, +Head, +Value, -New) is semidet.
+%
+%   Old and New are `[]` or value(Combined).  Fails if Value does not make a
+%   difference.
+
+combine([], _, Value, New) =>
+    New = value(Value).
+combine(value(Old), M:Head, Value, New) =>
+    M:'$table_update'(Head, Old, Value, Combined),
+    !,
+    Combined \=@= Old,
+    New = value(Combined).
+
+%   contributing(+Parts, +Answer, -Proofs) is semidet.
+%
+%   Proofs are the proofs of the members of Parts that change the combined
+%   value.  Fails if the final value is not the one of Answer.
+
+contributing(Parts, Answer, Proofs) :-
+    Answer = M:Plain,
+    M:'$table_mode'(Plain, _, Expected),
+    combine_parts(Parts, Answer, [], value(Value), Proofs),
+    same_value(Value, Expected).
+
+combine_parts([], _, Value, Value, []).
+combine_parts([part(_, Value, Proof)|T], Answer, Value0, Combined, Proofs) :-
+    (   combine(Value0, Answer, Value, Value1)
+    ->  Proofs = [Proof|Proofs1]
+    ;   Value1 = Value0,
+        Proofs = Proofs1
+    ),
+    combine_parts(T, Answer, Value1, Combined, Proofs1).
+
+%   As we may combine in another order, the sum of floats can be slightly
+%   different.
+
+same_value(V1, V2) :-
+    V1 =@= V2,
+    !.
+same_value(V1, V2) :-
+    float(V1),
+    float(V2),
+    !,
+    abs(V1-V2) =< 1.0e-9*max(abs(V1),abs(V2)).
+same_value(V1, V2) :-
+    compound(V1),
+    compound(V2),
+    compound_name_arguments(V1, Name, Args1),
+    compound_name_arguments(V2, Name, Args2),
+    maplist(same_value, Args1, Args2).
+
+%   Node for Answer that has Proofs as children.
+
+combined_node(M:Plain, Proofs, Node) :-
+    link_contributions(Proofs, [], Tip),
+    proof_leaf(M:Plain, Node),
+    setarg(3, Node, combined),
+    setarg(5, Node, Tip).
+
+link_contributions([], Tip, Tip).
+link_contributions([H0|T], Previous, Tip) :-
+    H0 = '$proof'(Goal,M,Clause,PC,Children,_,_,Info0,Id,Calls,Undefined),
+    Info is Info0 /\ \0b010,            % do not open it
+    H = '$proof'(Goal,M,Clause,PC,Children,Previous,contribution,Info,Id,Calls,
+                 Undefined),
+    link_contributions(T, H, Tip).
 
                 /*******************************
                 *       UNDEFINED ANSWERS      *

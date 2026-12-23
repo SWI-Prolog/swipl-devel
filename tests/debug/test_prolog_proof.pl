@@ -40,6 +40,7 @@
 :- autoload(library(apply), [maplist/3]).
 :- autoload(library(aggregate), [aggregate_all/3]).
 :- autoload(library(lists), [numlist/3, member/2, memberchk/2, append/3]).
+:- autoload(library(ordsets), [ord_union/3]).
 :- autoload(library(wfs), [call_delays/2]).
 
 /** <module> Test recording proof trees
@@ -53,6 +54,7 @@ test_prolog_proof :-
                 proof_budget,
                 proof_hazard,
                 proof_table,
+                proof_combined,
                 proof_undefined
               ]).
 
@@ -376,8 +378,6 @@ test(no_answer, fail) :-
     table_goals(tpath(1,_), _:tpath(1,9), _).
 test(min, C-Goals == 2-[tsp(1,3,1),te(3,2,1)]) :-
     table_goals(tsp(1,2,_), _:tsp(_,_,C), Goals).
-test(sum, error(permission_error(replay(different), goal, _))) :-
-    table_goals(tsum(1,_), _, _).
 test(tnot, Goals == [tnp(1),tnot(tnq(1))]) :-
     table_goals(tnr(_), _, Goals).
 test(undefined, Goals == [tnot(tv)]) :-
@@ -436,6 +436,96 @@ test(open_no_table, error(permission_error(explain(no_table), goal, _))) :-
     proof_open(Leaf, _, []).
 
 :- end_tests(proof_table).
+
+:- begin_tests(proof_combined, [cleanup(abolish_all_tables)]).
+
+:- table msum(_,sum), mtot(_,sum), mset(_,lattice(union/3)), mmin(_,min),
+         mtwo(_,min,max), mrec(_,_,sum), mflt(_,sum).
+
+me(a, 1).
+me(a, 5).
+me(b, 2).
+
+msum(X, C) :- me(X, C).
+
+mtot(x, C) :- member(X, [a,b]), msum(X, C).
+
+mflt(x, C) :- member(C, [0.1,0.2,0.3,0.7]).
+
+%   Each set holds the nodes one can reach, using a cycle
+
+mv(1, 2).
+mv(2, 3).
+mv(3, 1).
+
+mset(X, S) :- mv(X, Y), mset(Y, S).
+mset(X, [X]) :- mv(X, _).
+
+union(S1, S2, S) :- ord_union(S1, S2, S).
+
+mmin(X, C) :- me(X, C).
+
+mtwo(X, C, C) :- me(X, C).
+
+mrec(X, Y, 1) :- mv(X, Y).
+mrec(X, Y, N) :- mv(X, Z), mrec(Z, Y, N), N < 5.
+
+%   Goals are the goals of the results that are combined
+
+results(Variant, Answer, Goals) :-
+    moded_proof(Variant, Answer, Proof),
+    assertion(proof_property(Proof, combined)),
+    assertion(\+ proof_clause(Proof, _)),
+    proof_children(Proof, Children),
+    findall(G, ( member(C, Children),
+                 assertion(proof_property(C, contribution)),
+                 assertion(proof_clause(C, _)),
+                 proof_goal(C, _:G)
+               ), Goals).
+
+moded_proof(Variant, Answer, Proof) :-
+    abolish_all_tables,
+    forall(Variant, true),
+    current_table(Variant, Table),
+    proof_tables(Tables),
+    once(table_proof(Table, _:Answer, Proof, [tables(Tables)])).
+
+test(sum, Goals == [msum(a,1),msum(a,5)]) :-
+    results(msum(_,_), msum(a,6), Goals).
+test(single, Goal == msum(b,2)) :-      % nothing to combine
+    moded_proof(msum(_,_), msum(b,_), Proof),
+    assertion(\+ proof_property(Proof, combined)),
+    assertion(proof_clause(Proof, _)),
+    proof_goal(Proof, _:Goal).
+test(nested, Goals == [mtot(x,6),mtot(x,2)]) :-
+    results(mtot(_,_), mtot(x,8), Goals).
+test(float, Count == 4) :-
+    results(mflt(_,_), _, Goals),
+    length(Goals, Count).
+test(origin, all(Results == [ [mset(1,[1]),mset(1,[1,2,3])],
+                              [mset(2,[2]),mset(2,[1,2,3])],
+                              [mset(3,[3]),mset(3,[1,2,3])]
+                            ])) :-      % shows where each member is from
+    member(X, [1,2,3]),
+    results(mset(X,_), mset(X,_), Results).
+test(select, Goal == mmin(a,1)) :-
+    moded_proof(mmin(_,_), mmin(a,_), Proof),
+    assertion(\+ proof_property(Proof, combined)),
+    proof_goal(Proof, _:Goal).
+test(two_modes, Goals == [mtwo(a,1,1),mtwo(a,5,5)]) :-
+    results(mtwo(_,_,_), mtwo(a,1,5), Goals).
+test(open, Goals == [msum(a,1),msum(a,5)]) :-
+    abolish_all_tables,
+    once(record_proof(msum(a,_), Root)),
+    proof_children(Root, [Leaf]),
+    proof_open(Leaf, Proof, []),
+    proof_children(Proof, Children),
+    maplist(proof_goal, Children, Goals0),
+    findall(G, member(_:G, Goals0), Goals).
+test(replaced, error(permission_error(replay(different), goal, _))) :-
+    moded_proof(mrec(1,_,_), mrec(1,1,_), _).
+
+:- end_tests(proof_combined).
 
 :- begin_tests(proof_undefined, [cleanup(abolish_all_tables)]).
 

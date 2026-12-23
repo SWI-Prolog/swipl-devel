@@ -54,6 +54,7 @@ latter reads commands from a string.
 test_prolog_ddebug :-
     run_tests([ diagnose,
                 ddebug,
+                ddebug_moded,
                 ddebug_undefined
               ]).
 
@@ -311,6 +312,20 @@ test(find_more, true) :-
 
 :- end_tests(ddebug).
 
+:- begin_tests(ddebug_moded, [cleanup(abolish_all_tables)]).
+
+test(combined, true) :-
+    dd(ddebug(total(x,_)), "2twcwq", Out),
+    has(Out, "Results that are combined for the query"),
+    has(Out, "[2] total(x, 5)"),
+    has(Out, "Proof of goal 2"),
+    has(Out, "All calls and answers of goal s.1").
+test(combine, true) :-                  % all goals are correct
+    dd(ddebug(total(x,_)), "wcq", Out),
+    has(Out, "the way the table combines the results is wrong").
+
+:- end_tests(ddebug_moded).
+
 :- begin_tests(ddebug_undefined, [cleanup(abolish_all_tables)]).
 
 %   move(2,1) is wrong: win(1) should be true and win(2) false.
@@ -487,6 +502,13 @@ half_sum(X, Y, Z) :- add(X, Y, S), half(S, Z).
 add(X, Y, Z) :- Z is X+Y.
 
 half(X, Y) :- Y is X//2.
+
+:- table total(_,sum).
+
+total(X, C) :- item(X, C).
+
+item(x, 1).
+item(x, 5).
 
 :- table win/1.
 

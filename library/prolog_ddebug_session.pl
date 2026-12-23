@@ -70,7 +70,7 @@ user interaction.  It is shared by user interfaces.  There are two layers:
     replies as dicts that only hold text and numbers.  This is intended for
     remote users, such as a model using MCP.
 
-## Paths
+## Paths {#ddebug-session-paths}
 
 A node is identified by the path from the first node.  A path is an atom
 that consists of steps separated by a dot.  The path of the first node is
@@ -94,10 +94,14 @@ of the clause.
             [ dd_kind/2, dd_goal/2, dd_children/3, dd_open_tabled/4,
               dd_property/2,
               dd_search/3, dd_normal_verdict/3,
+              dd_must_search/2, dd_may_search/1,
               dd_start/2, dd_next_question/6, dd_location/2,
               dd_call_location/2, dd_bindings/2, dd_hides_goals/1
             ]).
-:- autoload(library(prolog_proof), [record_proof/3, replay/4, proof_tables/1, negated_goal/2]).
+:- autoload(library(prolog_proof),
+            [ record_proof/3, replay/4, proof_tables/1,
+              proof_clause/2, proof_children/3, proof_goal/2
+            ]).
 :- autoload(library(prolog_proof_search),
             [ record_search/3, search_answers/2 ]).
 
@@ -168,7 +172,7 @@ table_text(explain(restraint), Text) =>
 table_text(explain(circular), Text) =>
     Text = "All proofs we found for this tabled goal depend on itself".
 table_text(replay(different), Text) =>
-    Text = "No clause of this tabled predicate gives this answer".
+    Text = "The clauses of this tabled predicate do not give this answer".
 
 %!  dd_callers(+Session, -Callers) is det.
 %
@@ -383,7 +387,7 @@ dd_judge(Verdict0, Reason, S0, S, Next) :-
     add_verdict(Node, Verdict, Reason, S0, S1),
     (   wrong_path(S1.path, S1, Path)
     ->  go(Path, S1, S2),
-        less_true(S2, S3),
+        must_search(S2, S3),
         continue(S3, S, Next)
     ;   Verdict == inadmissible,
         dd_move(up, S1, S2)
@@ -393,17 +397,16 @@ dd_judge(Verdict0, Reason, S0, S, Next) :-
         Next = none
     ).
 
-%   If the current node is undefined and should be true, we must look at all
-%   calls it made.  For a negated goal we already have the call.
+%   Go to all calls made by the current node if we need these to find the
+%   cause.
 
-less_true(S0, S) :-
+must_search(S0, S) :-
     dd_current(S0, Node),
-    not_correct(S0, Node, true),
-    dd_goal(Node, Goal),
-    \+ negated_goal(Goal, _),
+    not_correct(S0, Node, Verdict),
+    dd_must_search(Node, Verdict),
     !,
     dd_move(search, S0, S).
-less_true(S, S).
+must_search(S, S).
 
 %   not_correct(+Session, +Node, -Verdict) is semidet.
 %
@@ -428,8 +431,16 @@ continue(S0, S, Next) :-
     ->  Children = S0.children
     ;   dd_children(Node, Children, S0.options) % raises
     ),
-    dd_next_question(Node, Children, dd_verdict(S0), Next, Steps, S0.options),
-    down_steps(Steps, S0, S).
+    dd_next_question(Node, Children, dd_verdict(S0), Next0, Steps,
+                     S0.options),
+    (   Next0 == bug,
+        Steps == [],
+        dd_may_search(Node)
+    ->  dd_move(search, S0, S1),
+        continue(S1, S, Next)
+    ;   Next = Next0,
+        down_steps(Steps, S0, S)
+    ).
 
 %   We cannot do better for a tabled goal without a proof.
 
@@ -518,8 +529,9 @@ same_key(Key, judged(Key1,_,_)) :-
 %
 %   Verdicts is a list verdict(Kind, Goal, Verdict, Reason) with all
 %   verdicts, the first one that was given first.  Kind is `answer` if this
-%   is about the goal being true and `call` if this is about all answers of
-%   the goal.  Verdict is `true` or `false` if the goal is undefined and
+%   is about the goal being true, `call` if this is about all answers of
+%   the goal and `contribution` if this is about a result that is combined
+%   with others.  Verdict is `true` or `false` if the goal is undefined and
 %   this is what it should be.
 
 dd_verdicts(Session, Verdicts) :-
@@ -532,6 +544,7 @@ dd_verdicts(Session, Verdicts) :-
 
 key_goal(answer(true(Goal)), answer, Goal, false).
 key_goal(answer(undefined(Goal)), answer, Goal, true).
+key_goal(answer(contribution(Goal,_,_)), contribution, Goal, false).
 key_goal(call(Goal,_,_), call, Goal, false).
 
 shown_verdict(true, wrong, Verdict) =>
@@ -552,12 +565,25 @@ verdict_key(Node, Key) :-
     ),
     copy_term_nat(Key0, Key).
 
+%   A result that is combined with others is not an answer.  There may be
+%   several for the same goal.
+
 answer_truth(Node, Truth) :-
     dd_goal(Node, Goal),
-    (   dd_property(Node, undefined)
+    (   is_contribution(Node)
+    ->  proof_clause(Node, Clause),
+        proof_children(Node, Children, [expand(false)]),
+        maplist(proof_goal, Children, Goals),
+        Truth = contribution(Goal, Clause, Goals)
+    ;   dd_property(Node, undefined)
     ->  Truth = undefined(Goal)
     ;   Truth = true(Goal)
     ).
+
+is_contribution(Node) :-
+    dd_kind(Node, proof),
+    dd_property(Node, contribution),
+    !.
 
 %!  dd_find(+Term, +Session, -Hits) is det.
 %
@@ -636,6 +662,8 @@ goal_matches(Term, _:Goal) :-
 %     - undefined
 %       `true` if this is a proof or answer that is undefined according to
 %       the well-founded semantics.
+%     - combined
+%       `true` if this is an answer that combines the results in `children`.
 %     - location, called_from
 %       Text File:Line for the clause and the call.
 %     - question
@@ -735,6 +763,10 @@ child_description(kind, _, Node, Kind, _) :-
 child_description(undefined, _, Node, true, _) :-
     dd_property(Node, undefined),
     !.
+child_description(combined, _, Node, true, _) :-
+    dd_kind(Node, proof),
+    dd_property(Node, combined),
+    !.
 child_description(verdict, S, Node, Verdict, _) :-
     dd_verdict(S, Node, Verdict0),
     (   dd_property(Node, undefined)
@@ -765,6 +797,8 @@ dd_question(Node, Question) :-
         )
     ;   dd_property(Node, undefined)
     ->  Question = "Is it correct that this is undefined?"
+    ;   is_contribution(Node)
+    ->  Question = "Is it correct that this is one of the results?"
     ;   Question = "Is this correct?"
     ).
 

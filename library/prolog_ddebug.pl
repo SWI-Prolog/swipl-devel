@@ -104,7 +104,7 @@ All output is printed using print_message/2 and a term ddebug(Message).
               dd_start/2,
               dd_hides_goals/1
             ]).
-:- autoload(library(prolog_proof), [record_proof/3, replay/4, negated_goal/2]).
+:- autoload(library(prolog_proof), [record_proof/3, replay/4, negated_goal/2, combines_answers/1]).
 :- autoload(library(prolog_proof_search), [record_search/3, search_answers/2]).
 :- autoload(library(readutil), [read_line_to_string/2]).
 :- autoload(library(terms), [term_factorized/3, term_size/2]).
@@ -1248,6 +1248,12 @@ bug(Node, State) -->
     !,
     bug_line('This call is wrong, but the calls it makes are correct.'),
     bug_line('A clause of this predicate is wrong or missing.'),
+    (   { dd_goal(Node, Goal),
+          combines_answers(Goal)
+        }
+    ->  bug_line('Or, the way the table combines the results is wrong.')
+    ;   []
+    ),
     (   { dd_current_children(State.session, Children),
           member(Child, Children),
           dd_property(Child, status(pruned)),
@@ -1362,6 +1368,9 @@ location(Node, State) -->
     },
     (   { Kind == call }
     ->  [ ansi(comment, '% All calls and answers of ~w', [Name]) ],
+        { Source = 'Predicate' }
+    ;   { dd_property(Node, combined) }
+    ->  [ ansi(comment, '% Results that are combined for ~w', [Name]) ],
         { Source = 'Predicate' }
     ;   [ ansi(comment, '% Proof of ~w', [Name]) ],
         { Source = 'Clause' }

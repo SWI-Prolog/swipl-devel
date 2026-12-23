@@ -238,9 +238,18 @@ each other, the goal is explained using answers that were found before it.
 This requires evaluating the goal once more, which is done in an engine using
 its own tables (see \predref{proof_tables}{1}).
 Going to \term{tnot}{Goal} or \term{not_exists}{Goal} shows the call to
-\arg{Goal}, i.e., why it has no answers.  Answers that combine several
-results, such as those of the mode \const{sum}, are reported, but not
-explained.
+\arg{Goal}, i.e., why it has no answers.
+
+    \definition{Tables with modes}
+See \secref{tabling-mode-directed}.  If the mode combines several results,
+as \const{sum} and \const{lattice} do, going to an answer shows the results
+that were combined.  If such an answer is wrong, a result may be wrong or
+missing and Prolog continues with all calls made by the goal.  If the mode
+selects a result, as \const{min} does, Prolog first looks at the proof of the
+answer.  If this is correct a better result must be missing and Prolog also
+continues with all calls.  If a table depends on itself and combining a result
+twice matters, for example when counting paths, the answer may be reported, but
+not explained.
 
     \definition{Undefined goals}
 Goals that are undefined according to the well-founded semantics (see

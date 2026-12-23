@@ -82,7 +82,7 @@ recorded and the limit on the size are the same as for record_proof/3.
 :- autoload(library(lists), [member/2, nth1/3]).
 :- autoload(library(option), [option/2, option/3, merge_options/3]).
 :- autoload(library(prolog_proof),
-            [ replay/4, proof_goal/2, proof_property/2, proof_root/3,
+            [ replay/4, proof_goal/2, proof_property/2, proof_root/3, moded_goal/2,
               proof_info_property/4
             ]).
 :- autoload(library(time), [call_with_time_limit/3]).
@@ -196,7 +196,10 @@ proof_search(Proof, Call) :-
 proof_search(Proof, Call, Options) :-
     proof_goal(Proof, Goal),
     findall(H, proof_property(Proof, hazard(H)), Hazards),
-    search_again(Goal, Hazards, Call, Options).
+    (   moded_goal(Goal, General)
+    ->  search_again(General, Hazards, Call, Options)
+    ;   search_again(Goal, Hazards, Call, Options)
+    ).
 
 search_again(Goal, Hazards, Call, Options) :-
     replay(Goal, Hazards, record_search(Goal, Root, Options), Options),
@@ -334,14 +337,19 @@ calls(I, S, Calls) =>
 %   tabled.  This runs the clauses, where the tabled goals they call use
 %   their tables.  Call may have the same answer multiple times and its
 %   caller is not known.  If Call0 is not tabled, Call is Call0.  Clauses are
-%   run without checking replay_hazard/2.
+%   run without checking replay_hazard/2.  If the table has modes, such as
+%   `min` or `sum`, the answers of Call are all results of the clauses rather
+%   than the selected or combined one.
 
 search_open(Call, Call, _) :-
     \+ search_property(Call, tabled),
     !.
 search_open(Call, Again, Options) :-
     search_goal(Call, Goal),
-    copy_term(Goal, M:Plain),
+    (   moded_goal(Goal, M:Plain)
+    ->  true
+    ;   copy_term(Goal, M:Plain)
+    ),
     '$wrapped_implementation'(M:Plain, table, Implementation),
     search_again(M:Implementation, [], Again, Options).
 
