@@ -43,7 +43,8 @@
 test_wfs :-
     run_tests([ wfs_delays,
 		wfs_dwin,
-		wfs_moded
+		wfs_moded,
+		wfs_order
 	      ]).
 
 :- begin_tests(wfs_delays).
@@ -153,6 +154,39 @@ test(residual, C =@= [ (mq(f(X)):-mm(f(X),4)),
     !.
 
 :- end_tests(wfs_moded).
+
+
+:- begin_tests(wfs_order).
+
+%   The truth of a goal may not depend on the goals called before it.
+%   Here, om(5) is undefined when on(1) delays on tnot(om(5)) and true
+%   before on(1) gets its (conditional) answer.
+
+:- table ow/1, om/1, on/1.
+
+mv(5,4).
+mv(4,4).
+mv(1,5).
+mv(5,2).
+mv(1,3).
+mv(5,1).
+
+ow(X) :- mv(X,Y), tnot(ow(Y)).
+om(X) :- mv(X,Y), on(Y), tnot(om(Y)).
+om(X) :- mv(X,Y), tnot(on(Y)).
+on(X) :- mv(X,Y), om(Y), tnot(ow(X)).
+on(X) :- on(X).
+on(X) :- mv(X,Y), tnot(om(Y)), on(Y).
+
+test(decided_delay, [ forall(member(First, [true,om(5),om(1),om(_),on(_)])),
+                      cleanup(abolish_all_tables),
+                      Delays == []
+                    ]) :-
+    abolish_all_tables,
+    forall(First, true),
+    findall(D, call_delays(on(1), D), Delays).
+
+:- end_tests(wfs_order).
 
 
 % Use imported definitions to test qualification

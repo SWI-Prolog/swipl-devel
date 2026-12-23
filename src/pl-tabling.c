@@ -1423,6 +1423,16 @@ merge_component(tbl_component *c)
 }
 
 
+/* Make sure `c` is simplified on completion */
+
+static void
+need_simplify_component(tbl_component *c)
+{ if ( c->neg_status == SCC_NEG_NONE ||
+       c->neg_status == SCC_NEG_SIMPLIFY )
+    c->neg_status = SCC_NEG_DELAY;
+}
+
+
 static void
 wl_set_component(worklist *wl, tbl_component *c)
 { wl->component = c;
@@ -1433,10 +1443,9 @@ wl_set_component(worklist *wl, tbl_component *c)
   { DEBUG(MSG_TABLING_MERGE,
 	  Sdprintf("Merging negative literal into SCC %zd\n",
 		   pointerToInt(c)));
-    if ( c->neg_status == SCC_NEG_NONE )
-      c->neg_status = SCC_NEG_DELAY;
-    else if ( c->neg_status == SCC_NEG_SIMPLIFY )
-      c->neg_status = SCC_NEG_DELAY;
+    need_simplify_component(c);
+  } else if ( !isEmptyBuffer(&wl->late_delays) )
+  { need_simplify_component(c);
   }
 }
 
@@ -2042,9 +2051,47 @@ add_to_wl_delays(trie *at, trie_node *answer, worklist *wla)
 }
 
 
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Have simplify_component() propagate the truth of `answer` of `variant` when
+the component of `wl` completes.  If `answer` is NULL, `variant` is ground
+and unconditionally true, which decides the delayed tnot(variant).
+
+If `instance` is true, `answer` is the node for an instantiated answer.  That
+there is no such answer does not make it false, as it is an instance of a
+more general answer.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
 static void
-add_to_wl_pos_undefined(worklist *wl, trie_node *answer)
-{ addBuffer(&wl->pos_undefined, answer, trie_node *);
+add_to_wl_late_delays(worklist *wl, trie *variant, trie_node *answer,
+		      bool instance)
+{ late_delay d = { .variant  = variant,
+		   .answer   = answer,
+		   .instance = instance
+		 };
+
+  addBuffer(&wl->late_delays, d, late_delay);
+  need_simplify_component(wl->component);
+}
+
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+True if a delay that is being added to an answer is already decided.  This
+happens if a goal was undefined when a suspension delayed on it and became
+unconditionally true before the suspension produced its answer.  As the
+truth of the goal was propagated before this answer existed, we must
+propagate it again.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+static bool
+delay_is_decided(const delay *d)
+{ if ( d->answer )
+  { return ( !IS_REC_DELAY(d->answer) &&
+	     d->answer->value && !answer_is_conditional(d->answer) );
+  } else
+  { worklist *wl = d->variant->data.worklist;
+
+    return WL_IS_WORKLIST(wl) && wl->has_answers;
+  }
 }
 
 
@@ -2271,8 +2318,7 @@ retry:
 		  DEBUG(MSG_TABLING_DELAY_VAR,
 			print_delay("Waiting for instantiated",
 				    at->data.variant, an));
-		  // TBD: at->data.worklist?
-		  add_to_wl_pos_undefined(wl, an);
+		  add_to_wl_late_delays(wl, at, an, true);
 		} else
 		{ return trie_trie_error(rc, at);
 		}
@@ -2317,6 +2363,8 @@ retry:
 	{ if ( d[i].variant )
 	  { if ( !add_to_wl_delays(d[i].variant, answer, wl) )
 	      return UDL_FALSE;
+	    if ( unlikely(delay_is_decided(&d[i])) )
+	      add_to_wl_late_delays(wl, d[i].variant, d[i].answer, false);
 	  }
 	}
       }
@@ -2653,7 +2701,7 @@ buffer of our worklist may still point at it.
 If the answer is removed  while its component is  being evaluated, it is
 not (yet) false: it may be derived  again by  a  clause that has not yet
 been evaluated.  In that case `agenda->defer_false` is set and we do not
-propagate, but  add the answer to `pos_undefined`, so simplify_component()
+propagate, but  add the answer to `late_delays`, so simplify_component()
 propagates  it at completion: false if the  node still has no value and
 true if it was derived again unconditionally.  A component is simplified
 at completion only if it has negation or  counted a simplification, so
@@ -2682,10 +2730,7 @@ remove_conditional_answer(spf_agenda *agenda, trie_node *answer)
 
     if ( !isEmptyBuffer(&wl->delays) )
     { if ( agenda->defer_false && wl->component )
-      { add_to_wl_pos_undefined(wl, answer);
-	if ( wl->component->neg_status == SCC_NEG_NONE ||
-	     wl->component->neg_status == SCC_NEG_SIMPLIFY )
-	  wl->component->neg_status = SCC_NEG_DELAY;
+      { add_to_wl_late_delays(wl, at, answer, false);
       } else
 	push_propagate(agenda, wl, answer, false);
     }
@@ -2987,26 +3032,33 @@ simplify_component(tbl_component *scc)
 	  propagate_result(&agenda, p->worklist, p->answer, p->result);
       }
 
-      if ( !isEmptyBuffer(&wl->pos_undefined) )
-      { trie_node **bn = baseBuffer(&wl->pos_undefined, trie_node *);
-	trie_node **en = topBuffer(&wl->pos_undefined, trie_node *);
-	trie_node **on = bn;
+      if ( !isEmptyBuffer(&wl->late_delays) )
+      { late_delay *bn = baseBuffer(&wl->late_delays, late_delay);
+	late_delay *en = topBuffer(&wl->late_delays, late_delay);
+	late_delay *on = bn;
 
 	for(; bn < en; bn++)
-	{ trie_node *an = *bn;
+	{ trie_node *an = bn->answer;
 
-	  if ( !answer_is_conditional(an) )
-	  { DEBUG(MSG_TABLING_SIMPLIFY,
-		  print_answer("Propagating now unconditional answer", an));
+	  if ( bn->instance && !an->value )
+	  { *on++ = *bn;
+	  } else if ( !an || !answer_is_conditional(an) )
+	  { worklist *dwl = bn->variant->data.worklist;
+
+	    if ( !WL_IS_WORKLIST(dwl) )
+	      continue;
+	    DEBUG(MSG_TABLING_SIMPLIFY,
+		  print_delay("Propagating decided delay",
+			      bn->variant->data.variant, an));
 	    count++;
-	    push_propagate(&agenda, wl, an, an->value != 0);
+	    push_propagate(&agenda, dwl, an, !an || an->value != 0);
 	    while( (p=pop_propagate(&agenda)) )
 	      propagate_result(&agenda, p->worklist, p->answer, p->result);
 	  } else
-	  { *on++ = an;
+	  { *on++ = *bn;
 	  }
 	}
-	wl->pos_undefined.top = (char*)on;
+	wl->late_delays.top = (char*)on;
       }
 
       if ( wl->undefined )
@@ -5055,7 +5107,7 @@ new_worklist(trie *trie)
   if ( trie->data.worklist == WL_GROUND )
     wl->ground = true;
   initBuffer(&wl->delays);
-  initBuffer(&wl->pos_undefined);
+  initBuffer(&wl->late_delays);
   trie->data.worklist = wl;
 
   return wl;
@@ -5086,7 +5138,7 @@ free_worklist(worklist *wl)
     free_cluster(c);
   }
   discardBuffer(&wl->delays);
-  discardBuffer(&wl->pos_undefined);
+  discardBuffer(&wl->late_delays);
 
   release_worklist_handle(wl);
   tbl_free(TBL_FREE_WORKLIST, wl);
