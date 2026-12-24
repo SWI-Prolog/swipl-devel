@@ -1530,8 +1530,9 @@ domain_expand_more_(from_to(From0, To0), M, Op, D) :-
         ).
 domain_expand_more_(split(S0, Left0, Right0), M, Op, split(S, Left, Right)) :-
         S is M*S0,
-        domain_expand_more_(Left0, M, Op, Left),
-        domain_expand_more_(Right0, M, Op, Right).
+        (   M < 0 -> L1 = Right0, R1 = Left0 ; L1 = Left0, R1 = Right0 ),
+        domain_expand_more_(L1, M, Op, Left),
+        domain_expand_more_(R1, M, Op, Right).
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
    Scale a domain down by a constant multiplier. Assuming (//)/2.
