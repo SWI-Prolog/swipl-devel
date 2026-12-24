@@ -76,12 +76,13 @@ correct_goal(Goal0, M, Bindings, M:Goal) :-     % is defined
     current_predicate(_, M:Goal0),
     !,
     correct_meta_arguments(Goal0, M, Bindings, Goal).
-correct_goal(Goal0, M, Bindings, Goal) :-       % correct the goal
+correct_goal(Goal0, M, Bindings, GM:Goal) :-    % correct the goal
     dwim_predicate_list(M:Goal0, DWIMs0),
     !,
     principal_predicates(DWIMs0, M, DWIMs),
     correct_literal(M:Goal0, Bindings, DWIMs, Goal1),
-    correct_meta_arguments(Goal1, M, Bindings, Goal).
+    strip_module(M:Goal1, GM, Goal2),           % Goal1 may be qualified
+    correct_meta_arguments(Goal2, GM, Bindings, Goal).
 correct_goal(Goal, Module, _, NewGoal) :-       % try to autoload
     \+ current_prolog_flag(Module:unknown, fail),
     callable(Goal),
