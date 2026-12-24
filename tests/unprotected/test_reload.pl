@@ -177,6 +177,22 @@ test(del_dynamic) :-                            % dynamic remains
     reload(del_dynamic, 1),
     reload(del_dynamic, 2),
     assertion(predicate_property(del_dynamic:p(_), dynamic)).
+test(keep_after_call, Refs == Refs0) :-
+    % First call fuses clause VM code.  Reconsulting the same facts
+    % must still recognise them as unchanged.  Compare the clause
+    % references: replacing all clauses results in the same answers.
+    reload(keep_after_call, 1),
+    forall(keep_after_call:p(_), true),
+    findall(Ref, clause(keep_after_call:p(_), true, Ref), Refs0),
+    reload(keep_after_call, 1),
+    findall(Ref, clause(keep_after_call:p(_), true, Ref), Refs).
+test(keep_after_assert, N == 4) :-
+    reload(keep_after_call, 1),
+    findall(P, keep_after_call:p(P), Ps),
+    retractall(keep_after_call:p(_)),
+    forall(member(P, Ps), assertz(keep_after_call:p(P))),
+    reload(keep_after_call, 1),
+    aggregate_all(count, keep_after_call:p(_), N).
 test(del_det) :-                                % dynamic remains
     reload(del_det, 1),
     reload(del_det, 2),

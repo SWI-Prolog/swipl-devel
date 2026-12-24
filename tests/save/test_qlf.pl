@@ -156,7 +156,44 @@ test(expansion_aux,
     load_files(Qlf, []),
     test_qlf_expansion_aux:t(X).
 
+% qcompile/1 reconsults the source.  After the predicate has been
+% called, fusion rewrites clause opcodes; unchanged facts must still
+% be kept rather than replaced (same clause references) or duplicated.
+test(qcompile_after_call,
+     [ Refs == Refs0,
+       setup(qcompile_after_call_file(Pl, Qlf)),
+       cleanup(remove_files([Pl, Qlf]))
+     ]) :-
+    consult(Pl),
+    forall(test_qlf_keep:p(_), true),
+    findall(Ref, clause(test_qlf_keep:p(_), true, Ref), Refs0),
+    qcompile(Pl),
+    findall(Ref, clause(test_qlf_keep:p(_), true, Ref), Refs).
+test(qcompile_after_assert,
+     [ N == 4,
+       setup(qcompile_after_call_file(Pl, Qlf)),
+       cleanup(remove_files([Pl, Qlf]))
+     ]) :-
+    consult(Pl),
+    findall(P, test_qlf_keep:p(P), Ps),
+    retractall(test_qlf_keep:p(_)),
+    forall(member(P, Ps), assertz(test_qlf_keep:p(P))),
+    qcompile(Pl),
+    aggregate_all(count, test_qlf_keep:p(_), N).
+
 :- end_tests(qlf).
+
+%!  qcompile_after_call_file(-PlFile, -QlfFile) is det.
+%
+%   Dynamic facts whose VM code is fused on the first call.
+
+qcompile_after_call_file(Pl, Qlf) :-
+    current_prolog_flag(tmp_dir, Tmp),
+    directory_file_path(Tmp, 'test_qlf_keep.pl', Pl),
+    file_name_extension(Base, pl, Pl),
+    file_name_extension(Base, qlf, Qlf),
+    write_source(Pl,
+                 ':- module(test_qlf_keep, []).\n:- dynamic p/1.\np(a).\np(foo).\np(bar(1)).\np(baz).\n').
 
 %!  expansion_aux_file(-PlFile, -QlfFile) is det.
 %
