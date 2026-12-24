@@ -193,8 +193,11 @@ set(noqlf_pattern
     "home/customize/.*"
     "home/xpce/prolog/boot/.*[.]pl"
     "home/xpce/prolog/lib/compatibility/.*[.]pl"
-    "home/library/ext/ltx2htm/sty_.*[.]pl")
+    "home/library/ext/ltx2htm/sty_.*[.]pl"
+    "home/library/ext/protobufs/bootstrap/.*")
 
+# WARNING: If you update noqlf_file, also update the exclude/1
+#          and exclude_dir/1 facts in library/prolog_qlfmake.pl
 set(noqlf_file
     home/library/tabling.pl
     home/library/prolog_qlfmake.pl
@@ -232,7 +235,9 @@ set(noqlf_file
     home/library/ext/json/http/json.pl
     home/library/ext/json/http/json_convert.pl
     home/library/ext/json/http/js_grammar.pl
-    home/library/ext/semweb/semweb/rdf_sandbox.pl)
+    home/library/ext/semweb/semweb/rdf_sandbox.pl
+    home/library/ext/protobufs/protoc-gen-swipl
+    )
 
 set(include_src_pattern
     "library/tabling[.]pl$"
