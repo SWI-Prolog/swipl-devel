@@ -61,7 +61,14 @@ macro(configure_pgo pgo_tag)
   # Set compiler-specific PGO parameters
   if(CMAKE_C_COMPILER_ID MATCHES "Clang")
     set(PGO_OUTPUT_FILE     ${PGO_DIR}/swipl.profdata)
-    set(PGO_GENERATE_FLAGS -fprofile-generate=${PGO_DIR})
+    # Clang PGO value-profiles indirect calls.  VMI dispatch makes those
+    # calls with many successor targets.  The default of one counter per
+    # site exhausts the static vnode pool during bench/run.pl, so hot
+    # sites lose their successor lists.  24 matches the runtime cap on
+    # values tracked per site.  Keep -mllvm off the link line.
+    set(PGO_GENERATE_FLAGS -fprofile-generate=${PGO_DIR}
+                           -mllvm -vp-counters-per-site=24)
+    set(PGO_GENERATE_LINK_FLAGS -fprofile-generate=${PGO_DIR})
     set(PGO_USE_FLAGS      -fprofile-use=${PGO_OUTPUT_FILE})
     get_filename_component(CMAKE_C_COMPILER_DIR ${CMAKE_C_COMPILER} DIRECTORY)
     set(PROFDATA_NAMES llvm-profdata)
