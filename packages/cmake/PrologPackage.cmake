@@ -68,7 +68,7 @@ endif()
 
 # add_index(dir file ...)
 #
-# Create INDEX.pl for ${dir} if at least on of the files is a .pl file
+# Create INDEX.pl for ${dir} if at least one of the files is a .pl file
 
 function(add_index dir)
   if(dir)
