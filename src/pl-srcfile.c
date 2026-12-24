@@ -1099,12 +1099,53 @@ keep_clause(DECL_LD p_reload *r, Clause clause)
 }
 
 
+#ifdef O_VMI_FUSE
+/* Compare VM code while ignoring fusion.  Fusion rewrites opcodes in
+ * place on the first call of a predicate; a newly compiled clause is
+ * still unfused.  The instruction layout and arguments stay the same,
+ * so decode()/fetchop() see the original program.
+ */
+
+static bool
+equal_clause_codes(Clause cl1, Clause cl2)
+{ Code pc1  = cl1->codes;
+  Code pc2  = cl2->codes;
+  Code end1 = pc1 + cl1->code_size;
+  Code end2 = pc2 + cl2->code_size;
+
+  while ( pc1 < end1 && pc2 < end2 )
+  { Code next1 = stepPC(pc1);
+    Code next2 = stepPC(pc2);
+    size_t n1 = next1 - pc1;
+    size_t n2 = next2 - pc2;
+
+    if ( n1 != n2 ||
+	 fetchop(pc1) != fetchop(pc2) ||
+	 ( n1 > 1 &&
+	   memcmp(pc1+1, pc2+1, (n1-1)*sizeof(code)) != 0 ) )
+      return false;
+
+    pc1 = next1;
+    pc2 = next2;
+  }
+
+  return pc1 == end1 && pc2 == end2;
+}
+#endif
+
+
 static bool
 equal_clause(Clause cl1, Clause cl2)
 { if ( cl1->code_size == cl2->code_size )
   { size_t bytes = (size_t)cl1->code_size * sizeof(code);
 
-    return memcmp(cl1->codes, cl2->codes, bytes) == 0;
+    if ( memcmp(cl1->codes, cl2->codes, bytes) == 0 )
+      return true;
+#ifdef O_VMI_FUSE
+    return equal_clause_codes(cl1, cl2);
+#else
+    return false;
+#endif
   }
 
   return false;
