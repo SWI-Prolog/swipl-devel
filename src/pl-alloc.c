@@ -1535,11 +1535,11 @@ tmp_realloc(void *old, size_t size)
 void
 tmp_free(void *mem)
 { if ( mem )
-  { size_t *sp = mem;
-    size_t osize = *--sp;
+  { Word sp = mem;
+    size_t osize = (size_t)*--sp;
 
 #ifdef O_DEBUG
-    memset(sp, 0xFB, osize+sizeof(size_t));
+    memset(sp, 0xFB, osize+sizeof(word));
 #else
     (void)osize;
 #endif
