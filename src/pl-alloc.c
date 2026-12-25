@@ -1421,8 +1421,8 @@ tmp_realloc(void *mem, size_t req)
       { if ( reg->size > req )
 	{ size_t trunk = reg->size-req;
 
-	  munmap((char*)reg+req, trunk);
-	  reg->size = req;
+	  if ( munmap((char*)reg+req, trunk) == 0 )
+	    reg->size = req;		/* Emscripten: no partial munmap() */
 
 	  return reg->data;
 	} else
