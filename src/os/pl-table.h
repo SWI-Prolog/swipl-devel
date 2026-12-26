@@ -331,11 +331,25 @@ htable_valid_kv(void *kv)
   return kvi > 0 || kvi	< -2;		/* and HTABLE_SENTINEL */
 }
 
-#define PTR_HASH_SHIFT 7		/* drop alignment and tag bits */
-#define pointerHashValue(p, size) ((((intptr_t)(p) >> PTR_HASH_SHIFT) ^ \
-				    ((intptr_t)(p) >> (PTR_HASH_SHIFT+5)) ^ \
-				    ((intptr_t)(p))) & \
-				   ((size)-1))
+/* Keys are often pointers to objects allocated at a regular distance.
+   As the tables use linear probing, the hash must spread these: runs of
+   adjacent slots make lookups slow.  This is Fibonacci hashing, taking
+   the well mixed high bits of the product.
+*/
+
+static inline size_t
+pointerHash(uintptr_t p)
+{
+#if SIZEOF_VOIDP == 8
+  p *= (uintptr_t)0x9E3779B97F4A7C15;
+  return (size_t)(p ^ (p>>32));
+#else
+  p *= (uintptr_t)0x9E3779B9;
+  return (size_t)(p ^ (p>>16));
+#endif
+}
+
+#define pointerHashValue(p, size) (pointerHash((uintptr_t)(p)) & ((size)-1))
 
 #define FOR_TABLE(ht, n, v)					     \
   for( table_key_t n = NULL_KEY,				     \
