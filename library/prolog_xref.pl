@@ -80,6 +80,7 @@
 :- autoload(library(option),[option/2,option/3]).
 :- autoload(library(ordsets),[ord_intersect/2,ord_intersection/3]).
 :- autoload(library(prolog_code), [pi_head/2]).
+:- autoload(library(prolog_hooks), [current_prolog_hook/1]).
 :- autoload(library(prolog_source),
 	    [ prolog_canonical_source/2,
 	      prolog_open_source/2,
@@ -214,16 +215,10 @@ module defined by `Source`.
 %   Define meta-predicates. See  the  examples   in  this  file  for
 %   details.
 
-%!  prolog:hook(Goal)
-%
-%   True if Goal is a hook that  is called spontaneously (e.g., from
-%   foreign code).
-
 :- multifile
     prolog:called_by/4,             % +Goal, +Module, +Context, -Called
     prolog:called_by/2,             % +Goal, -Called
     prolog:meta_goal/2,             % +Goal, -Pattern
-    prolog:hook/1,                  % +Callable
     prolog:generated_predicate/1,   % :PI
     prolog:no_autoload_module/1,    % Module is not suitable for autoloading.
     prolog:xref_source_time/2.      % +Source, =Modified
@@ -1579,69 +1574,7 @@ head_of(Head, Head).
 %   module where they are called.
 
 xref_hook(Hook) :-
-    prolog:hook(Hook).
-xref_hook(Hook) :-
-    hook(Hook).
-
-
-hook(attr_portray_hook(_,_)).
-hook(attr_unify_hook(_,_)).
-hook(attribute_goals(_,_,_)).
-hook(goal_expansion(_,_)).
-hook(term_expansion(_,_)).
-hook(goal_expansion(_,_,_,_)).
-hook(term_expansion(_,_,_,_)).
-hook(resource(_,_,_)).
-hook('$pred_option'(_,_,_,_)).
-hook('$nowarn_autoload'(_,_)).
-
-hook(emacs_prolog_colours:goal_classification(_,_)).
-hook(emacs_prolog_colours:goal_colours(_,_)).
-hook(emacs_prolog_colours:identify(_,_)).
-hook(emacs_prolog_colours:style(_,_)).
-hook(emacs_prolog_colours:term_colours(_,_)).
-hook(pce_principal:get_implementation(_,_,_,_)).
-hook(pce_principal:pce_class(_,_,_,_,_,_)).
-hook(pce_principal:pce_lazy_get_method(_,_,_)).
-hook(pce_principal:pce_lazy_send_method(_,_,_)).
-hook(pce_principal:pce_uses_template(_,_)).
-hook(pce_principal:send_implementation(_,_,_)).
-hook(predicate_options:option_decl(_,_,_)).
-hook(prolog:debug_control_hook(_)).
-hook(prolog:error_message(_,_,_)).
-hook(prolog:expand_answer(_,_,_)).
-hook(prolog:general_exception(_,_)).
-hook(prolog:help_hook(_)).
-hook(prolog:locate_clauses(_,_)).
-hook(prolog:message(_,_,_)).
-hook(prolog:message_context(_,_,_)).
-hook(prolog:message_line_element(_,_)).
-hook(prolog:message_location(_,_,_)).
-hook(prolog:predicate_summary(_,_)).
-hook(prolog:prolog_exception_hook(_,_,_,_,_)).
-hook(prolog:residual_goals(_,_)).
-hook(prolog_edit:load).
-hook(prolog_edit:locate(_,_,_)).
-hook(sandbox:safe_directive(_)).
-hook(sandbox:safe_global_variable(_)).
-hook(sandbox:safe_meta(_,_)).
-hook(sandbox:safe_meta_predicate(_)).
-hook(sandbox:safe_primitive(_)).
-hook(sandbox:safe_prolog_flag(_,_)).
-hook(shlib:unload_all_foreign_libraries).
-hook(system:'$foreign_registered'(_, _)).
-hook(user:exception(_,_,_)).
-hook(user:expand_answer(_,_)).
-hook(user:expand_query(_,_,_,_)).
-hook(user:file_search_path(_,_)).
-hook(user:library_directory(_)).
-hook(user:message_hook(_,_,_)).
-hook(prolog:message_action(_,_)).
-hook(user:portray(_)).
-hook(user:prolog_clause_name(_,_)).
-hook(user:prolog_list_goal(_)).
-hook(user:prolog_predicate_name(_,_)).
-hook(user:prolog_trace_interception(_,_,_,_)).
+    current_prolog_hook(Hook).
 
 %!  arith_callable(+Spec, -Callable)
 %
