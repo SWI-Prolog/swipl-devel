@@ -7017,6 +7017,24 @@ wkl_next_suspension(wkl_step_state *state)
 }
 
 
+/* Get the dependency term of the suspension we resume next into the
+ * cache.  An answer that is passed to many suspensions finds them all
+ * over the memory.  Resuming the current one leaves the time to do so.
+ */
+
+static inline void
+prefetch_suspension(const suspension *sp)
+{
+#if defined(__GNUC__) || defined(__clang__)
+  const char *r = (const char*)UNTNOT(sp->term);
+
+  __builtin_prefetch(r);
+  __builtin_prefetch(r+64);
+  __builtin_prefetch(r+128);
+  __builtin_prefetch(r+192);
+#endif
+}
+
 #define advance_wkl_state(state) LDFUNC(advance_wkl_state, state)
 static bool
 advance_wkl_state(DECL_LD wkl_step_state *state)
@@ -7337,7 +7355,8 @@ work:
 	  });
 
     if ( advance_wkl_state(state) )
-    { ForeignRedoPtr(state);
+    { prefetch_suspension(state->suspensions.here);
+      ForeignRedoPtr(state);
     } else
     { free_wkl_state(state);
       return true;
