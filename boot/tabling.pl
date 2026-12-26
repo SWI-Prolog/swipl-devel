@@ -526,10 +526,21 @@ restart_abstract_tabling(Closure, Wrapper, Worker) :-
 %   would evaluate our call rather than wait for a more general table
 %   that another thread is completing.
 %
+%   (****) The common case for flat calls to private tables that are not
+%   incremental or monotonic. Does the same as the second clause using a
+%   single foreign call.
+%
 %   @tbd  In  the  end  '$tbl_answer_update_dl'/2  is  problematic  with
 %   incremental and shared tabling  as  we   do  not  get the consistent
 %   update view from the compiled result.
 
+start_subsumptive_tabling(Closure, Wrapper, _Worker) :-
+    '$tbl_subsumed_table'(Closure, Wrapper, Trie, Status, Skeleton), % (****)
+    !,
+    (   Status == complete
+    ->  '$tbl_answer_update_dl'(Trie, Skeleton)
+    ;   subsumed_consumer(Skeleton, Status)
+    ).
 start_subsumptive_tabling(Closure, Wrapper, Worker) :-
     (   '$tbl_existing_variant_table'(Closure, Wrapper, Trie, Status, Skeleton)
     ->  '$idg_add_edge'(Trie),

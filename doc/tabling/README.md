@@ -27,6 +27,7 @@ Running `SWIPL=<build>/src/swipl ./test.sh` there stores the results as
 | [Edges of the incremental dependency graph](idg-edges.md) | Implemented |
 | [ErgoAI cyc150: where memory and time go](ergoai-cyc150.md) | Analysis, partly implemented |
 | [Removing conditional answers during WFS simplification](wfs-answer-removal.md) | Fixed, one hazard open |
+| [Which suspension gets which answer when](completion-order.md) | Implemented |
 | [Tools for debugging tabled programs](debugging-tools.md) | Analysis, partly implemented |
 
 Rejected alternatives are described in the document of the topic they

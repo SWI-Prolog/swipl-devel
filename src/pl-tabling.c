@@ -265,12 +265,14 @@ typedef struct
 #define mono_index_insert(src, consumer, mdep, dep)	LDFUNC(mono_index_insert, src, consumer, mdep, dep)
 #define mono_index_build(src)				LDFUNC(mono_index_build, src)
 #define	set_idg_current(atrie)				LDFUNC(set_idg_current, atrie)
+#define idg_current(_)					LDFUNC(idg_current, _)
 #endif /*USE_LD_MACROS*/
 
 #define LDFUNC_DECLARATIONS
 
 static bool	destroy_answer_trie(trie *atrie);
 static bool	set_idg_current(trie *atrie);
+static trie *	idg_current(void);
 static bool	delayed_destroy_table(trie *atrie);
 static void	free_worklist(worklist *wl);
 static void	clean_worklist(worklist *wl);
@@ -8283,6 +8285,151 @@ out:
 }
 
 
+/** '$tbl_subsumed_table'(+Closure, :Wrapper, -Trie, -Status,
+ *			  -Skeleton) is semidet.
+ *
+ * Handle the common case for a call to a predicate that uses call
+ * subsumption: the call is flat, there is no table for it and there is a
+ * more general table that is complete or being evaluated by us.  Trie is
+ * this table, Status is `complete` or a worklist and Skeleton is the
+ * instance of the return skeleton of Trie for Wrapper.  As with
+ * '$tbl_consumer_status'/4 and '$idg_add_edge'/1, merges the component
+ * of an incomplete table and adds the IDG edge.
+ *
+ * Fails without side effects in all other cases, notably if there is a
+ * variant table or the predicate is shared, incremental or monotonic.
+ * See start_subsumptive_tabling/3.
+ *
+ * Time: a variant lookup per matching pattern of the predicate's tables.
+ */
+
+static
+PRED_IMPL("$tbl_subsumed_table", 5, tbl_subsumed_table, 0)
+{ PRED_LD
+  Definition def = NULL;
+  table_props *tp;
+  size_t arity;
+  Module m = NULL;
+  Word p, argv;
+  uint64_t callmask[1];
+  trie *variants = LD->tabling.variant_table;
+  trie *best = NULL;
+  uint64_t best_mask = 0;
+  bool best_complete = false;
+  trie_node *start = NULL;
+  tmp_buffer vars;
+
+  if ( !variants ||
+       !get_closure_predicate(A1, &def) ||
+       !(tp=def->tabling) ||
+       tp->sub_unknown ||
+       tp->sub_type != SUB_PATTERNS_WORD ||
+       ison(tp, TP_VARIANT|TP_INCREMENTAL|TP_MONOTONIC) )
+    return false;
+#ifdef O_PLMT
+  if ( tbl_use_shared(tp) )
+    return false;
+#endif
+
+  arity = def->functor->arity;
+  p = stripModule(valTermRef(A2), &m, SM_NOCREATE);
+  deRef(p);
+  if ( arity == 0 || !hasFunctor(*p, def->functor->functor) )
+    return false;
+  argv = argTermP(*p, 0);
+  if ( sub_pattern(argv, arity, callmask) != SUB_FLAT )
+    return false;
+
+  initBuffer(&vars);
+  for(uint64_t bits = tp->sub_patterns.bits; bits; bits &= bits-1)
+  { uint64_t mask = LSB64(bits);
+    word gargv[SUB_PATTERN_WORD_ARITY];
+    trie_node *node;
+    trie *atrie;
+    bool complete;
+
+    if ( (mask & ~callmask[0]) )
+      continue;
+    for(size_t a=0; a<arity; a++)	/* other args are fresh variables */
+    { if ( (mask & ((uint64_t)1<<a)) )
+      { Word ap = &argv[a];
+
+	deRef(ap);
+	gargv[a] = *ap;
+      } else
+      { gargv[a] = 0;
+      }
+    }
+    emptyBuffer(&vars, (size_t)-1);
+    if ( trie_lookup_flat(variants, &start, &node, def, gargv,
+			  &vars) != true ||
+	 !node->value )
+      continue;
+    atrie = value_trie(node->value);
+    if ( table_is_fresh(atrie) )
+      continue;
+    if ( mask == callmask[0] ||		/* variant */
+	 atrie->data.IDG )
+    { best = NULL;
+      break;
+    }
+    complete = ison(atrie, TRIE_COMPLETE);
+    if ( !complete &&
+	 !(WL_IS_WORKLIST(atrie->data.worklist) &&
+	   atrie->data.worklist->owner == LD) )
+    { best = NULL;
+      break;
+    }
+    if ( !best ||
+	 (complete && !best_complete) ||
+	 (complete == best_complete &&
+	  POPCOUNT64(mask) > POPCOUNT64(best_mask)) )
+    { best          = atrie;
+      best_mask     = mask;
+      best_complete = complete;
+    }
+  }
+  discardBuffer(&vars);
+
+  if ( best )
+  { size_t rarity = arity-POPCOUNT64(best_mask);
+    term_t skel = PL_new_term_ref();
+    trie *ctrie;
+    Word r;
+
+    if ( !hasGlobalSpace(rarity+1) )
+    { int rc;
+
+      if ( (rc=ensureGlobalSpace(rarity+1, ALLOW_GC)) != true )
+	return raiseStackOverflow(rc);
+      p = stripModule(valTermRef(A2), &m, SM_NOCREATE);
+      deRef(p);
+      argv = argTermP(*p, 0);
+    }
+    r = allocGlobalNoShift(rarity+1);
+    *valTermRef(skel) = consCompound(r);
+    *r++ = ret_functor(rarity);
+    for(size_t a=0; a<arity; a++)
+    { if ( !(best_mask & ((uint64_t)1<<a)) )
+	*r++ = linkValI(&argv[a]);
+    }
+
+    if ( (ctrie=idg_current()) && ctrie->data.IDG &&
+	 !idg_add_edge(best, ctrie) )
+      return false;
+    if ( !best_complete && !merge_consumer_component(best->data.worklist) )
+      return false;
+
+    return ( PL_unify_atomic(A3, trie_symbol(best)) &&
+	     (best_complete ? PL_unify_atom(A4, ATOM_complete)
+			    : unify_worklist(A4, best->data.worklist)) &&
+	     PL_unify(A5, skel) );
+  }
+
+  return false;
+}
+
+
 #ifdef O_PLMT
 #define enum_variant_tables(t, shared, ctx) \
 	LDFUNC(enum_variant_tables, t, shared, ctx)
@@ -10748,7 +10895,6 @@ set_idg_current(DECL_LD trie *atrie)
   return true;
 }
 
-#define idg_current(_) LDFUNC(idg_current, _)
 static trie *
 idg_current(DECL_LD)
 { word current = *valTermRef(LD->tabling.idg_current);
@@ -16363,6 +16509,7 @@ BeginPredDefs(tabling)
   PRED_DEF("$tbl_abstract_table",       6, tbl_abstract_table,       0)
   PRED_DEF("$tbl_existing_variant_table", 5, tbl_existing_variant_table, 0)
   PRED_DEF("$tbl_more_general_tables", 2, tbl_more_general_tables, 0)
+  PRED_DEF("$tbl_subsumed_table", 5, tbl_subsumed_table, 0)
   PRED_DEF("$tbl_moded_variant_table",	6, tbl_moded_variant_table,  0)
 #ifdef O_PLMT
   PRED_DEF("$tbl_variant_table",        1, tbl_variant_table,	  NDET)
