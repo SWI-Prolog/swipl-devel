@@ -146,6 +146,24 @@ typedef struct answer
 { trie_node    *node;		/* Point into answer trie */
 } answer;
 
+/* Index of an answer cluster that meets an indexed suspension cluster:
+ * per path of the suspension index, the answers with the same key there
+ * form a chain from the last to the first, as do those that are unbound
+ * at the path.  Used to pass a suspension all its answers.
+ */
+
+typedef struct aindex_path
+{ Table		heads;		/* key -> last answer with that key, plus 1 */
+  ssize_t	wild;		/* last answer unbound at the path, or -1 */
+  ssize_t      *prev;		/* answer -> previous on its chain */
+  bool		exact;		/* keys identify the terms at the path */
+} aindex_path;
+
+typedef struct aindex_table
+{ size_t	npaths;
+  aindex_path	paths[];	/* as sindex_table.paths */
+} aindex_table;
+
 typedef struct
 { worklist     *list;		/* worklist we enumerate */
   cluster      *acp;		/* Current answer cluster */
@@ -162,6 +180,12 @@ typedef struct
   sindex_key	keys[SINDEX_MAX]; /* suspension matching */
   sindex_table *sindex;		/* Index of scp or NULL */
   int		candidates;	/* CAND_* below */
+  bool		by_suspension;	/* pass each suspension all answers */
+  bool		decided;	/* the chain we are on holds only matches */
+  aindex_table *aindex;		/* Index of acp or NULL (by_suspension) */
+  ssize_t	at;		/* current answer (by_suspension) */
+  ssize_t	at_wild;	/* chain to do after the current one or -1 */
+  const ssize_t *prev;		/* links of the current chain or NULL */
   size_t	link;		/* Link for the last work or 0 */
 } wkl_step_state;
 
@@ -4621,9 +4645,9 @@ suspension_keys(DECL_LD term_t instance)
  * Time: one dereference per level of the path.
  */
 
-#define answer_key(answer, path, key) LDFUNC(answer_key, answer, path, key)
+#define answer_key(answer, path, key, w) LDFUNC(answer_key, answer, path, key, w)
 static int
-answer_key(DECL_LD term_t answer, unsigned path, unsigned *key)
+answer_key(DECL_LD term_t answer, unsigned path, unsigned *key, Word w)
 { Word p = valTermRef(answer);
 
   for( ; path; path >>= 8)
@@ -4641,6 +4665,8 @@ answer_key(DECL_LD term_t answer, unsigned path, unsigned *key)
     p = &f->arguments[argn-1];
   }
 
+  if ( w )
+    *w = *p;
   return (*key = (unsigned int)index_of_word(*p)) ? AK_KEY : AK_WILD;
 }
 
@@ -4669,7 +4695,7 @@ suspension_matches_index(DECL_LD const suspension *susp,
 	if ( unlikely(k->key != ak) && likely(!!ak) )
 	  return false;
       } else
-      { switch( answer_key(answer, k->path, &ak) )
+      { switch( answer_key(answer, k->path, &ak, NULL) )
 	{ case AK_KEY:
 	    if ( k->key != ak )
 	      return false;
@@ -6950,7 +6976,7 @@ sindex_candidates(DECL_LD sindex_table *ix, term_t answer)
   { const sindex_path *ip = &ix->paths[j];
     unsigned key;
 
-    switch( answer_key(answer, ip->path, &key) )
+    switch( answer_key(answer, ip->path, &key, NULL) )
     { case AK_KEY:
 	c->at   = (ssize_t)lookupHTable(ip->heads, key) - 1;
 	c->link = ix->prev;
@@ -7035,14 +7061,240 @@ prefetch_suspension(const suspension *sp)
 #endif
 }
 
+/* Processing a pair of clusters by suspension.
+ *
+ * Passing an answer to all suspensions resumes another continuation for
+ * each step, which typically also adds its answers to another part of
+ * the target trie.  If the clusters are big, all these are cache misses.
+ * Passing all answers to a suspension resumes the same continuation
+ * again and again, typically with related target answers.  This is also
+ * the order in which XSB's consumers get their answers.
+ *
+ * If the suspensions have an instance to match, we need the answers of
+ * a suspension without visiting all, i.e., an index on the answers.
+ */
+
+static void
+aindex_free(aindex_table *ax)
+{ if ( ax )
+  { for(size_t j=0; j<ax->npaths; j++)
+    { if ( ax->paths[j].heads )
+	destroyHTable(ax->paths[j].heads);
+      free(ax->paths[j].prev);
+    }
+    free(ax);
+  }
+}
+
+/* Index the answers of `acp` on the paths of `ix`.  NULL if we
+ * run out of memory.
+ * Time: unify each answer and a hash update per path.
+ */
+
+#define aindex_create(acp, ix) LDFUNC(aindex_create, acp, ix)
+static aindex_table *
+aindex_create(DECL_LD cluster *acp, const sindex_table *ix)
+{ size_t n = acp_size(acp);
+  size_t i, j;
+  aindex_table *ax = calloc(1, sizeof(*ax)+ix->npaths*sizeof(*ax->paths));
+  fid_t fid;
+  term_t tmp;
+
+  if ( !ax )
+    return NULL;
+  ax->npaths = ix->npaths;
+  for(j=0; j<ax->npaths; j++)
+  { aindex_path *ap = &ax->paths[j];
+
+    if ( !(ap->prev = malloc(n*sizeof(*ap->prev))) )
+      goto error;
+    ap->heads = newHTable(16);
+    ap->wild  = -1;
+    ap->exact = true;
+  }
+
+  if ( !(fid = PL_open_foreign_frame()) )
+    goto error;
+  tmp = PL_new_term_ref();
+  for(i=0; i<n; i++)
+  { trie_node *an = get_answer_from_cluster(acp, i)->node;
+
+    if ( !an || an->value == 0 )	/* tnot restart or removed */
+      continue;
+    if ( !tbl_unify_answer(an, tmp) )
+    { PL_close_foreign_frame(fid);
+      goto error;
+    }
+    for(j=0; j<ax->npaths; j++)
+    { aindex_path *ap = &ax->paths[j];
+      unsigned key;
+      word w;
+
+      switch( answer_key(tmp, ix->paths[j].path, &key, &w) )
+      { case AK_KEY:
+	  ap->prev[i] = (ssize_t)lookupHTable(ap->heads, key) - 1;
+	  updateHTable(ap->heads, key, (table_value_t)i+1);
+	  if ( !is_exact_key(w) )
+	    ap->exact = false;
+	  break;
+	case AK_WILD:
+	  ap->prev[i] = ap->wild;
+	  ap->wild = (ssize_t)i;
+	  break;
+	default:
+	  break;
+      }
+    }
+    PL_rewind_foreign_frame(fid);
+    setVar(*valTermRef(tmp));
+  }
+  PL_close_foreign_frame(fid);
+
+  return ax;
+
+error:
+  aindex_free(ax);
+  return NULL;
+}
+
+/* Find the first answer for the current suspension.  False if there is
+ * none.
+ */
+
+static bool
+wkl_first_answer(wkl_step_state *state)
+{ const suspension *sp = state->suspensions.here;
+
+  state->decided = false;
+  if ( state->aindex )
+  { for(size_t j=0; j<state->aindex->npaths; j++)
+    { const aindex_path *ap = &state->aindex->paths[j];
+      unsigned path = state->sindex->paths[j].path;
+      unsigned key = suspension_key_at(sp, path);
+
+      if ( key )
+      { state->prev    = ap->prev;
+	state->at      = (ssize_t)lookupHTable(ap->heads, key) - 1;
+	state->at_wild = ap->wild;
+	state->decided = ( sp->exact && ap->exact &&
+			   sp->keys[1].path == 0 );
+	if ( state->at < 0 )
+	{ state->at      = state->at_wild;
+	  state->at_wild = -1;
+	  state->decided = false;
+	}
+	return state->at >= 0;
+      }
+    }
+  }
+  state->prev    = NULL;
+  state->at_wild = -1;
+  state->at      = (ssize_t)acp_size(state->acp)-1;
+
+  return state->at >= 0;
+}
+
+static bool
+wkl_next_answer(wkl_step_state *state)
+{ if ( state->prev )
+  { if ( (state->at = state->prev[state->at]) < 0 )
+    { state->at      = state->at_wild;
+      state->at_wild = -1;
+      state->decided = false;
+    }
+  } else
+  { state->at--;
+  }
+
+  return state->at >= 0;
+}
+
+/* Move to the next pair.  False if all pairs are done.
+ */
+
+static bool
+wkl_next_by_suspension(wkl_step_state *state, bool first)
+{ bool rc;
+
+  if ( state->suspensions.here < state->suspensions.base )
+    return false;
+  rc = first ? wkl_first_answer(state) : wkl_next_answer(state);
+  while ( !rc )
+  { if ( --state->suspensions.here < state->suspensions.base )
+      return false;
+    rc = wkl_first_answer(state);
+  }
+
+  state->answer      = get_answer_from_cluster(state->acp, state->at);
+  state->keys_inited = 0;
+  return true;
+}
+
+/* Prepare for the pairs of an answer and suspension cluster, both non
+ * empty.  False if there is nothing to do.
+ */
+
+#define wkl_init_pair(state, acp, scp) LDFUNC(wkl_init_pair, state, acp, scp)
+static bool
+wkl_init_pair(DECL_LD wkl_step_state *state, cluster *acp, cluster *scp)
+{ size_t sz_acp = acp_size(acp);
+  size_t sz_scp = scp_size(scp);
+
+  state->acp		  = acp;
+  state->scp		  = scp;
+  state->acp_index        = sz_acp;
+  state->answer           = get_answer_from_cluster(acp, sz_acp-1);
+  state->suspensions.base = get_suspension_from_cluster(scp, 0);
+  state->suspensions.top  = get_suspension_from_cluster(scp, sz_scp-1);
+  state->suspensions.here = state->suspensions.top;
+  state->keys_inited      = 0;
+  state->sindex	          = scp_index(scp, sz_acp);
+  state->candidates       = CAND_UNDECIDED;
+  state->by_suspension    = false;
+
+  if ( sz_acp > 1 && sz_scp > 1 )
+  { if ( state->sindex )
+    { if ( sz_acp >= 8 && sz_acp >= sz_scp/4 &&
+	   (state->aindex=aindex_create(acp, state->sindex)) )
+	state->by_suspension = true;
+    } else if ( !state->suspensions.base->instance &&
+		!state->suspensions.top->instance )
+    { state->by_suspension = true;
+    }
+    if ( state->by_suspension )
+    { state->candidates = CAND_ALL;
+      return wkl_next_by_suspension(state, true);
+    }
+  }
+
+  return true;
+}
+
+/* Done with a pair of clusters */
+
+static void
+wkl_exit_pair(wkl_step_state *state)
+{ aindex_free(state->aindex);
+  state->aindex        = NULL;
+  state->by_suspension = false;
+}
+
 #define advance_wkl_state(state) LDFUNC(advance_wkl_state, state)
 static bool
 advance_wkl_state(DECL_LD wkl_step_state *state)
-{ if ( !wkl_next_suspension(state) )
+{ if ( state->by_suspension )
+  { if ( wkl_next_by_suspension(state, false) )
+      return true;
+    wkl_exit_pair(state);
+    goto pair_done;
+  }
+
+  if ( !wkl_next_suspension(state) )
   { state->suspensions.here = state->suspensions.top;
     if ( --state->acp_index == 0 )
     { cluster *acp, *scp;
 
+    pair_done:
       /* Merge adjacent suspension clusters */
       if ( (scp=state->scp)->prev && scp->prev->type == CLUSTER_SUSPENSIONS )
       { scp->prev->next = scp->next;
@@ -7076,21 +7328,18 @@ advance_wkl_state(DECL_LD wkl_step_state *state)
 	wkl_swap_clusters(state->list, acp, scp);
 	state->acp       = acp;
 	state->scp       = scp;
-	state->acp_index = acp_size(acp);
 
-	if ( state->acp_index > 0 && scp_size(scp) > 0 )
-	{ state->suspensions.base = get_suspension_from_cluster(scp, 0);
-	  state->suspensions.top  = get_suspension_from_cluster(scp, scp_size(scp)-1);
-	  state->suspensions.here = state->suspensions.top;
-	  state->sindex           = scp_index(scp, state->acp_index);
-	  goto next_answer;
+	if ( acp_size(acp) > 0 && scp_size(scp) > 0 )
+	{ if ( wkl_init_pair(state, acp, scp) )
+	    return true;
+	  wkl_exit_pair(state);
+	  goto pair_done;
 	}
       }
 
       return false;
     } else
-    { next_answer:
-      state->answer = get_answer_from_cluster(state->acp, state->acp_index-1);
+    { state->answer = get_answer_from_cluster(state->acp, state->acp_index-1);
       state->keys_inited = 0;
       state->candidates  = CAND_UNDECIDED;
     }
@@ -7104,6 +7353,7 @@ static void
 free_wkl_state(wkl_step_state *state)
 { worklist *wl = state->list;
 
+  aindex_free(state->aindex);
   wl->executing = false;
   freeForeignState(state, sizeof(*state));
   if ( wl->needs_answer_gc )
@@ -7147,21 +7397,16 @@ PRED_IMPL("$tbl_wkl_work", 6, tbl_wkl_work, PL_FA_NONDETERMINISTIC)
 	  { DEBUG(MSG_TABLING_WORK,
 		  print_worklist("First step: ", wl));
 	    state = allocForeignState(sizeof(*state));
-	    state->list		    = wl;
-	    state->acp		    = acp;
-	    state->scp		    = scp;
-	    state->acp_index        = sz_acp;
-	    state->answer           = get_answer_from_cluster(acp, sz_acp-1);
-	    state->suspensions.base = get_suspension_from_cluster(scp, 0);
-	    state->suspensions.top  = get_suspension_from_cluster(scp, sz_scp-1);
-	    state->suspensions.here = state->suspensions.top;
-	    state->keys_inited      = 0;
-	    state->sindex	    = scp_index(scp, sz_acp);
-	    state->candidates       = CAND_UNDECIDED;
-	    state->link             = 0;
-	    wl->executing	    = true;
+	    state->list   = wl;
+	    state->aindex = NULL;
+	    state->link   = 0;
+	    wl->executing = true;
 
-	    goto work;
+	    if ( wkl_init_pair(state, acp, scp) ||
+		 advance_wkl_state(state) )
+	      goto work;
+	    free_wkl_state(state);
+	    return false;
 	  }
 	}
       }
@@ -7198,7 +7443,9 @@ work:
      */
 
     if ( (an != NULL && an->value == 0) )	/* removed answer */
-    { state->suspensions.here = state->suspensions.base;/* skip all suspensions */
+    { if ( state->by_suspension )
+	continue;
+      state->suspensions.here = state->suspensions.base;/* skip all suspensions */
       state->candidates = CAND_ALL;
       continue;
     }
@@ -7257,7 +7504,7 @@ work:
      * instance.
      */
 
-    if ( sp->instance && an )
+    if ( sp->instance && an && !state->decided )
     { int rc;
 
       if ( can != an )				/* reuse the answer */
@@ -7306,6 +7553,8 @@ work:
 	  if ( rc != false ) goto out_fail;
 	}
 
+	if ( state->by_suspension )
+	  goto next;
 	if ( likely(wkl_next_suspension(state)) )
 	{ sp = state->suspensions.here;
 	  if ( unlikely(!sp->instance) )
