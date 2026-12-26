@@ -400,9 +400,30 @@ do_unify_compound(DECL_LD Word t1, Word t2)
   if ( f1->definition != f2->definition )
     return false;
 
-  term_agendaLR agenda;
   size_t arity = arityFunctor(f1->definition);
-  initTermAgendaLR(&agenda, arity, f1->arguments, f2->arguments);
+  Word a1 = f1->arguments;
+  Word a2 = f2->arguments;
+
+  /* Unify the arguments up to the first pair of compounds.  Most terms
+     are flat and need no agenda or protection against cycles.
+  */
+  for(;; a1++, a2++, arity--)
+  { if ( arity == 0 )
+      return true;
+    t1 = a1;
+    t2 = a2;
+    deRef(t1);
+    deRef(t2);
+    rc = unify_simple(t1, t2);
+    if ( rc == true )
+      continue;
+    if ( rc != DO_COMPOUND )
+      return rc;
+    break;
+  }
+
+  term_agendaLR agenda;
+  initTermAgendaLR(&agenda, arity, a1, a2);
   initCyclic();
   linkTermsCyclic(f1, f2);
 
