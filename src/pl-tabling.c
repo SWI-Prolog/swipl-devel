@@ -102,6 +102,7 @@ typedef struct suspension
 { record_t	term;		/* dependency/5 term with TNOT flag */
   record_t	instance;	/* Filter for call subsumption */
   sindex_key   *keys;		/* Index to find filter candidates */
+  bool		exact;		/* keys decide on atomic answers */
 } suspension;
 
 /* Index of a suspension cluster on a few key paths.  Each member is
@@ -157,6 +158,7 @@ typedef struct
     suspension *here;
   } suspensions;
   int		keys_inited;	/* #Initialized keys */
+  bool		keys_exact;	/* keys identify the answer's arguments */
   sindex_key	keys[SINDEX_MAX]; /* suspension matching */
   sindex_table *sindex;		/* Index of scp or NULL */
   int		candidates;	/* CAND_* below */
@@ -4495,6 +4497,57 @@ clearThreadTablingData(PL_local_data_t *ld, bool exit)
  * compounds.
  */
 
+/* True if the key of `w` identifies it: no other constant has this key */
+
+static inline bool
+is_exact_key(word w)
+{ return ( (isAtom(w) || isTaggedInt(w)) &&
+	   w == (word)(unsigned int)w );
+}
+
+
+/* True if the instance's arguments are distinct plain variables and
+ * constants identified by their key.  The keys then decide whether it
+ * unifies with an answer whose arguments all have exact keys.  See
+ * suspension_matches_index().
+ */
+
+#define instance_is_exact(instance) LDFUNC(instance_is_exact, instance)
+static bool
+instance_is_exact(DECL_LD term_t instance)
+{ Word p = valTermRef(instance);
+  Functor f;
+  size_t i, j, arity;
+  Word vars[SINDEX_MAX];
+  size_t nvars = 0;
+
+  deRef(p);
+  if ( !isTerm(*p) )
+    return false;
+  f = valueTerm(*p);
+  arity = arityFunctor(f->definition);
+  if ( arity >= SINDEX_MAX )		/* not all may have a key */
+    return false;
+
+  for(i=0; i<arity; i++)
+  { Word a = &f->arguments[i];
+
+    deRef(a);
+    if ( isVar(*a) )
+    { for(j=0; j<nvars; j++)
+      { if ( vars[j] == a )
+	  return false;
+      }
+      vars[nvars++] = a;
+    } else if ( !is_exact_key(*a) )
+    { return false;
+    }
+  }
+
+  return true;
+}
+
+
 #define suspension_keys(instance) LDFUNC(suspension_keys, instance)
 static sindex_key *
 suspension_keys(DECL_LD term_t instance)
@@ -4854,10 +4907,12 @@ new_suspension(DECL_LD suspension *sp, term_t term, int is_tnot,
     { PL_erase(sp->term);
       return false;
     }
-    sp->keys = suspension_keys(instance);
+    sp->keys  = suspension_keys(instance);
+    sp->exact = sp->keys && instance_is_exact(instance);
   } else
   { sp->instance = 0;
     sp->keys = NULL;
+    sp->exact = false;
   }
 
   if ( unlikely(LD->tabling.links != NULL) &&
@@ -7208,8 +7263,14 @@ work:
 	if ( arity > SINDEX_MAX )
 	  arity = SINDEX_MAX;
 
+	state->keys_exact = (arity < SINDEX_MAX);
 	for(i=0; i<arity; i++)
-	  state->keys[i].key = (unsigned int)index_of_word(f->arguments[i]);
+	{ word w = f->arguments[i];
+
+	  state->keys[i].key = (unsigned int)index_of_word(w);
+	  if ( !is_exact_key(w) )
+	    state->keys_exact = false;
+	}
 
 	state->keys_inited = true;
       }
@@ -7219,7 +7280,9 @@ work:
 
       for(;;)
       { if ( unlikely((suspension_matches_index(sp, skeys, A2))) )
-	{ rc = suspension_matches(A2, sp);
+	{ if ( sp->exact && state->keys_exact )
+	    goto match;
+	  rc = suspension_matches(A2, sp);
 
 	  if ( rc == true )  goto match;
 	  if ( rc != false ) goto out_fail;
