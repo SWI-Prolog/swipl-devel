@@ -941,8 +941,6 @@ restoring a single branch-free pass over the cells, and avoids reading
 back the result of memcpy(), which cannot be store-forwarded.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-#define FH_ATOMS	0x1			/* Term contains atoms */
-#define FH_ATTVARS	0x2			/* Term contains attvars */
 
 #define RELOC_BM ( EXBIT(TAGEX_ATTVAR) | \
 		   EXBIT(TAGEX_INDIRECT_FLOAT) | \

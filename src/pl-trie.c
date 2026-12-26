@@ -2175,6 +2175,27 @@ trie_insert_flat(DECL_LD trie *trie, trie_node **nodep, Word k)
   return true;
 }
 
+/* As trie_insert_flat() for a compound with atomic arguments that need
+ * not be interned, where the caller already has the keys.  Returns true
+ * or false (exception).
+ */
+
+int
+trie_insert_keys(DECL_LD trie *trie, trie_node **nodep,
+		 functor_t functor, size_t arity, const word *keys)
+{ trie_node *node;
+
+  TRIE_STAT_INC(trie, lookups);
+  node = follow_node_add(trie, &trie->root, functor);
+  for(size_t i=0; node && i<arity; i++)
+    node = follow_node_add(trie, node, keys[i]);
+
+  if ( !node )
+    return false;
+  *nodep = node;
+  return true;
+}
+
 
 trie *
 get_trie_from_node(trie_node *node)

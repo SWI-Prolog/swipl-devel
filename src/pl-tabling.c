@@ -98,12 +98,45 @@ typedef struct sindex_key
   unsigned	key;
 } sindex_key;
 
+/* Describes how the keys of the arguments of a flat answer make the keys
+ * of the answer for the target of a `forward` suspension.  See
+ * wkl_forward().
+ */
+
+#define FORWARD_MAX_ARGS 16
+
+typedef struct forward_arg
+{ word		key;		/* constant */
+  int		from;		/* argument of the answer or -1: constant */
+} forward_arg;
+
+typedef struct forward_map
+{ word		target;		/* handle of the target worklist */
+  functor_t	functor;	/* functor of the target skeleton */
+  unsigned int	src_arity;	/* arity of the answer */
+  unsigned int	arity;		/* arity of the target */
+  forward_arg	args[];
+} forward_map;
+
 typedef struct suspension
 { record_t	term;		/* dependency/5 term with TNOT flag */
   record_t	instance;	/* Filter for call subsumption */
   sindex_key   *keys;		/* Index to find filter candidates */
-  bool		exact;		/* keys decide on atomic answers */
+  uintptr_t	info;		/* forward_map and SP_* flags */
 } suspension;
+
+/* A suspension is kept at 4 pointers as programs may have many small
+ * clusters.  The flags use the low bits of the pointer to the
+ * forward_map, which is NULL if it cannot forward answers by key.
+ */
+
+#define SP_EXACT	0x1		/* keys decide on atomic answers */
+#define SP_FORWARD	0x2		/* only adds the answer to its target */
+#define SP_FLAGS	(SP_EXACT|SP_FORWARD)
+
+#define SP_IS_EXACT(sp)	  (!!((sp)->info & SP_EXACT))
+#define SP_IS_FORWARD(sp) (!!((sp)->info & SP_FORWARD))
+#define SP_MAP(sp)	  ((forward_map*)((sp)->info & ~(uintptr_t)SP_FLAGS))
 
 /* Index of a suspension cluster on a few key paths.  Each member is
  * placed under the first path it has a key at, if any.  The members
@@ -231,7 +264,7 @@ typedef struct
 #endif
 #define mono_index_insert(src, consumer, mdep, dep)	LDFUNC(mono_index_insert, src, consumer, mdep, dep)
 #define mono_index_build(src)				LDFUNC(mono_index_build, src)
-#define set_idg_current(atrie)				LDFUNC(set_idg_current, atrie)
+#define	set_idg_current(atrie)				LDFUNC(set_idg_current, atrie)
 #endif /*USE_LD_MACROS*/
 
 #define LDFUNC_DECLARATIONS
@@ -4921,6 +4954,112 @@ IS_TNOT(record_t r)
 { return (uintptr_t)r & 0x1;
 }
 
+/* True if resuming the suspension merely adds the (instantiated) target
+ * skeleton to the target table: the continuation is empty because the
+ * tabled call is the last call of the target's clause, there are no
+ * delays and no constraints.  `term` is a dependency/5 term.
+ */
+
+#define is_forward_suspension(sp, term) LDFUNC(is_forward_suspension, sp, term)
+static bool
+is_forward_suspension(DECL_LD const suspension *sp, term_t term)
+{ Word p = valTermRef(term);
+  Word a;
+  Functor f;
+
+  deRef(p);
+  if ( !isTerm(*p) || (sp->term->flags & FH_ATTVARS) )
+    return false;
+  f = valueTerm(*p);
+  deRef2(&f->arguments[4], a);			/* Delays */
+  if ( !isNil(*a) )
+    return false;
+  deRef2(&f->arguments[1], a);			/* Continuation */
+  if ( !hasFunctor(*a, FUNCTOR_call_continuation1) )
+    return false;
+  deRef2(argTermP(*a, 0), a);
+
+  return isNil(*a);
+}
+
+/* Create the forward_map for a `forward` suspension.  NULL if the source
+ * and target skeleton are not flat, the source shares variables or the
+ * target has variables that are not in the source.
+ */
+
+#define create_forward_map(term) LDFUNC(create_forward_map, term)
+static forward_map *
+create_forward_map(DECL_LD term_t term)
+{ Word p = valTermRef(term);
+  Word src, dst, wl;
+  Word vars[FORWARD_MAX_ARGS];
+  size_t i, j, src_arity, arity;
+  forward_map *map;
+
+  deRef(p);
+  src = argTermP(*p, 0);
+  dst = argTermP(*p, 2);
+  wl  = argTermP(*p, 3);
+  deRef(src);
+  deRef(dst);
+  deRef(wl);
+  if ( !isTerm(*src) || !isTerm(*dst) || !isTaggedInt(*wl) )
+    return NULL;
+  src_arity = arityTerm(*src);
+  arity     = arityTerm(*dst);
+  if ( src_arity > FORWARD_MAX_ARGS || arity > FORWARD_MAX_ARGS )
+    return NULL;
+
+  for(i=0; i<src_arity; i++)
+  { Word a = argTermP(*src, i);
+
+    deRef(a);
+    if ( isVar(*a) )
+    { for(j=0; j<i; j++)
+      { if ( vars[j] == a )
+	  return NULL;
+      }
+      vars[i] = a;
+    } else if ( isAtom(*a) || isTaggedInt(*a) )
+    { vars[i] = NULL;
+    } else
+    { return NULL;
+    }
+  }
+
+  if ( !(map=malloc(sizeof(*map)+arity*sizeof(*map->args))) )
+    return NULL;
+  map->target	 = *wl;
+  map->functor	 = functorTerm(*dst);
+  map->src_arity = (unsigned int)src_arity;
+  map->arity	 = (unsigned int)arity;
+  for(i=0; i<arity; i++)
+  { Word a = argTermP(*dst, i);
+
+    deRef(a);
+    map->args[i].from = -1;
+    map->args[i].key  = *a;
+    if ( isVar(*a) )
+    { for(j=0; j<src_arity; j++)
+      { if ( vars[j] == a )
+	{ map->args[i].from = (int)j;
+	  break;
+	}
+      }
+      if ( map->args[i].from < 0 )
+	goto no_map;
+    } else if ( !(isAtom(*a) || isTaggedInt(*a)) )
+    { goto no_map;
+    }
+  }
+
+  return map;
+
+no_map:
+  free(map);
+  return NULL;
+}
+
 #define new_suspension(sp, term, is_tnot, instance) LDFUNC(new_suspension, sp, term, is_tnot, instance)
 static bool
 new_suspension(DECL_LD suspension *sp, term_t term, int is_tnot,
@@ -4928,22 +5067,25 @@ new_suspension(DECL_LD suspension *sp, term_t term, int is_tnot,
 { if ( !(sp->term=PL_record(term)) )
     return false;
 
+  sp->info = 0;
   if ( unlikely(instance) )
   { if ( !(sp->instance=PL_record(instance)) )
     { PL_erase(sp->term);
       return false;
     }
-    sp->keys  = suspension_keys(instance);
-    sp->exact = sp->keys && instance_is_exact(instance);
+    sp->keys = suspension_keys(instance);
+    if ( sp->keys && instance_is_exact(instance) )
+      sp->info |= SP_EXACT;
   } else
   { sp->instance = 0;
     sp->keys = NULL;
-    sp->exact = false;
   }
 
   if ( unlikely(LD->tabling.links != NULL) &&
        !link_suspension(sp->term, term) )
     return false;
+  if ( !is_tnot && is_forward_suspension(sp, term) )
+    sp->info |= (uintptr_t)create_forward_map(term)|SP_FORWARD;
   sp->term = TNOT(sp->term, is_tnot);
 
   return true;
@@ -4989,6 +5131,7 @@ free_suspension_cluster(cluster *c)
       PL_erase(s->instance);
     if ( s->keys )
       free(s->keys);
+    free(SP_MAP(s));
   }
 
   discardBuffer(&c->members);
@@ -7176,7 +7319,7 @@ wkl_first_answer(wkl_step_state *state)
       { state->prev    = ap->prev;
 	state->at      = (ssize_t)lookupHTable(ap->heads, key) - 1;
 	state->at_wild = ap->wild;
-	state->decided = ( sp->exact && ap->exact &&
+	state->decided = ( SP_IS_EXACT(sp) && ap->exact &&
 			   sp->keys[1].path == 0 );
 	if ( state->at < 0 )
 	{ state->at      = state->at_wild;
@@ -7196,7 +7339,9 @@ wkl_first_answer(wkl_step_state *state)
 
 static bool
 wkl_next_answer(wkl_step_state *state)
-{ if ( state->prev )
+{ if ( state->at < 0 )
+    return false;
+  if ( state->prev )
   { if ( (state->at = state->prev[state->at]) < 0 )
     { state->at      = state->at_wild;
       state->at_wild = -1;
@@ -7361,6 +7506,172 @@ free_wkl_state(wkl_step_state *state)
 }
 
 
+/* An answer that resuming a `forward` suspension adds without condition */
+
+static inline bool
+is_forward_answer(trie_node *an)
+{ return ( an && an->value &&
+	   isoff(an, TN_SECONDARY) &&
+	   !answer_is_conditional(an) );
+}
+
+/* Add the current answer to the target of the current suspension, whose
+ * continuation is empty.  This does the same as resuming it using
+ * '$tbl_reset'/6, but without leaving '$tbl_wkl_work'/6.  If we process
+ * the clusters by suspension, continue with the next answers that are
+ * known to match, restoring the suspension only once.
+ *
+ * On FWD_OK we are done with the current pair.  On FWD_PENDING the state
+ * is at a new pair that must be processed.
+ */
+
+#define FWD_ERROR	0		/* exception */
+#define FWD_OK		1
+#define FWD_PENDING	2
+#define FWD_NO		3		/* cannot do this; resume */
+
+/* Get the keys for the target of `map` from the flat answer `an`.  False
+ * if the answer is not flat.
+ */
+
+static inline bool
+forward_keys(const forward_map *map, const trie_node *an, word *keys)
+{ word akeys[FORWARD_MAX_ARGS];
+  size_t i;
+
+  for(i=map->src_arity; i-- > 0; an = an->parent)
+  { word k = an->key;
+
+    if ( !(isAtom(k) || isTaggedInt(k)) || !an->parent )
+      return false;
+    akeys[i] = k;
+  }
+  if ( !an->parent || an->parent->parent )	/* must be ret/N below root */
+    return false;
+
+  for(i=0; i<map->arity; i++)
+  { const forward_arg *a = &map->args[i];
+
+    keys[i] = a->from < 0 ? a->key : akeys[a->from];
+  }
+
+  return true;
+}
+
+#define is_known_answer(node) \
+	( (node)->value == ATOM_trienode && \
+	  isoff(node, TN_IDG_DELETED) && \
+	  !answer_is_conditional(node) )
+
+#define wkl_forward(state) LDFUNC(wkl_forward, state)
+static int
+wkl_forward(DECL_LD wkl_step_state *state)
+{ const suspension *sp = state->suspensions.here;
+  int rc = FWD_ERROR;
+  fid_t outer, fid = 0;
+  term_t dep = 0, srcskel = 0, skel = 0, delays = 0;
+  const forward_map *map = SP_MAP(sp);
+  worklist *wl = NULL;
+
+  if ( !(outer=PL_open_foreign_frame()) )
+    return FWD_ERROR;
+  if ( map )
+  { bool stale = false;
+    wl = word_worklist(map->target, &stale);
+  }
+
+  for(;;)
+  { trie_node *an = state->answer->node;
+    trie_node *node = NULL;
+    word keys[FORWARD_MAX_ARGS];
+    int irc = false;
+    bool have_node;
+
+    LD->statistics.inferences++;
+    have_node = ( wl && map && isoff(wl->table, TRIE_ISMAP) &&
+		  forward_keys(map, an, keys) );
+    if ( have_node )
+    { irc = trie_insert_keys(wl->table, &node, map->functor,
+			     map->arity, keys);
+      if ( irc == true && is_known_answer(node) )
+	goto next;
+    }
+
+    if ( !dep )				/* restore the suspension */
+    { Word dp;
+      Functor f;
+      term_t target;
+
+      if ( !(dep=PL_new_term_refs(5)) ||
+	   !PL_recorded(sp->term, dep) )
+	goto out;
+      srcskel = dep+1;
+      skel    = dep+2;
+      target  = dep+3;
+      delays  = dep+4;
+
+      dp = valTermRef(dep);
+      deRef(dp);
+      f = valueTerm(*dp);
+      *valTermRef(srcskel) = linkValI(&f->arguments[0]);
+      *valTermRef(skel)    = linkValI(&f->arguments[2]);
+      *valTermRef(target)  = linkValI(&f->arguments[3]);
+      *valTermRef(delays)  = linkValI(&f->arguments[4]);
+
+      if ( !get_worklist(target, &wl) )
+	goto out;
+      if ( ison(wl->table, TRIE_ISMAP) )
+      { rc = FWD_NO;
+	goto out;
+      }
+      if ( !(fid=PL_open_foreign_frame()) )
+	goto out;
+    }
+
+    if ( unify_trie_term(an, NULL, srcskel) )
+    { if ( !have_node )
+	irc = trie_insert_flat(wl->table, &node, valTermRef(skel));
+      if ( !(irc == true && is_known_answer(node)) )
+      { if ( !set_idg_current(wl->table) )
+	  goto out;
+	tbl_add_answer_found(wl, skel, delays, irc, node);
+      }
+    }
+    if ( PL_exception(0) )
+      goto out;
+    PL_rewind_foreign_frame(fid);
+
+  next:
+    if ( unlikely(is_signalled()) && PL_handle_signals() < 0 )
+      goto out;
+
+    if ( !state->by_suspension ||
+	 !(state->decided || !sp->instance) ||
+	 !wkl_next_answer(state) )
+    { rc = FWD_OK;
+      break;
+    }
+    state->answer      = get_answer_from_cluster(state->acp, state->at);
+    state->keys_inited = 0;
+    if ( !(state->decided || !sp->instance) ||
+	 !is_forward_answer(state->answer->node) )
+    { rc = FWD_PENDING;
+      break;
+    }
+  }
+
+out:
+  if ( fid )
+    PL_close_foreign_frame(fid);
+  if ( rc == FWD_ERROR )
+    PL_close_foreign_frame(outer);
+  else
+    PL_discard_foreign_frame(outer);
+
+  return rc;
+}
+
+
 /**
  * '$tbl_wkl_work'(+WorkList,
  *		   -Answer,
@@ -7435,7 +7746,10 @@ work:
   do
   { const suspension *sp;
     term_t susp;
-    trie_node *an = state->answer->node;
+    trie_node *an;
+
+  again:
+    an = state->answer->node;
 
     /* Ignore (1) removed answer due to simplification
      *        (2) dummy restart for delayed negation,
@@ -7507,16 +7821,22 @@ work:
     if ( sp->instance && an && !state->decided )
     { int rc;
 
-      if ( can != an )				/* reuse the answer */
-      { if ( can )
-	  Undo(fli_context->mark);
-	if ( !tbl_unify_answer(an, A2) )
-	  break;				/* resource error */
-	can = an;
-      }
+/* Make A2 hold the answer unless it does so already */
+#define NEED_ANSWER() \
+	do \
+	{ if ( can != an ) \
+	  { if ( can ) \
+	      Undo(fli_context->mark); \
+	    can = NULL; \
+	    if ( !tbl_unify_answer(an, A2) ) \
+	      goto out_fail;			/* resource error */ \
+	    can = an; \
+	  } \
+	} while(0)
 
       if ( !state->keys_inited )
-      { Word p = valTermRef(A2);
+      { NEED_ANSWER();
+	Word p = valTermRef(A2);
 	Functor f;
 	size_t arity, i;
 
@@ -7544,9 +7864,12 @@ work:
       skeys--;					/* key args are one based */
 
       for(;;)
-      { if ( unlikely((suspension_matches_index(sp, skeys, A2))) )
-	{ if ( sp->exact && state->keys_exact )
+      { if ( !SP_IS_EXACT(sp) )			/* may need deeper keys */
+	  NEED_ANSWER();
+	if ( unlikely((suspension_matches_index(sp, skeys, A2))) )
+	{ if ( SP_IS_EXACT(sp) && state->keys_exact )
 	    goto match;
+	  NEED_ANSWER();
 	  rc = suspension_matches(A2, sp);
 
 	  if ( rc == true )  goto match;
@@ -7571,6 +7894,24 @@ work:
      */
 
   match:
+    if ( SP_IS_FORWARD(sp) && is_forward_answer(an) &&
+	 likely(LD->tabling.links == NULL) )
+    { if ( can )
+      { Undo(fli_context->mark);
+	can = NULL;
+      }
+      switch( wkl_forward(state) )
+      { case FWD_OK:
+	  goto next;
+	case FWD_PENDING:
+	  goto again;
+	case FWD_NO:
+	  break;
+	default:
+	  goto out_fail;
+      }
+    }
+
     if ( can && can != an )			/* A2 holds another answer */
     { Undo(fli_context->mark);
       can = NULL;

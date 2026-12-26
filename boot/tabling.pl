@@ -559,9 +559,7 @@ start_subsumed_tabling(ATries, Closure, Wrapper, Worker) :-
         ;   '$idg_add_edge'(ATrie),
             wrapper_skeleton(GenWrapper, GenSkeleton, Wrapper, Skeleton),
             mon_consumer(Wrapper, ATrie, Skeleton,
-                         ( shift_for_copy(call_info(GenSkeleton, Skeleton, Status)),
-                           unify_subsumptive(Skeleton, GenSkeleton)
-                         ))
+                         subsumed_consumer(Skeleton, Status))
         )
     ;   start_tabling(Closure, Wrapper, Worker)
     ).
@@ -576,7 +574,16 @@ wrapper_skeleton(GenWrapper, GenSkeleton, Wrapper, Skeleton) :-
     tdebug(call_subsumption, 'GenSkeleton+Skeleton = ~p',
            [GenSkeleton+Skeleton]).
 
-unify_subsumptive(X,X).
+%!  subsumed_consumer(?Skeleton, +WorkList)
+%
+%   Suspend on the incomplete more general  table that is evaluated using
+%   WorkList. Skeleton is the instance of the  return skeleton of this
+%   table that we need.   It is both the filter for the  answers and the
+%   term they are unified with.  As  this   is  a  last  call,  the
+%   continuation starts in our caller.
+
+subsumed_consumer(Skeleton, WorkList) :-
+    shift_for_copy(call_info(Skeleton, Skeleton, WorkList)).
 
 %!  mon_consumer(+Wrapper, +Trie, +Skeleton, :Goal)
 %
@@ -637,8 +644,7 @@ start_abstract_tabling_2(Closure, Wrapper, Worker, Trie, Status, Skeleton) :-
     ->  '$tbl_table_status'(Trie, _, GenWrapper, GenSkeleton),
         forall(reeval(Trie, GenWrapper, GenSkeleton), true),
         '$tbl_answer_update_dl'(Trie, Skeleton)
-    ;   shift_for_copy(call_info(GenSkeleton, Skeleton, Status)),
-        unify_subsumptive(Skeleton, GenSkeleton)
+    ;   subsumed_consumer(Skeleton, Status)
     ).
 
 create_abstract_table(Trie, SCC, WorkList, Skeleton, GenSkeleton, Wrapper,

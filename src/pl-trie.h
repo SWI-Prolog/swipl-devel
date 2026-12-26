@@ -282,6 +282,7 @@ trie_clause_cref(struct clause *cl)
 #define	trie_lookup_abstract(trie, root, nodep, k, add, abstract, vars)		LDFUNC(trie_lookup_abstract, trie, root, nodep, k, add, abstract, vars)
 #define	trie_lookup_flat(trie, startp, nodep, def, argv, vars)			LDFUNC(trie_lookup_flat, trie, startp, nodep, def, argv, vars)
 #define	trie_insert_flat(trie, nodep, k)					LDFUNC(trie_insert_flat, trie, nodep, k)
+#define	trie_insert_keys(trie, nodep, f, arity, keys)			LDFUNC(trie_insert_keys, trie, nodep, f, arity, keys)
 #define	put_trie_value(t, node)							LDFUNC(put_trie_value, t, node)
 #define	set_trie_value(trie, node, value)					LDFUNC(set_trie_value, trie, node, value)
 #define	compile_trie(def, trie)							LDFUNC(compile_trie, def, trie)
@@ -317,6 +318,8 @@ HOT int	trie_lookup_flat(trie *trie, trie_node **startp,
 			 trie_node **nodep,
 			 Definition def, Word argv, TmpBuffer vars);
 HOT int	trie_insert_flat(trie *trie, trie_node **nodep, Word k);
+HOT int	trie_insert_keys(trie *trie, trie_node **nodep,
+			 functor_t functor, size_t arity, const word *keys);
 bool	trie_error(int rc, term_t culprit);
 bool	trie_trie_error(int rc, trie *trie);
 atom_t	trie_symbol(trie *trie);

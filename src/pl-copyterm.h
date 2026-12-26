@@ -37,6 +37,9 @@
 #ifndef _PL_COPYTERM_H
 #define _PL_COPYTERM_H
 
+#define FH_ATOMS	0x1			/* Term contains atoms */
+#define FH_ATTVARS	0x2			/* Term contains attvars */
+
 typedef struct fastheap_term
 { size_t data_len;				/* total cells */
   size_t term_len;				/* tagged cells; then indirects */
