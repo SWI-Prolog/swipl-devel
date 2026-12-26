@@ -1980,26 +1980,26 @@ compiling :-
     '$skip_script_line'(In, Options),
     '$read_clause_options'(Options, ReadOptions),
     '$repeat_and_read_error_mode'(ErrorMode),
-      read_clause(In, Raw,
-		  [ syntax_errors(ErrorMode),
-		    variable_names(Bindings),
-		    term_position(Pos),
-		    subterm_positions(RawLayout)
-		  | ReadOptions
-		  ]),
-      b_setval('$term_position', Pos),
-      b_setval('$variable_names', Bindings),
-      (   Raw == end_of_file
-      ->  !,
-	  (   Parents = [_,_|_]     % Included file
-	  ->  fail
-	  ;   '$expanded_term'(In,
-			       Raw, RawLayout, Read, RLayout, Term, TLayout,
-			       Stream, Parents, Options)
-	  )
-      ;   '$expanded_term'(In, Raw, RawLayout, Read, RLayout, Term, TLayout,
-			   Stream, Parents, Options)
-      ).
+    read_clause(In, Raw,
+                [ syntax_errors(ErrorMode),
+                  variable_names(Bindings),
+                  term_position(Pos),
+                  subterm_positions(RawLayout)
+                | ReadOptions
+                ]),
+    b_setval('$term_position', Pos),
+    b_setval('$variable_names', Bindings),
+    (   Raw == end_of_file
+    ->  !,
+        (   Parents = [_,_|_]     % Included file
+        ->  fail
+        ;   '$expanded_term'(In,
+                             Raw, RawLayout, Read, RLayout, Term, TLayout,
+                             Stream, Parents, Options)
+        )
+    ;   '$expanded_term'(In, Raw, RawLayout, Read, RLayout, Term, TLayout,
+                         Stream, Parents, Options)
+    ).
 
 '$read_clause_options'([], []).
 '$read_clause_options'([H|T0], List) :-
@@ -2386,6 +2386,18 @@ load_files(Module:Files, Options) :-
 '$noload'(exists, File, Options) :-
     '$noload'(changed, File, Options).
 
+%!  '$must_be_data_source'(+Spec, +FullFile) is det.
+%
+%   Raise a permission error if FullFile is a  .qlf file.  These may run
+%   arbitrary code and thus cannot be loaded as data.
+
+'$must_be_data_source'(Spec, FullFile) :-
+    file_name_extension(_, Ext, FullFile),
+    user:prolog_file_type(Ext, qlf),
+    !,
+    '$permission_error'(load, data_file, Spec).
+'$must_be_data_source'(_, _).
+
 %!  '$qlf_file'(+Spec, +PlFile, -LoadFile, -Mode, +Options) is det.
 %
 %   Determine how to load the source. LoadFile is the file to be loaded,
@@ -2406,6 +2418,10 @@ load_files(Module:Files, Options) :-
 '$qlf_file'(Spec, _, Spec, stream, Options) :-
     '$option'(stream(_), Options),      % stream: no choice
     !.
+'$qlf_file'(Spec, FullFile, FullFile, compile, Options) :-
+    '$option'(format(data), Options),   % .qlf may run arbitrary code
+    !,
+    '$must_be_data_source'(Spec, FullFile).
 '$qlf_file'(Spec, FullFile, LoadFile, compile, _) :-
     '$spec_extension'(Spec, Ext),       % user explicitly specified
     (   user:prolog_file_type(Ext, qlf)
@@ -2630,6 +2646,11 @@ load_files(Module:Files, Options) :-
     \+ '$option'(stream(_), Options),
     user:prolog_load_file(Module:File, Options),
     !.
+'$load_file_e'(File, Module, Options) :-
+    '$option'(thread_local(true), Options),
+    !,
+    '$load_data_library',
+    prolog_load_data:load_thread_data(File, Module, Options).
 '$load_file_e'(File, Module, Options) :-
     '$option'(stream(_), Options),
     !,
@@ -3123,6 +3144,20 @@ load_files(Module:Files, Options) :-
     ).
 '$enter_sandboxed'(false, true, true).
 
+%!  '$load_data_library'
+%
+%   Load library(prolog_load_data), which implements loading data.
+
+'$load_data_library' :-
+    current_predicate(prolog_load_data:load_data_file/4),
+    !.
+'$load_data_library' :-
+    load_files(library(prolog_load_data),
+	       [ if(not_loaded),
+		 silent(true),
+		 imports([])
+	       ]).
+
 '$ensure_loaded_library_sandbox' :-
     source_file_property(library(sandbox), module(sandbox)),
     !.
@@ -3394,9 +3429,11 @@ load_files(Module:Files, Options) :-
 '$load_ctx_options2'([_|T0], T) :-
     '$load_ctx_options2'(T0, T).
 
+'$load_ctx_option'(all_dynamic(_)).
 '$load_ctx_option'(derived_from(_)).
 '$load_ctx_option'(dialect(_)).
 '$load_ctx_option'(encoding(_)).
+'$load_ctx_option'(format(data)).
 '$load_ctx_option'(imports(_)).
 '$load_ctx_option'(reexport(_)).
 
@@ -3481,6 +3518,11 @@ load_files(Module:Files, Options) :-
 %         Dialect:atom)
 
 '$load_file'(Path, Id, Module, Options) :-
+    '$option'(format(data), Options),
+    !,
+    '$load_data_library',
+    prolog_load_data:load_data_file(Path, Id, Module, Options).
+'$load_file'(Path, Id, Module, Options) :-
     State = state(true, _, true, false, Id, -),
     (   '$source_term'(Path, _Read, _Layout, Term, Layout,
 		       _Stream, Options),
@@ -3523,7 +3565,6 @@ load_files(Module:Files, Options) :-
     '$ifcompiling'('$qlf_end_part').
 '$end_load_file'(end_non_module, _State) :-
     '$ifcompiling'('$qlf_end_part').
-
 
 '$first_term'(?-(Directive), Layout, Id, State, Options) :-
     !,

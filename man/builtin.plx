@@ -360,6 +360,11 @@ format \arg{OptionName}(\arg{OptionValue}).
 The following options are currently supported:
 
 \begin{description}
+    \termitem{all_dynamic}{Bool}
+If \const{true} (default \const{false}), make all predicates for which
+the file provides clauses dynamic.  Currently only supported in
+combination with \term{format}{data}.
+
     \termitem{autoload}{Bool}
 If \const{true} (default \const{false}), indicate that this load is a
 \jargon{demand} load. This implies that, depending on the setting of the
@@ -393,9 +398,51 @@ which is intended for interactive use.  Flexible location of files
 is defined by file_search_path/2.
 
     \termitem{format}{+Format}
-Used to specify the file format if data is loaded from a stream using
-the \term{stream}{Stream} option. Default is \const{source}, loading
-Prolog source text.  If \const{qlf}, load QLF data (see qcompile/1).
+Used to specify the file format. Default is \const{source}, loading
+Prolog source text.  If \const{qlf}, load QLF data (see qcompile/1).  This
+value is only used if data is loaded from a stream using the
+\term{stream}{Stream} option.
+
+If \const{data}, read the facts and add them as clauses to the context
+module without applying term or goal expansion.  This is considerably
+faster than loading source and does not run code from the file, which
+makes it suitable for loading data from an untrusted source. The file
+remains subject to normal source administration, i.e., the clauses have
+source information and make/0 reloads the file as data if it was modified.
+This is implemented by \pllib{prolog_load_data}, which is loaded on
+demand. The following restrictions apply:
+
+\begin{itemize}
+    \item The file may only contain facts.  \exam{Head :- true} is
+    accepted as a fact.  Rules, including SSU rules (\exam{=>}) and
+    grammar rules (\exam{-->}), are refused.  As the loaded predicates
+    have no bodies, calling them does not run code from the file.
+    \item The file may not add clauses to known hooks (see
+    \pllib{prolog_hooks}) or to predicates whose name starts with
+    \chr{\$}.  Hooks that may be defined in any module, e.g.,
+    term_expansion/2 and attr_unify_hook/2, are refused in every module;
+    hooks that are called in a specific module, e.g., portray/1 in
+    \const{user}, are refused in that module.  Clauses may be added to
+    other multifile predicates, which allows filling a predicate from
+    multiple data files.
+    \item Data cannot be loaded into the modules \const{system} and
+    \const{prolog} or into a module of class \const{system} or
+    \const{library} (see module_property/2).
+    \item The only directives accepted are encoding/1, op/3, dynamic/1,
+    thread_local/1, style_check/1 and set_prolog_flag/2 for the flags
+    \prologflag{back_quotes}, \prologflag{character_escapes},
+    \prologflag{double_quotes}, \prologflag{rational_syntax} and
+    \prologflag{var_prefix}.  Predicates and operators may not be
+    module-qualified.  These flags are restored after loading the file.
+    \item Clauses may not be module-qualified.  Quasi quotations are
+    not supported.
+    \item The file cannot define a module, \fileext{qlf} files are not
+    used and the file cannot be compiled using qcompile/1.
+\end{itemize}
+
+An invalid fact or directive causes an error message and is skipped.  A
+rule or a clause for a hook or reserved predicate implies the file is
+not data: this prints an error and stops loading the file.
 
     \termitem{if}{Condition}
 Load the file only if the specified condition is satisfied. The value
@@ -517,6 +564,16 @@ This option is added to allow compiling from non-file locations such as
 databases, the web, the \jargon{user} (see consult/1) or other servers.
 It can be combined with \term{format}{qlf} to load QLF data from a
 stream.
+
+    \termitem{thread_local}{Bool}
+If \const{true} (default \const{false}), make all predicates for which the
+file provides clauses thread-local (see thread_local/1) and add the clauses
+for the calling thread only.  Requires \term{format}{data}.  Such a load is
+not registered.  This implies that multiple threads can load the same file
+concurrently, that the \const{if} option is ignored except for
+\const{exists} not raising an error if the file does not exist, that make/0
+does not reload the file and that loading a file again \emph{adds} the
+clauses again.  The data is discarded if the thread terminates.
 \end{description}
 
 The load_files/2 predicate can be hooked to load other data or data from

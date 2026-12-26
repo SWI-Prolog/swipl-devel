@@ -159,7 +159,7 @@ set(SWIPL_DATA_library explain.pl sort.pl prolog_config.pl
     qpforeign.pl dif.pl when.pl ugraphs.pl streams.pl
     operators.pl date.pl tableutil.pl
     prolog_stack.pl prolog_clause.pl prolog_xref.pl prolog_source.pl
-    prolog_hooks.pl
+    prolog_hooks.pl prolog_load_data.pl
     broadcast.pl pairs.pl base64.pl record.pl rbtrees.pl settings.pl
     dialect.pl apply_macros.pl apply.pl nb_rbtrees.pl
     aggregate.pl pure_input.pl pio.pl terms.pl

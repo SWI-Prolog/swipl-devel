@@ -89,6 +89,7 @@
 :- use_module(library(option)).
 :- use_module(library(apply)).
 :- use_module(library(prolog_code), [comma_list/2]).
+:- autoload(library(prolog_load_data), [assert_data_file/5]).
 :- if(exists_source(library(dialect/xsb/timed_call))).
 :- use_module(library(dialect/xsb/timed_call)).
 :- export(timed_call/2).
@@ -422,15 +423,11 @@ compile(File, _Options) :-
 
 %!  load_dyn(+FileName) is det.
 %!  load_dyn(+FileName, +Direction) is det.
-%!  load_dync(+FileName) is det.
-%!  load_dync(+FileName, +Direction) is det.
 %
 %   Proper implementation requires  the   Quintus  `all_dynamic` option.
-%   SWI-Prolog never had that as  clause/2   is  allowed on static code,
-%   which is the main reason to want this.
-%
-%   The _dync_ versions demand source in canonical format. In SWI-Prolog
-%   there is little reason to demand this.
+%   SWI-Prolog only supports that for loading data.   For normal source,
+%   clause/2 is allowed on static code,  which  is the main reason to want
+%   this.
 
 load_dyn(File)       :-
     '$style_check'(Style, Style),
@@ -440,8 +437,31 @@ load_dyn(File)       :-
         '$style_check'(_, Style)).
 
 load_dyn(File, Dir)  :- must_be(oneof([z]), Dir), load_dyn(File).
-load_dync(File)      :- load_dyn(File).
-load_dync(File, Dir) :- load_dyn(File, Dir).
+
+%!  load_dync(+FileName) is det.
+%!  load_dync(+FileName, +Direction) is det.
+%
+%   Read FileName, which must be in canonical   format, and add the clauses
+%   to the database as dynamic clauses.   Direction  is `z` (default) to
+%   add the clauses after the existing clauses using assertz/1 or `a` to
+%   add them before the existing clauses using asserta/1.  Note that the
+%   latter reverses the order of the clauses of the file.
+%
+%   The file is read as data,  i.e.,   without  term and goal expansion,
+%   accepting only a few directives (see  load_files/2, option
+%   format(data)).  The file may only contain facts.  Use load_dyn/1 for
+%   files that contain rules.  As with assert/1, the file is not
+%   registered as loaded and loading it again adds the clauses again.
+
+load_dync(File)      :-
+    load_dync(File, z).
+load_dync(M:File, Dir) :-
+    must_be(oneof([a,z]), Dir),
+    '$style_check'(Style, Style),
+    setup_call_cleanup(
+        style_check(-singleton),
+        assert_data_file(File, M, dynamic, Dir, []),
+        '$style_check'(_, Style)).
 
 %!  set_global_compiler_options(+List) is det.
 %

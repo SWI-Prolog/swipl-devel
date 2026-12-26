@@ -155,7 +155,8 @@
                        dialect(atom),
 		       encoding(encoding),
 		       expand(boolean),
-		       format(oneof([source,qlf])),
+		       format(oneof([source,data,qlf])),
+                       all_dynamic(boolean),
 		       if(oneof([true,changed,not_loaded])),
 		       imports(any),
 		       modified(float),
@@ -170,6 +171,7 @@
 		       scope_settings(boolean),
 		       silent(boolean),
 		       stream(any),
+		       thread_local(boolean),
                        '$qlf'(atom)
 		     ]).
 :- predicate_options(system:qcompile/2, 2,
