@@ -1459,9 +1459,21 @@ freeZombieTrieChunks(void)
  * cleared and free_node_chunks() releases the chunk nodes.
  */
 
+typedef struct clear_state
+{ trie_children_block *block;		/* children we are clearing */
+  unsigned	       next;		/* next entry to handle */
+} clear_state;
+
+/* As for the other functions that walk a trie, the depth is that of the
+ * terms in the trie.  Thus, use a stack of our own instead of C recursion.
+ */
+
 static void
 clear_node(trie *trie, trie_node *n, int flags, const value_taker *vt)
 { trie_children children;
+  tmp_buffer stack;
+
+  initBuffer(&stack);
 
 next:
   children = n->children;
@@ -1489,21 +1501,31 @@ next:
     clear(n, TN_PRIMARY|TN_SECONDARY);
   }
 
+  flags |= CN_DEALLOC;			/* always free the children */
   if ( children )
   { if ( is_single_child(children) )
     { n = single_child(children);
-      flags |= CN_DEALLOC;
       goto next;
     } else
-    { trie_children_block *b = children_block(children);
+    { clear_state st = { children_block(children), 0 };
 
-      for(unsigned i=0; i<b->count; i++)
-      { if ( b->entries[i].child )
-	  clear_node(trie, b->entries[i].child, flags|CN_DEALLOC, vt);
-      }
-      free_block(trie, b);
+      addBuffer(&stack, st, clear_state);
     }
   }
+
+  while( !isEmptyBuffer(&stack) )
+  { clear_state *st = topBuffer(&stack, clear_state)-1;
+    trie_children_block *b = st->block;
+
+    while( st->next < b->count )
+    { if ( (n=b->entries[st->next++].child) )
+	goto next;
+    }
+    (void)popBuffer(&stack, clear_state);
+    free_block(trie, b);
+  }
+
+  discardBuffer(&stack);
 }
 
 static void
@@ -2304,12 +2326,15 @@ map_trie_node(trie_node *n,
 	      void* (*map)(trie_node *n, void *ctx), void *ctx)
 { trie_children children;
   void *rc;
+  tmp_buffer stack;			/* child_iter of the open nodes */
+
+  initBuffer(&stack);
 
 next:
   children = load_children(n);
 
   if ( (rc=(*map)(n, ctx)) != NULL )
-    return rc;
+    goto out;
 
   if ( children )
   { if ( is_single_child(children) )
@@ -2317,17 +2342,21 @@ next:
       goto next;
     } else
     { child_iter it;
-      trie_node *n2;
 
       init_child_iter(&it, n);
-      while( (n2=next_child(&it, NULL)) )
-      { if ( (rc=map_trie_node(n2, map, ctx)) != NULL )
-	  return rc;
-      }
+      addBuffer(&stack, it, child_iter);
     }
   }
 
-  return NULL;
+  while( !isEmptyBuffer(&stack) )
+  { if ( (n=next_child(topBuffer(&stack, child_iter)-1, NULL)) )
+      goto next;
+    (void)popBuffer(&stack, child_iter);
+  }
+
+out:
+  discardBuffer(&stack);
+  return rc;
 }
 
 
@@ -5009,6 +5038,11 @@ out:
 }
 
 
+typedef struct compile_choice
+{ child_iter it;				/* children after `next` */
+  trie_node *next;			/* child to compile next */
+} compile_choice;
+
 #define compile_trie_node(n, state) LDFUNC(compile_trie_node, n, state)
 
 static bool
@@ -5016,6 +5050,9 @@ compile_trie_node(DECL_LD trie_node *n, trie_compile_state *state)
 { trie_children children;
   word key;
   bool rc;
+  tmp_buffer stack;			/* open choices */
+
+  initBuffer(&stack);
 
 next:
   children = n->children;
@@ -5156,19 +5193,15 @@ children:
       trie_node *next;
 
       init_child_iter(&it, n);
-      if ( !(next=next_child(&it, NULL)) )
-	return true;				/* empty path */
+      if ( !(n=next_child(&it, NULL)) )
+	goto done;				/* empty path */
 
-      for(;;)
-      { n = next;
+      if ( (state->try = !!(next=next_child(&it, NULL))) )
+      { compile_choice ch = { it, next };
 
-	if ( !(state->try = !!(next=next_child(&it, NULL))) )
-	  goto next;
-
-	if ( !compile_trie_node(n, state) )
-	  return false;
-	fixup_else(state);
+	addBuffer(&stack, ch, compile_choice);
       }
+      goto next;
     }
   } else
   { if ( n->value )			/* what if we have none? */
@@ -5192,9 +5225,10 @@ children:
 
 	    deRef(p);
 	    if ( (rc = compile_trie_value(p, state)) != true )
-	      return rc;
+	      goto out;
 	  } else
-	  { return false;
+	  { rc = false;
+	    goto out;
 	  }
 	  PL_reset_term_refs(t2);
 	}
@@ -5208,8 +5242,23 @@ children:
     }
   }
 
+done:
+  if ( !isEmptyBuffer(&stack) )		/* resume the last open choice */
+  { compile_choice *ch = topBuffer(&stack, compile_choice)-1;
+
+    fixup_else(state);
+    n = ch->next;
+    if ( !(state->try = !!(ch->next=next_child(&ch->it, NULL))) )
+      (void)popBuffer(&stack, compile_choice);
+    goto next;
+  }
+
   DEBUG(CHK_SECURE, checkStacks(NULL));
-  return true;
+  rc = true;
+
+out:
+  discardBuffer(&stack);
+  return rc;
 }
 
 

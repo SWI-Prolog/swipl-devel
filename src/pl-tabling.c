@@ -862,7 +862,6 @@ are destroyed and .status is set to SCC_MERGED.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 static void merge_children(tbl_component *c, tbl_component *m);
-static void merge_one_component(tbl_component *c, tbl_component *m);
 static void wls_set_component(worklist_set *wls, size_t size0, tbl_component *c);
 
 static size_t
@@ -954,24 +953,6 @@ merge_component_sets(component_set **into, component_set **from)
 }
 
 
-/* Merge all components of cs into c */
-
-static void
-merge_children(tbl_component *c, tbl_component *m)
-{ component_set *cs;
-
-  if ( (cs=m->children) )
-  { tbl_component **bp = baseBuffer(&cs->members, tbl_component*);
-    tbl_component **tp = topBuffer(&cs->members, tbl_component*);
-
-    for( ; bp < tp; bp++)
-      merge_one_component(c, *bp);
-
-    merge_component_sets(&m->merged, &m->children);
-  }
-}
-
-
 static void
 merge_worklists(worklist_set **into, worklist_set **from)
 { typedef worklist* Worklist;
@@ -991,26 +972,63 @@ merge_worklists(worklist_set **into, worklist_set **from)
 }
 
 
+/* Merge the worklists of `m`, whose children have been merged, into `c` */
+
 static void
 merge_one_component(tbl_component *c, tbl_component *m)
-{ assert(m->magic == COMPONENT_MAGIC);
-
-  if ( m->status != SCC_ACTIVE )
-    return;
-
-  merge_children(c, m);
-
-  DEBUG(MSG_TABLING_MERGE,
+{ DEBUG(MSG_TABLING_MERGE,
 	Sdprintf("Merged %zd into %zd, %zd worklists, %zd created\n",
 		 pointerToInt(m), pointerToInt(c),
-		 entriesBuffer(&m->worklist->members, worklist*),
-		 entriesBuffer(&m->created_worklists->members, worklist*)));
+		 wls_size(m->worklist), wls_size(m->created_worklists)));
 
   merge_worklists(&c->worklist, &m->worklist);
   merge_worklists(&c->created_worklists, &m->created_worklists);
   merge_worklists(&c->delay_worklists, &m->delay_worklists);
 
   set_component_status(m, SCC_MERGED);
+}
+
+
+/* Merge all active components below m into c, children first.  Uses a
+   stack of our own as the depth is that of the nested components, which
+   is only limited by the Prolog stacks.
+*/
+
+typedef struct merge_state
+{ tbl_component *m;			/* component we are merging */
+  size_t	 next;			/* next child to handle */
+} merge_state;
+
+static void
+merge_children(tbl_component *c, tbl_component *m)
+{ tmp_buffer stack;
+  merge_state here = {m, 0};
+
+  initBuffer(&stack);
+  for(;;)
+  { component_set *cs = here.m->children;
+
+    if ( cs && here.next < entriesBuffer(&cs->members, tbl_component*) )
+    { tbl_component *child;
+
+      child = fetchBuffer(&cs->members, here.next, tbl_component*);
+      here.next++;
+      assert(child->magic == COMPONENT_MAGIC);
+      if ( child->status == SCC_ACTIVE )
+      { addBuffer(&stack, here, merge_state);
+	here.m    = child;
+	here.next = 0;
+      }
+    } else
+    { if ( cs )
+	merge_component_sets(&here.m->merged, &here.m->children);
+      if ( isEmptyBuffer(&stack) )
+	break;
+      merge_one_component(c, here.m);
+      here = popBuffer(&stack, merge_state);
+    }
+  }
+  discardBuffer(&stack);
 }
 
 		 /*******************************
