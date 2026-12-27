@@ -190,15 +190,28 @@ load_data_stream(In, Load, Target, Options) :-
     '$skip_script_line'(In, Options),
     State = state(-, -, -, Load),
     repeat,
-      read_clause(In, Term,
-                  [ syntax_errors(dec10)
-                  ]),
+      read_clause(In, Term, []),        % default is syntax_errors(dec10)
       (   Term == end_of_file
       ->  !
+      ;   same_predicate(Term, State)
+      ->  store_data_clause(Target, Term),
+          fail
       ;   fatal_data_term(Term, State, Target)
       ->  !
       ;   fail
       ).
+
+%!  same_predicate(@Term, +State) is semidet.
+%
+%   True when Term is a fact for the  same predicate as the last clause we
+%   added.  This is the common case.  As this predicate has been verified
+%   and accepted a clause, we can add Term without further checks.
+
+same_predicate(Term, State) :-
+    compound(Term),
+    compound_name_arity(Term, Name, Arity),
+    arg(2, State, Name),
+    arg(3, State, Arity).
 
 %!  fatal_data_term(+Term, +State, +Target) is semidet.
 %
@@ -219,7 +232,6 @@ fatal_data_term(Term, State, Target) :-
 %   clause for a hook, are raised.
 
 data_term(Term, State, Target) :-
-    must_be_fact(Term),
     E = error(_,_),
     catch(data_clause(Term, Clause, Name, Arity), E,
 	  ( print_message(error, E),
@@ -228,32 +240,25 @@ data_term(Term, State, Target) :-
     (   Clause = (:- Directive)
     ->  catch(data_directive(Directive, State, Target), E,
 	      print_message(error, E))
-    ;   declare_data_predicate(Name, Arity, State, Target),
-	catch(store_data_clause(Target, Clause), E,
+    ;   declare_data_predicate(Clause, Name, Arity, State, Target),
+	catch(( store_data_clause(Target, Clause),
+		nb_setarg(2, State, Name),
+		nb_setarg(3, State, Arity)
+	      ), E,
 	      print_message(error, E))
     ).
 
-%!  must_be_fact(@Term) is det.
+%!  data_clause(+Term, -Clause, -Name, -Arity) is det.
 %
-%   Raise an error if Term is a rule.   `Head :- true` is a fact.
-
-must_be_fact(Term), var(Term) => true.
-must_be_fact((_ :- Body)), Body == true => true.
-must_be_fact(Term), rule(Term) =>
-    throw(error(permission_error(load, rule, Term),
-		context(_, 'data files may only contain facts'))).
-must_be_fact(_) => true.
-
-rule((_ :- _)).
-rule((_ => _)).
-rule(?=>(_, _)).
-rule((_ --> _)).
+%   Clause is the clause to add for Term. `Head :- true` is a fact. Other
+%   rules are left as is and thus appear to be clauses for e.g. (:-)/2.
+%   These are rejected by declare_data_predicate/5.
 
 data_clause((:- Term), Directive, Name, Arity) =>
     Directive = (:- Term),
     Name = (-),
     Arity = (-).
-data_clause((Head :- _True), Clause, Name, Arity) =>
+data_clause((Head :- Body), Clause, Name, Arity), Body == true =>
     Clause = Head,
     data_head(Head, Name, Arity).
 data_clause(Head, Clause, Name, Arity) =>
@@ -265,34 +270,39 @@ data_clause(Head, Clause, Name, Arity) =>
 %   True when Head is the head of a valid data predicate and Name/Arity
 %   is the predicate it belongs too.
 
+data_head(Head, _, _), Head = _:_ =>    % no clauses in other modules
+    permission_error(load, data_clause, Head).
 data_head(Head, Name, Arity), callable(Head) =>
-    functor(Head, Name, Arity),
-    (   no_data_predicate(Name, Arity)
-    ->  permission_error(load, data_clause, Head)
-    ;   true
-    ).
+    functor(Head, Name, Arity).
 data_head(Head, _, _) =>
     must_be(callable, Head).
 
-no_data_predicate(:, 2).                % no clauses in other modules
-
-%!  declare_data_predicate(+Name, +Arity, +State, +Target) is det.
+%!  declare_data_predicate(+Clause, +Name, +Arity, +State, +Target) is det.
 %
 %   Verify we may add clauses to the  predicate and make it dynamic or
 %   thread-local. We must do so on every   load  because reloading a file
 %   resets the properties that are not set by the new version of the file.
 %
+%   As this is only executed if Clause belongs to another predicate than
+%   the previous clause, this is also the place to check for rules.
+%
+%   @error permission_error(load, rule, Clause) if Clause is a rule.
 %   @error permission_error(modify, reserved_predicate, PI) if the
 %   name of the predicate starts with `$`.  These are reserved for the
 %   system, which uses some of them as per-module hooks.
 %   @error permission_error(modify, hook, PI) if the predicate is a
 %   known hook (see current_prolog_hook/1).
 
-declare_data_predicate(Name, Arity, State, _) :-
+declare_data_predicate(_, Name, Arity, State, _) :-
     arg(2, State, Name),
     arg(3, State, Arity),
     !.
-declare_data_predicate(Name, Arity, State, data(Type,Module,_)) :-
+declare_data_predicate(Clause, Name, Arity, _, _) :-
+    rule_functor(Name, Arity),
+    !,
+    throw(error(permission_error(load, rule, Clause),
+		context(_, 'data files may only contain facts'))).
+declare_data_predicate(_, Name, Arity, State, data(Type,Module,_)) :-
     arg(4, State, Load),
     (   data_predicate(Name, Arity, Load)
     ->  true
@@ -303,9 +313,12 @@ declare_data_predicate(Name, Arity, State, data(Type,Module,_)) :-
 	;   '$set_pi_attr'(Module:Name/Arity, Type, true)
 	),
 	assertz(data_predicate(Name, Arity, Load))
-    ),
-    nb_setarg(2, State, Name),
-    nb_setarg(3, State, Arity).
+    ).
+
+rule_functor(:-,  2).
+rule_functor(=>,  2).
+rule_functor(?=>, 2).
+rule_functor(-->, 2).
 
 not_a_hook(Module, Head) :-
     functor(Head, Name, Arity),

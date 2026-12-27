@@ -123,6 +123,27 @@ test(rules, Xs-Errors = [1]-[permission_error(load, rule, (p(_):-_>1))]) :-
               ( errors(load_files(ld_rules:File, [format(data)]), Errors),
                 findall(X, ld_rules:p(X), Xs)
               )).
+test(mixed, Xs-Ys-Zs == [1,2,3,4]-[a-b,c-d]-2) :-
+    with_file("p(1).\np(2) :- true.\np(3).\nq(a,b).\nz.\nz.\np(4).\nq(c,d).\n", File,
+              ( load_files(ld_mixed:File, [format(data)]),
+                findall(X, ld_mixed:p(X), Xs),
+                findall(X-Y, ld_mixed:q(X,Y), Ys),
+                aggregate_all(count, ld_mixed:z, Zs)
+              )).
+test(rule_after_facts, Xs-Errors = [1,2]-[permission_error(load, rule, _)]) :-
+    with_file("p(1).\np(2).\np(X) :- X > 1.\np(3).\n", File,
+              ( errors(load_files(ld_rules2:File, [format(data)]), Errors),
+                findall(X, ld_rules2:p(X), Xs)
+              )).
+test(system_predicate, Xs-Errors = [1]-[E1,E2]) :-
+    E1 = permission_error(modify, static_procedure, _),
+    E2 = permission_error(modify, static_procedure, _),
+    with_file("atom_length(a,b).\natom_length(c,d).\np(1).\n", File,
+              ( errors(load_files(ld_system:File,
+                                  [format(data), all_dynamic(false)]),
+                       Errors),
+                findall(X, ld_system:p(X), Xs)
+              )).
 test(fact_true, Body == true) :-
     with_file("p(1) :- true.\n", File,
               ( load_files(ld_true:File, [format(data)]),
@@ -227,6 +248,8 @@ refused("user:evil(_), true => EVIL.",          rule).
 refused("?=>(evil(_), EVIL).",                  rule).
 refused("evil --> [].",                         rule).
 refused("_ :- EVIL.",                           rule).
+refused("(user:evil(_) :- EVIL) :- true.",      rule).
+refused("(evil(_) :- EVIL) :- true.",           rule).
 refused("term_expansion(_, []).",               hook).
 refused("goal_expansion(_, EVIL).",             hook).
 refused("attr_unify_hook(_, _).",               hook).
