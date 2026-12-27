@@ -455,7 +455,8 @@ create_table(Trie, SCC, WorkList, Skeleton, Wrapper, Worker) :-
     tdebug(wl_goal(WorkList, Goal, _)),
     tdebug(schedule, 'Created component ~d for ~p', [SCC, Goal]),
     '$tbl_leader'(SCC,
-                  run_leader(Skeleton, Worker, SCC, WorkList, LStatus, Clause),
+                  run_leader(Skeleton, Worker, SCC, WorkList, LStatus, Clause,
+                             true),
                   Wrapper, _OldCurrent, Trie),
     tdebug(schedule, 'Leader ~p done, status = ~p', [Goal, LStatus]),
     done_leader(LStatus, Skeleton, Clause).
@@ -664,7 +665,7 @@ create_abstract_table(Trie, SCC, WorkList, Skeleton, GenSkeleton, Wrapper,
     tdebug(schedule, 'Created component ~d for ~p', [SCC, Goal]),
     '$tbl_leader'(SCC,
                   run_leader(GenSkeleton, Worker, SCC, WorkList, LStatus,
-                             _Clause),
+                             _Clause, true),
                   Wrapper, _OldCurrent, Trie),
     tdebug(schedule, 'Leader ~p done, status = ~p', [Goal, LStatus]),
     Skeleton = GenSkeleton,
@@ -714,7 +715,8 @@ done_leader(clause, Skeleton, Clause) :-
     trie_gen_compiled(Clause, Skeleton).
 done_leader(merged, _, _).
 
-%!  run_leader(+Skeleton, +Worker, +SCC, +WorkList, -Status, -Clause) is det.
+%!  run_leader(+Skeleton, +Worker, +SCC, +WorkList, -Status, -Clause,
+%!             +Suspend) is det.
 %
 %   Run the leader of  a  (new)   SCC,  storing  instantiated  copies of
 %   Wrapper into Trie. Status  is  the  status   of  the  SCC  when this
@@ -729,9 +731,10 @@ done_leader(merged, _, _).
 %
 %   If the SCC is merged, the answers   it already gathered are added to
 %   the worklist and we shift  (suspend),   turning  our  leader into an
-%   internal node for the upper SCC.
+%   internal node for the upper SCC.  If Suspend is `false`, the caller
+%   does not need the answers and we do not suspend.
 
-run_leader(Skeleton, Worker, SCC, Worklist, Status, Clause) :-
+run_leader(Skeleton, Worker, SCC, Worklist, Status, Clause, Suspend) :-
     tdebug(wl_goal(Worklist, Goal, Skeleton)),
     tdebug(schedule, '-> Activate component ~p for ~p', [SCC, Goal]),
     tdebug(activate, '~p: created wl=~p', [Skeleton, Worklist]),
@@ -754,7 +757,10 @@ run_leader(Skeleton, Worker, SCC, Worklist, Status, Clause) :-
     (   Status == merged
     ->  tdebug(merge, 'Turning leader ~p into follower', [Goal]),
         '$tbl_wkl_make_follower'(Worklist),
-        shift_for_copy(call_info(Skeleton, Worklist))
+        (   Suspend == true
+        ->  shift_for_copy(call_info(Skeleton, Worklist))
+        ;   true
+        )
     ;   mono_pending                            % completed
     ).
 
@@ -1095,7 +1101,7 @@ tnot(Goal0) :-
     ;   tdebug(tnot, 'tnot: ~p: fresh', [Goal]),
         (   '$wrapped_implementation'(Goal, table, Implementation), % see (*)
             functor(Implementation, Closure, _),
-            start_tabling(Closure, Goal, Implementation),
+            tnot_start_tabling(Closure, Goal, Implementation),
             fail
         ;   '$tbl_existing_variant_table'(_, Goal, Trie, NewStatus, NewSkeleton),
             tdebug(tnot, 'tnot: fresh ~p now ~p', [Goal, NewStatus]),
@@ -1108,6 +1114,29 @@ tnot(Goal0) :-
             ;   negation_suspend(Goal, NewSkeleton, NewStatus)
             )
         )
+    ).
+
+%!  tnot_start_tabling(+Closure, :Wrapper, :Worker)
+%
+%   As start_tabling/3 for a table that is needed by tnot/1.  As tnot/1
+%   inspects the table after we are done, we need no answers.  Notably,
+%   if the new table is merged into the component of a parent, tnot/1
+%   suspends on the table using negation_suspend/3.  So, we avoid also
+%   suspending to wait for its answers.
+
+tnot_start_tabling(Closure, Wrapper, Worker) :-
+    '$tbl_variant_table'(Closure, Wrapper, Trie, Status, Skeleton, IsMono),
+    (   IsMono == true
+    ->  shift(dependency(Skeleton, Trie, Mono)),
+        (   Mono == true
+        ->  true
+        ;   start_tabling_2(Closure, Wrapper, Worker, Trie, Status, Skeleton)
+        )
+    ;   Status = fresh(SCC, WorkList)
+    ->  '$tbl_leader'(SCC,
+                      run_leader(Skeleton, Worker, SCC, WorkList, _, _, false),
+                      Wrapper, _OldCurrent, Trie)
+    ;   start_tabling_2(Closure, Wrapper, Worker, Trie, Status, Skeleton)
     ).
 
 %!  negation_suspend(+Goal, +Skeleton, +Worklist)
