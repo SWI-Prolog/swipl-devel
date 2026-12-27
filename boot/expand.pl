@@ -113,7 +113,10 @@ expand_term(Var, Pos, Expanded, Pos) :-
     !,
     Expanded = Var.
 expand_term(Term, Pos0, [], Pos) :-
-    cond_compilation(Term, X),
+    (   is_fact(Term)
+    ->  \+ '$including', X = []
+    ;   cond_compilation(Term, X)
+    ),
     X == [],
     !,
     atomic_pos(Pos0, Pos).
@@ -122,6 +125,39 @@ expand_term(Term, Pos0, Expanded, Pos) :-
         '$push_input_context'(expand_term),
         expand_term_keep_source_loc(Term, Pos0, Expanded, Pos),
         '$pop_input_context').
+
+%!  flat_term(+Term) is semidet.
+%
+%   True when all arguments of Term are atomic or variables, so it cannot
+%   contain functions on dicts.
+
+flat_term(Term) :-
+    compound(Term),
+    !,
+    \+ function(Term, _),
+    \+ ( arg(_, Term, Arg),
+         compound(Arg)
+       ).
+flat_term(_).
+
+%!  is_fact(+Term) is semidet.
+%
+%   True when Term is a clause without a body.  Such terms cannot affect
+%   conditional compilation.  After calling the term_expansion hooks, there
+%   is nothing left to expand if they are also flat (see flat_term/1).  We
+%   test for this because files with many facts are common.
+
+is_fact(_:-_)   => fail.
+is_fact(:-_)    => fail.
+is_fact(?-_)    => fail.
+is_fact(_-->_)  => fail.
+is_fact(_==>_)  => fail.
+is_fact(_=>_)   => fail.
+is_fact(?=>(_,_)) => fail.
+is_fact([_|_])  => fail.
+is_fact(_:_)    => fail.
+is_fact(end_of_file) => fail.
+is_fact(_)      => true.
 
 expand_term_keep_source_loc(Term, Pos0, Expanded, Pos) :-
     b_setval('$term', Term),
@@ -192,6 +228,11 @@ call_term_expansion([M-Preds|T], Term0, Pos0, Term, Pos) :-
     ;   call_term_expansion(T, Term0, Pos0, Term, Pos)
     ).
 
+expand_term_2(Fact, Pos, Expanded, Pos) :-
+    is_fact(Fact),
+    flat_term(Fact),
+    !,
+    Expanded = Fact.
 expand_term_2(DCGRule, Pos0, Expanded, Pos) :-
     is_dcg(DCGRule),
     dcg_translate_rule(DCGRule, Pos0, Expanded0, Pos1),
