@@ -1461,6 +1461,67 @@ addToBuffer(int c, ReadData _PL_rd)
 }
 
 
+/* copy_ascii_run() copies a sequence of plain ASCII characters from the
+ * buffer of the input stream to the read buffer.  This has the same
+ * result as calling Sgetcode() and addToBuffer() for each of them, but
+ * is a lot faster.  It copies printable characters, except for `close`
+ * and `\\`, or, if `close` is 0, characters that may appear in an
+ * identifier.  It may stop at any point, so the caller must process the
+ * next character the normal way.
+ *
+ * All supported encodings represent ASCII as a single byte.  Printable
+ * characters advance the position by one column, unless they are part of
+ * an escape sequence.  See Supdatepos().
+ */
+
+static inline void
+copy_ascii_run(int close, ReadData _PL_rd)
+{ IOSTREAM *s = rb.stream;
+  IOPOS *pos = s->position;
+  const unsigned char *in, *start, *end;
+  unsigned char *out = rb.here;
+
+  switch(s->encoding)
+  { case ENC_OCTET:
+    case ENC_ISO_LATIN_1:
+    case ENC_ASCII:
+    case ENC_UTF8:
+      break;
+    default:
+      return;
+  }
+
+  if ( s->tee || (pos && pos->esc_state) || s->bufp >= s->limitp )
+    return;
+
+  start = in = (const unsigned char*)s->bufp;
+  end = (const unsigned char*)s->limitp;
+  if ( end-in > rb.end-out )
+    end = in + (rb.end-out);
+
+  if ( close )
+  { while( in < end && *in >= ' ' && *in < 0x7f &&
+	   *in != close && *in != '\\' )
+      *out++ = *in++;
+  } else
+  { while( in < end && *in < 0x7f && PlIdContW(*in) )
+      *out++ = *in++;
+  }
+
+  if ( in > start )
+  { size_t n = in-start;
+
+    rb.here  = out;
+    s->bufp += n;
+    if ( pos )
+    { pos->byteno  += n;
+      pos->charno  += n;
+      pos->linepos += (int)n;
+    }
+  }
+}
+
+
 #define setCurrentSourceLocation(_PL_rd) LDFUNC(setCurrentSourceLocation, _PL_rd)
 static void
 setCurrentSourceLocation(DECL_LD ReadData _PL_rd)
@@ -1577,8 +1638,10 @@ raw_read_quoted(int open, int close, ReadData _PL_rd)
     pos = NULL;
 
   addToBuffer(open, _PL_rd);
-  while((c=getchrq()) != EOF && c != close)
-  {
+  for(;;)
+  { copy_ascii_run(close, _PL_rd);
+    if ( (c=getchrq()) == EOF || c == close )
+      break;
   next:
     if ( c == '\\' && ison(_PL_rd, M_CHARESCAPE) )
     { int base;
@@ -1682,6 +1745,8 @@ static int
 raw_read_identifier(int c, ReadData _PL_rd)
 { do
   { addToBuffer(c, _PL_rd);
+    if ( !_PL_rd->char_conversion_table )
+      copy_ascii_run(0, _PL_rd);
     c = getchr();
   } while( c != EOF && PlIdContW(c) );
 
@@ -3341,7 +3406,14 @@ get_string(unsigned char *in, unsigned char *ein, unsigned char **end, Buffer bu
   quote = *in++;
 
   for(;;)
-  { c = *in++;
+  { unsigned char *s = in;
+
+    while( in < ein && *in < 0x80 && *in != quote && *in != '\\' )
+      in++;
+    if ( in > s )
+      addMultipleBuffer(buf, (char*)s, in-s, char);
+
+    c = *in++;
 
   next:
     if ( c == quote )
@@ -5245,13 +5317,32 @@ reduce_op(DECL_LD cterm_state *cstate, const op_entry *op)
 }
 
 
+/* A quoted atom can only be an operator if it needs the quotes.  First
+ * check that it is an operator as this is a lot cheaper and rarely true.
+ */
+
+static bool
+is_quoted_op(atom_t name, ReadData _PL_rd)
+{ Module m = _PL_rd->module;
+  unsigned char type;
+  short pri;
+
+  return ( ( currentOperator(m, name, OP_PREFIX,  &type, &pri) ||
+	     currentOperator(m, name, OP_INFIX,   &type, &pri) ||
+	     currentOperator(m, name, OP_POSTFIX, &type, &pri)
+	   ) &&
+	   !unquoted_atom(name) );
+}
+
+
 static int
 is_name_token(Token token, int must_be_op, ReadData _PL_rd)
 { switch(token->type)
   { case TK_NAME:
       return true;
     case TK_QNAME:
-      return GD->options.traditional || !unquoted_atom(token->value.atom);
+      return ( GD->options.traditional ||
+	       is_quoted_op(token->value.atom, _PL_rd) );
     case TK_FUNCTOR:
     case TK_DICT:
       return must_be_op;
