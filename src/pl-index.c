@@ -3107,6 +3107,62 @@ compar_keys(const void *p1, const void *p2)
 }
 
 
+/* Sort keys by their `key`.  There may be millions of keys and qsort()
+ * must call compar_keys() for each comparison.  As the keys are integers
+ * we can use a radix sort (LSD, one byte at a time), skipping the bytes
+ * that are the same for all keys.  Falls back to qsort() for few keys or
+ * if we have no memory for the copy.
+ */
+
+#define RADIX_SORT_MIN 256
+
+static void
+sort_keys(key_asm *keys, size_t size)
+{ size_t count[sizeof(word)][256];
+  key_asm *tmp;
+
+  if ( size < RADIX_SORT_MIN ||
+       !(tmp = malloc(size*sizeof(*tmp))) )
+  { qsort(keys, size, sizeof(*keys), compar_keys);
+    return;
+  }
+
+  memset(count, 0, sizeof(count));
+  for(size_t i=0; i<size; i++)
+  { word k = keys[i].key;
+
+    for(size_t b=0; b<sizeof(word); b++, k >>= 8)
+      count[b][k&0xff]++;
+  }
+
+  key_asm *from = keys;
+  key_asm *to   = tmp;
+  for(size_t b=0; b<sizeof(word); b++)
+  { size_t *c = count[b];
+    unsigned int shift = (unsigned int)b*8;
+
+    if ( c[(from[0].key>>shift)&0xff] == size )
+      continue;				/* all the same */
+
+    for(size_t i=0, offset=0; i<256; i++)
+    { size_t n = c[i];
+      c[i] = offset;
+      offset += n;
+    }
+    for(size_t i=0; i<size; i++)
+      to[c[(from[i].key>>shift)&0xff]++] = from[i];
+
+    key_asm *t = from;
+    from = to;
+    to = t;
+  }
+
+  if ( from != keys )
+    memcpy(keys, from, size*sizeof(*keys));
+  free(tmp);
+}
+
+
 /* Figure out the minimum hash size to arrive at a perfect hash,
  * i.e., a hash without duplicates.  The hash assessment has an
  * array of a->size key_asm structs.
@@ -3162,7 +3218,7 @@ assess_remove_duplicates(hash_assessment *a, size_t clause_count)
   size_t i  = 0;			/* #unique keys */
   float A=0.0, Q=0.0;
 
-  qsort(a->keys, a->size, sizeof(key_asm), compar_keys);
+  sort_keys(a->keys, a->size);
   for( ; s<e; s++)
   { if ( s->key != c )
     { if ( i++ > 0 && clause_count )
