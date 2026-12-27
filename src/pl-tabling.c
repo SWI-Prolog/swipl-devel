@@ -7377,6 +7377,16 @@ wkl_next_by_suspension(wkl_step_state *state, bool first)
   return true;
 }
 
+/* What a non-empty continuation does typically depends on the answer,
+ * e.g., par(Y,Z1) in sg(X,Y) :- par(X,Z), sg(Z,Z1), par(Y,Z1).  Resuming
+ * all suspensions for the same answer keeps the clauses it needs in the
+ * cache, provided the suspensions fit there as well.  So, below this
+ * number of suspensions we go by answer.  Any value from 64 to 1024 does.
+ * We only look at the top suspension to see what continuations we have.
+ */
+
+#define SCP_BY_SUSPENSION 256
+
 /* Prepare for the pairs of an answer and suspension cluster, both non
  * empty.  False if there is nothing to do.
  */
@@ -7399,7 +7409,9 @@ wkl_init_pair(DECL_LD wkl_step_state *state, cluster *acp, cluster *scp)
   state->candidates       = CAND_UNDECIDED;
   state->by_suspension    = false;
 
-  if ( sz_acp > 1 && sz_scp > 1 )
+  if ( sz_acp > 1 && sz_scp > 1 &&
+       ( SP_IS_FORWARD(state->suspensions.top) ||
+	 sz_scp >= SCP_BY_SUSPENSION ) )
   { if ( state->sindex )
     { if ( sz_acp >= 8 && sz_acp >= sz_scp/4 &&
 	   (state->aindex=aindex_create(acp, state->sindex)) )

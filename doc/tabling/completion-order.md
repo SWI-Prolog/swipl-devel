@@ -27,6 +27,14 @@ instance (call subsumption) this needs the answers for a suspension.
 the suspension cluster.  This is only worthwhile if there are enough
 answers: we need at least 8 and one for every 4 suspensions.
 
+If the continuation is not empty, what it does typically depends on the
+answer: `par(Y,Z1)` in `sg(X,Y) :- par(X,Z), sg(Z,Z1), par(Y,Z1)`.  With
+few suspensions these stay in the cache anyway and going by answer keeps
+the clauses for `Z1` there too.  Going by suspension makes variant `sg`
+with one argument bound 20% slower at the same number of instructions,
+with 5 times more L3 fills.  So we do so only if the continuation is
+empty (see below) or there are at least 256 suspensions.
+
 ## Empty continuations
 
   - A call answered by an incomplete more general table suspended on the
