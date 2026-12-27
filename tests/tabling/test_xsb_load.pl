@@ -81,4 +81,13 @@ test(no_module, Xs == [1]) :-
     \+ current_module(xsb_no_module),
     findall(X, xsb_load_data:xsb_no_module_p(X), Xs).
 
+test(export_directive, PIs == [p/1,q/2,r/0]) :-
+    xsb_source:text_exports(":- export p/1.\nt('all exports').\n\c
+                             :-\n\t export q/2, r/0.\nt(export).\n",
+                            PIs, []).
+test(export_in_data, Starts == []) :-
+    findall(S, xsb_source:export_position(
+                              "export(1).\nt('- export').\nt(-export).\n", S),
+            Starts).
+
 :- end_tests(xsb_load).

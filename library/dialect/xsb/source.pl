@@ -152,13 +152,16 @@ peek_source(In, Text) :-
 %
 %   Exports is a difference list holding  the   exports  from  Text. Most
 %   files either have no exports or  have   them  at the start. Therefore,
-%   we do not read Text if it does  not contain "export" and stop reading
-%   after the last "export".
+%   we do not read Text if it does not contain `:- export` and stop reading
+%   after the last one.  Merely looking for "export" is not enough: it may
+%   appear in the data of large files, causing us to read these twice.
 %
+%   @bug: Does not find `:- export` with a comment between `:-` and `export`
+%   if this is the last export/1 directive.
 %   @bug: Does not track :- op/3 declarations to update the syntax.
 
 text_exports(Text, Exports, Tail) :-
-    findall(Start, sub_string(Text, Start, _, _, "export"), Starts),
+    findall(Start, export_position(Text, Start), Starts),
     (   '$last'(Starts, Last)
     ->  setup_call_cleanup(
             '$push_input_context'(xsb_exports),
@@ -166,6 +169,25 @@ text_exports(Text, Exports, Tail) :-
             '$pop_input_context'),
         phrase(exports(Specs), Exports, Tail)
     ;   Exports = Tail
+    ).
+
+%!  export_position(+Text, -Start) is nondet.
+%
+%   True when "export" appears at Start in  Text and follows `:-` and
+%   optional white space.
+
+export_position(Text, Start) :-
+    sub_string(Text, Start, _, _, "export"),
+    follows_neck(Text, Start).
+
+follows_neck(Text, End) :-
+    Last is End-1,
+    Last > 0,
+    sub_string(Text, Last, 1, _, Char),
+    (   char_type(Char, space)
+    ->  follows_neck(Text, Last)
+    ;   Start is Last-1,
+        sub_string(Text, Start, 2, _, ":-")
     ).
 
 read_exports(Text, Last, Specs) :-
