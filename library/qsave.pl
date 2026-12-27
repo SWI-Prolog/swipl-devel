@@ -1092,7 +1092,10 @@ save_foreign_libraries1(Arch, RC, _Options) :-
 %
 %   Copy all required foreign libraries   to  an installation directory.
 %   This is currently only implemented  for   Windows,  copying all .dll
-%   files to the directory where the executable is created.
+%   files to the directory where the executable is created.  This copies
+%   the DLLs that can be found using   the `foreign` file search path as
+%   this includes the DLLs that come  with   Prolog  and excludes the OS
+%   DLLs.
 
 :- if(current_prolog_flag(windows, true)).
 copy_foreign_libraries(ExeFile, _Options) :-
@@ -1107,14 +1110,22 @@ copy_foreign_libraries(_ExeFile, _Options) :-
 
 prolog_dll(DLL) :-
     file_base_name(DLL, File),
+    file_name_extension(_, Ext, File),
+    downcase_atom(Ext, dll),                    % not the running .exe
     absolute_file_name(foreign(File), Abs,
                        [ solutions(all) ]),
-	same_file(DLL, Abs),
+    same_file(DLL, Abs),
     !.
 
-copy_dll(Dest, DLL) :-
-    print_message(informational, copy_foreign_library(DLL, Dest)),
-    copy_file(DLL, Dest).
+copy_dll(Dir, DLL) :-
+    file_base_name(DLL, File),
+    atomic_list_concat([Dir, File], /, Dest),
+    (   exists_file(Dest),
+        same_file(DLL, Dest)
+    ->  true
+    ;   print_message(informational, copy_foreign_library(DLL, Dir)),
+        copy_file(DLL, Dest)
+    ).
 
 
 %!  find_foreign_library(+Architecture, +FileSpec, -EntryName, -File, -Time)
@@ -1407,7 +1418,8 @@ qsave_toplevel :-
     current_prolog_flag(os_argv, Argv),
     qsave_options(Argv, Files, Options),
     set_on_error(Options),
-    '$cmd_option_val'(compileout, Out),
+    '$cmd_option_val'(compileout, OsOut),
+    prolog_to_os_filename(Out, OsOut),
     user:consult(Files),
     maybe_exit_on_errors,
     qsave_program(Out, user:Options).
@@ -1543,5 +1555,7 @@ prolog:message(no_resource(Name, File)) -->
       [Name, File] ].
 prolog:message(qsave(nondet)) -->
     [ 'qsave_program/2 succeeded with a choice point'-[] ].
+prolog:message(qsave(copy_foreign_libraries)) -->
+    [ 'Copying foreign libraries is only supported on Windows' ].
 prolog:message(copy_foreign_library(Lib,Dir)) -->
     [ 'Copying ~w to ~w'-[Lib, Dir] ].
