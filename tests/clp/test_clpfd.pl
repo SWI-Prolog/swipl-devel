@@ -50,6 +50,9 @@ test(negative_divisor_holes) :-
              between(-3, 3, Hole)
            ),
            same_solutions(Op, M, Hole)).
+test(div_negative_divisor_domain, Dom == (inf.. -6 \/ -2..sup)) :-
+    A div -3 #\= 1,
+    fd_dom(A, Dom).
 
 %!  same_solutions(+Op, +M, +Hole) is semidet.
 %
