@@ -194,8 +194,14 @@ be used.
 (*) The wrappers pass a local clause_choice to first_clause_search() /
 next_clause_search().  That way the address of the caller's choice is
 not passed to a function and the compiler can keep a local choice in
-registers.  A plain struct copy is used: copyClauseChoice() measured
-slower here.
+registers.  first_clause_general() uses a plain struct copy:
+copyClauseChoice() measured slower there.
+
+(**) nextClause() may be called with the clause choice in the choice
+point.  Here, a plain struct copy uses a vector register to read what we
+just wrote as two words, which stalls as this cannot be forwarded from the
+store buffer.  next_clause_search() does not change the key, except for
+setting it to 0 if it is already 0.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #define	first_clause_static(av, def, chp, crefp) \
@@ -372,9 +378,10 @@ nextClause(DECL_LD const ClauseChoice chp, const Word argv,
   if ( next_clause_static(chp, def, &cref) )
     return cref;
 
-  { struct clause_choice gchp = *chp;	/* (*) */
+  { struct clause_choice gchp;		/* (*), (**) */
+    copyClauseChoice(gchp, *chp);
     cref = LDFUNC_NAME(next_clause_search)(LD, &gchp, argv, fr, def);
-    *chp = gchp;
+    chp->cref = gchp.cref;
     return cref;
   }
 }
