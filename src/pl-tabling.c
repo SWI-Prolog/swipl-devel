@@ -4715,6 +4715,54 @@ answer_key(DECL_LD term_t answer, unsigned path, unsigned *key, Word w)
  * table, whose instances share the functors above them.
  */
 
+/* The arguments of a flat answer: ret/N where all arguments are atoms or
+ * small integers.  These are the keys on the path to its trie node, so we
+ * need not unify the answer to match it with the suspensions.
+ */
+
+typedef struct flat_answer
+{ size_t	arity;
+  word		args[SINDEX_MAX];
+} flat_answer;
+
+static bool
+get_flat_answer(const trie_node *an, flat_answer *fa)
+{ word rev[SINDEX_MAX];
+  size_t n = 0;
+
+  if ( !an->parent )
+    return false;
+  for( ; an->parent->parent; an = an->parent)
+  { word k = an->key;
+
+    if ( !(isAtom(k) || isTaggedInt(k)) || n == SINDEX_MAX-1 )
+      return false;
+    rev[n++] = k;
+  }
+  if ( n == 0 || !isFunctor(an->key) ||
+       arityFunctor(an->key) != n )
+    return false;
+
+  fa->arity = n;
+  for(size_t i=0; i<n; i++)
+    fa->args[i] = rev[n-1-i];
+
+  return true;
+}
+
+/* As answer_key() for a flat answer */
+
+static inline int
+flat_answer_key(const flat_answer *fa, unsigned path, unsigned *key, Word w)
+{ if ( path-1 >= fa->arity )		/* also for deeper paths */
+    return AK_ABSENT;
+  if ( w )
+    *w = fa->args[path-1];
+  *key = (unsigned int)index_of_word(fa->args[path-1]);
+
+  return *key ? AK_KEY : AK_WILD;
+}
+
 #define suspension_matches_index(susp, skeys, answer) \
 	LDFUNC(suspension_matches_index, susp, skeys, answer)
 static int
@@ -7111,9 +7159,11 @@ tbl_put_moded_args(DECL_LD term_t t, trie_node *node)
  * Time: a key lookup per path.
  */
 
-#define sindex_candidates(ix, answer) LDFUNC(sindex_candidates, ix, answer)
+#define sindex_candidates(ix, answer, fa) \
+	LDFUNC(sindex_candidates, ix, answer, fa)
 static ssize_t
-sindex_candidates(DECL_LD sindex_table *ix, term_t answer)
+sindex_candidates(DECL_LD sindex_table *ix, term_t answer,
+		  const flat_answer *fa)
 { sindex_cursor *c = ix->cursors;
   ssize_t first = ix->unkeyed;
   size_t j;
@@ -7122,7 +7172,8 @@ sindex_candidates(DECL_LD sindex_table *ix, term_t answer)
   { const sindex_path *ip = &ix->paths[j];
     unsigned key;
 
-    switch( answer_key(answer, ip->path, &key, NULL) )
+    switch( fa ? flat_answer_key(fa, ip->path, &key, NULL)
+	       : answer_key(answer, ip->path, &key, NULL) )
     { case AK_KEY:
 	c->at   = (ssize_t)lookupHTable(ip->heads, key) - 1;
 	c->link = ix->prev;
@@ -7245,6 +7296,8 @@ aindex_create(DECL_LD cluster *acp, const sindex_table *ix)
   aindex_table *ax = calloc(1, sizeof(*ax)+ix->npaths*sizeof(*ax->paths));
   fid_t fid;
   term_t tmp;
+  flat_answer fa;
+  bool flat;
 
   if ( !ax )
     return NULL;
@@ -7267,7 +7320,8 @@ aindex_create(DECL_LD cluster *acp, const sindex_table *ix)
 
     if ( !an || an->value == 0 )	/* tnot restart or removed */
       continue;
-    if ( !tbl_unify_answer(an, tmp) )
+    flat = get_flat_answer(an, &fa);
+    if ( !flat && !tbl_unify_answer(an, tmp) )
     { PL_close_foreign_frame(fid);
       goto error;
     }
@@ -7276,7 +7330,8 @@ aindex_create(DECL_LD cluster *acp, const sindex_table *ix)
       unsigned key;
       word w;
 
-      switch( answer_key(tmp, ix->paths[j].path, &key, &w) )
+      switch( flat ? flat_answer_key(&fa, ix->paths[j].path, &key, &w)
+		   : answer_key(tmp, ix->paths[j].path, &key, &w) )
       { case AK_KEY:
 	  ap->prev[i] = (ssize_t)lookupHTable(ap->heads, key) - 1;
 	  updateHTable(ap->heads, key, (table_value_t)i+1);
@@ -7291,8 +7346,10 @@ aindex_create(DECL_LD cluster *acp, const sindex_table *ix)
 	  break;
       }
     }
-    PL_rewind_foreign_frame(fid);
-    setVar(*valTermRef(tmp));
+    if ( !flat )
+    { PL_rewind_foreign_frame(fid);
+      setVar(*valTermRef(tmp));
+    }
   }
   PL_close_foreign_frame(fid);
 
@@ -7584,13 +7641,11 @@ static int
 wkl_forward(DECL_LD wkl_step_state *state)
 { const suspension *sp = state->suspensions.here;
   int rc = FWD_ERROR;
-  fid_t outer, fid = 0;
+  fid_t outer = 0, fid = 0;
   term_t dep = 0, srcskel = 0, skel = 0, delays = 0;
   const forward_map *map = SP_MAP(sp);
   worklist *wl = NULL;
 
-  if ( !(outer=PL_open_foreign_frame()) )
-    return FWD_ERROR;
   if ( map )
   { bool stale = false;
     wl = word_worklist(map->target, &stale);
@@ -7618,7 +7673,8 @@ wkl_forward(DECL_LD wkl_step_state *state)
       Functor f;
       term_t target;
 
-      if ( !(dep=PL_new_term_refs(5)) ||
+      if ( !(outer=PL_open_foreign_frame()) ||
+	   !(dep=PL_new_term_refs(5)) ||
 	   !PL_recorded(sp->term, dep) )
 	goto out;
       srcskel = dep+1;
@@ -7679,10 +7735,12 @@ wkl_forward(DECL_LD wkl_step_state *state)
 out:
   if ( fid )
     PL_close_foreign_frame(fid);
-  if ( rc == FWD_ERROR )
-    PL_close_foreign_frame(outer);
-  else
-    PL_discard_foreign_frame(outer);
+  if ( outer )
+  { if ( rc == FWD_ERROR )
+      PL_close_foreign_frame(outer);
+    else
+      PL_discard_foreign_frame(outer);
+  }
 
   return rc;
 }
@@ -7814,6 +7872,20 @@ PRED_IMPL("$tbl_wkl_answer", 3, tbl_wkl_answer, PL_FA_NONDETERMINISTIC)
 }
 
 
+/* Initialize the keys to match the suspensions from a flat answer */
+
+static void
+wkl_init_flat_keys(wkl_step_state *state, const flat_answer *fa)
+{ state->keys_exact = true;		/* atoms and small integers */
+  for(size_t i=0; i<fa->arity; i++)
+  { state->keys[i].key = (unsigned int)index_of_word(fa->args[i]);
+    if ( !is_exact_key(fa->args[i]) )
+      state->keys_exact = false;
+  }
+  state->keys_inited = true;
+}
+
+
 /**
  * '$tbl_wkl_work'(+WorkList,
  *		   -Answer,
@@ -7835,6 +7907,7 @@ PRED_IMPL("$tbl_wkl_work", 7, tbl_wkl_work, PL_FA_NONDETERMINISTIC)
 { PRED_LD
   wkl_step_state *state;
   trie_node *can = NULL;
+  flat_answer fa;
 
   switch( CTX_CNTRL )
   { case FRG_FIRST_CALL:
@@ -7928,14 +8001,17 @@ work:
       if ( state->sindex && an )
       { ssize_t i;
 
-	if ( can != an )
+	bool flat = ( can != an && get_flat_answer(an, &fa) );
+	if ( flat )
+	{ wkl_init_flat_keys(state, &fa);
+	} else if ( can != an )
 	{ if ( can )
 	    Undo(fli_context->mark);
 	  if ( !tbl_unify_answer(an, A2) )
 	    break;				/* resource error */
 	  can = an;
 	}
-	if ( (i=sindex_candidates(state->sindex, A2)) < 0 )
+	if ( (i=sindex_candidates(state->sindex, A2, flat ? &fa : NULL)) < 0 )
 	{ state->suspensions.here = state->suspensions.base; /* none */
 	  continue;
 	}
@@ -7989,6 +8065,9 @@ work:
 	    can = an; \
 	  } \
 	} while(0)
+
+      if ( !state->keys_inited && can != an && get_flat_answer(an, &fa) )
+	wkl_init_flat_keys(state, &fa);
 
       if ( !state->keys_inited )
       { NEED_ANSWER();
