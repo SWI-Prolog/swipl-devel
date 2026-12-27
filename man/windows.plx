@@ -257,15 +257,26 @@ installation folder.\footnote{When using the C++ interface from
   }
 \end{code}
 
-To create an executable that does not rely on Prolog one must create
-a saved state of the required Prolog code and attach this to the
-executable.  Creating saved states is described with qsave_program/2
-in the reference manual.  This can be attached to a state using the
-DOS command below to create \file{final.exe} from the executable
-produced by MSVC and the generated saved state.
+To create an executable from a program that is written in Prolog and that
+does not rely on an installed Prolog system there is no need for a C
+compiler. The command below creates \file{myprog.exe} from
+\file{myprog.pl} and all required DLLs in the directory \file{dist}. Add
+\cmdlineoption{--gui} for an application that does not open a console. See
+the chapter \emph{Deploying applications} of the reference manual and the
+file \file{hello.pl} in the \file{demo} folder of the installation.
 
 \begin{code}
-> copy /b file.exe+file.state final.exe
+> swipl -o myprog.exe --directory=dist -c myprog.pl
+\end{code}
+
+If Prolog is embedded in your own executable, the option
+\term{emulator}{File} of qsave_program/2 creates a copy of this
+executable to which the saved state is attached.  Below,
+\file{file.exe} is the executable produced by MSVC. PL_initialise()
+finds and loads the attached state.
+
+\begin{code}
+> swipl -o final.exe --directory=dist --emulator=file.exe -c myprog.pl
 \end{code}
 
 

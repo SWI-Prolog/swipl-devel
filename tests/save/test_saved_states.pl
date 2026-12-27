@@ -219,12 +219,22 @@ read_terms(H, In, [H|T]) :-
     read_terms(H2, In, T).
 
 
-no_error(Codes) :-
+no_error(Codes0) :-
+    remove_patchelf_warning(Codes0, Codes),
     \+ phrase((..., "ERROR:"), Codes),
     \+ phrase((..., "error:"), Codes),
     \+ phrase((..., "Warning:"), Codes).
 
 ... --> [] | [_], ... .
+
+%   `patchelf` is optional, but we get a warning if it is missing.
+
+remove_patchelf_warning(Codes0, Codes) :-
+    split_string(Codes0, "\n", "", Lines0),
+    exclude([Line]>>sub_string(Line, _, _, _, "Could not find `patchelf`"),
+            Lines0, Lines),
+    atomics_to_string(Lines, "\n", String),
+    string_codes(String, Codes).
 
 
                  /*******************************
@@ -282,8 +292,93 @@ test(foreign_copy,
                   All, Files)
         ),
         delete_directory_and_contents(Dir)).
+test(application,
+     [ condition(can_create_application),
+       Result == [[aap,'noot mies']]
+     ]) :-
+    state_output('6 app', Dir),                 % name with a space
+    prolog_to_os_filename(Dir, OsDir),
+    atom_concat('--directory=', OsDir, DirOption),
+    call_cleanup(
+        ( create_state('input/plain.pl', 'my app',
+                       [DirOption, '-g', echo_argv]),
+          application_file('my app', File),
+          directory_file_path(Dir, File, Exe),
+          run_application(Exe, [aap, 'noot mies'], Result)
+        ),
+        delete_directory_and_contents(Dir)).
+test(application_tool_error,                    % must not ignore failing tools
+     [ condition(( can_create_application,
+                   dependency_tool(_)
+                 )),
+       setup(( state_output(7, Dir),
+               make_directory(Dir)
+             )),
+       cleanup(delete_directory_and_contents(Dir)),
+       true(Status-Exists == exit(1)-false)
+     ]) :-
+    dependency_tool(Tool),
+    directory_file_path(Dir, Tool, Script),
+    setup_call_cleanup(
+        open(Script, write, Out),
+        format(Out, '#!/bin/sh~necho broken~nexit 1~n', []),
+        close(Out)),
+    '$mark_executable'(Script),
+    directory_file_path(Dir, app, AppDir),
+    atom_concat('--directory=', AppDir, DirOption),
+    getenv('PATH', Path0),
+    atomic_list_concat([Dir, Path0], :, Path),
+    test_dir(TestDir),
+    process_create(prolog(swipl),
+                   [ '-f', none, '--no-packs', '-o', app, DirOption,
+                     '-g', echo_argv, '-c', 'input/plain.pl'
+                   ],
+                   [ cwd(TestDir),
+                     environment(['PATH'=Path]),
+                     stderr(null),
+                     process(Pid)
+                   ]),
+    process_wait(Pid, Status),
+    (   exists_directory(AppDir)
+    ->  Exists = true
+    ;   Exists = false
+    ).
 
 :- end_tests(saved_state).
+
+%   Program that is used to find the dependencies
+
+dependency_tool(Tool) :-
+    current_prolog_flag(executable_format, Format),
+    application_tools(Format, [Tool|_]).
+
+can_create_application :-
+    \+ prolog:prolog_tool(swipl, _, [], _),
+    (   current_prolog_flag(windows, true)
+    ->  true
+    ;   current_prolog_flag(executable_format, Format),
+        application_tools(Format, Tools),
+        forall(member(Tool, Tools),
+               absolute_file_name(path(Tool), _,
+                                  [ access(execute),
+                                    file_errors(fail)
+                                  ]))
+    ).
+
+application_tools(elf,   [ldd]).
+application_tools(macho, [otool, install_name_tool, codesign]).
+
+application_file(Name, File) :-
+    current_prolog_flag(windows, true),
+    !,
+    file_name_extension(Name, exe, File).
+application_file(Name, Name).
+
+%   As run_state/3, but without helping the process to find Prolog.
+
+run_application(Exe, Args, Result) :-
+    process_create(Exe, Args, [stdout(pipe(Out))]),
+    call_cleanup(read_terms(Out, Result), close(Out)).
 
 :- else.                                % No library(process) found
 
