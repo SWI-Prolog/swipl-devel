@@ -50,6 +50,8 @@ has_foreign_lib(Lib) :-
 :- use_module(library(process)).
 :- use_module(library(filesex)).
 :- use_module(library(lists)).
+:- use_module(library(apply)).
+:- use_module(library(yall)).
 :- use_module(library(readutil)).
 :- use_module(library(debug)).
 :- if(has_foreign_lib(rlimit)).
@@ -262,6 +264,24 @@ test(runtime_options, Result == [true]) :-
           run_state(Exe, [], Result)
         ),
         remove_state(Exe)).
+test(foreign_copy,
+     [ condition(current_prolog_flag(windows, true)),
+       true(Result-Files == [true]-['libswipl.dll'])
+     ]) :-
+    state_output(5, Dir),
+    directory_file_path(Dir, 'plain.exe', Exe),
+    prolog_to_os_filename(Exe, OsExe),          % `-o` using backslashes
+    setup_call_cleanup(
+        make_directory(Dir),
+        ( create_state('input/plain.pl', OsExe,
+                       ['--foreign=copy', '-g', echo_true]),
+          run_state(Exe, [], Result),
+          directory_files(Dir, All),
+          % Must copy the DLLs, but not the running executable
+          include([F]>>memberchk(F, ['libswipl.dll', 'swipl.exe']),
+                  All, Files)
+        ),
+        delete_directory_and_contents(Dir)).
 
 :- end_tests(saved_state).
 
