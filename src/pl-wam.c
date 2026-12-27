@@ -2818,7 +2818,9 @@ discardChoicesAfter(DECL_LD LocalFrame fr, enum finished reason)
 	  fr2 = fr2->parent)
       { assert(onStack(local, me));
 	assert(onStack(local, fr2));
-	assert(fr2->clause || ison(fr2->predicate, P_FOREIGN));
+	assert(fr2->clause || ison(fr2->predicate, P_FOREIGN) ||
+	       fr2->predicate ==	/* see VMH(trie_gen_single) */
+	       GD->procedures.trie_gen_compiled2->definition);
 
 	if ( ison(fr2, FR_WATCHED) )
 	{ char *lSave = (char*)lBase;
