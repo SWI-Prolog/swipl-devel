@@ -37,10 +37,14 @@
           ]).
 :- use_module(library(plunit)).
 :- use_module(library(lists)).
+:- use_module(library(apply)).
+:- use_module(library(prolog_stack), [get_prolog_backtrace/2]).
 
 /** <module> Test wakeup when an answer binds an attributed variable
 
-A single answer is returned by the leader that creates the table.
+A single answer is returned by  the  leader   that  creates  the table or
+unified by the supervisor of trie_gen_compiled/2 without using a compiled
+clause.
 */
 
 test_tabling_wakeup :-
@@ -58,6 +62,18 @@ p(a).
 
 nondet(_).
 nondet(_).
+
+gc(_) :-
+    garbage_collect,
+    numlist(1, 100 000, L),             % force a stack shift
+    sum_list(L, _),
+    garbage_collect.
+gc(_).
+
+walk_stack(_) :-
+    get_prolog_backtrace(100, Stack),
+    Stack = [_|_].
+walk_stack(_).
 
 %   leader(:Goal, +X, +Wakeup)
 %
@@ -78,6 +94,39 @@ det(Goal) :-
     ->  true
     ;   !, fail
     ).
+
+%   complete(+Wakeup, +N, -X)
+%
+%   Get the answer from the complete table, binding a variable that is
+%   frozen on Wakeup, and prune the choice point of Wakeup.  Calling
+%   fill/1 fills the local stack with N small integers: the bug depended
+%   on the old content of the stack.
+
+complete(Wakeup, N, X) :-
+    freeze(X, call(Wakeup, X)),
+    fill(N),
+    ip(X),
+    !.
+
+:- dynamic fill_/40.
+
+fill_(_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,
+      _,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_).
+
+fill(N) :-
+    length(L, 40),
+    maplist(=(N), L),
+    Goal =.. [fill_|L],
+    call(Goal),
+    true.
+
+complete_all(Wakeup) :-
+    abolish_all_tables,
+    ip(_),
+    forall(between(0, 10, N),
+           ( complete(Wakeup, N, X),
+             X = f(a,"str",[x,y])
+           )).
 
 :- begin_tests(tabling_wakeup).
 
@@ -103,5 +152,18 @@ test(leader_det_incremental) :-
     abolish_all_tables,
     freeze(X, true),
     det(ip(X)).
+
+% The table is complete
+
+test(complete_cut) :-
+    complete_all(nondet).
+test(complete_gc) :-
+    complete_all(gc).
+test(complete_backtrace) :-
+    complete_all(walk_stack).
+test(complete_solutions, L == [1,2]) :-
+    abolish_all_tables,
+    ip(_),
+    findall(Y, ( freeze(X, member(Y, [1,2])), ip(X) ), L).
 
 :- end_tests(tabling_wakeup).

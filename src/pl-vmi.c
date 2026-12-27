@@ -7310,13 +7310,17 @@ END_VMI
 
 
 /* trie_gen_compiled/2 for a table with a single answer that is not
-   compiled (see tbl_single_answer()): unify the answer and exit.
+   compiled (see tbl_single_answer()): unify the answer and exit.  There
+   is no clause.  We must clear FR->clause because the wakeup for binding
+   an attributed variable runs as a child of this frame and may leave a
+   choice point.
 */
 
 VMH(trie_gen_single, 1, (trie_node*), (answer))
 { term_t key = consTermRef(argFrameP(FR, 1));
   bool rc;
 
+  FR->clause = NULL;
   lTop = (LocalFrame)argFrameP(FR, 2);
   SAVE_REGISTERS(QID);
   rc = unify_trie_term(answer, NULL, key);
