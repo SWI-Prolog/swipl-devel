@@ -54,9 +54,6 @@
 :- autoload(library(prolog_debug), [spy/1]).
 :- autoload(library(dcg/high_order), [sequence//3, sequence//2]).
 :- autoload(library(option), [option/2, option/3]).
-:- if(exists_source(library(doc_markdown))).
-:- autoload(library(doc_markdown), [print_markdown/2]).
-:- endif.
 
 :- meta_predicate
     argv_options(:, -, -),
@@ -683,21 +680,36 @@ user_text(M:Entries) -->
     { is_list(Entries) },
     !,
     sequence(help_elem(M), Entries).
-:- if(current_predicate(print_markdown/2)).
 user_text(_:md(Help)) -->
-    !,
-    { with_output_to(string(String),
+    { has_markdown,
+      !,
+      with_output_to(string(String),
                      ( current_output(S),
                        set_stream(S, tty(true)),
-                       print_markdown(Help, []))) },
+                       Goal = doc_markdown:print_markdown(Help, []),
+                       call(Goal)))
+    },
     [ '~s'-[String] ].
-:- else.
 user_text(_:md(Help)) -->
     !,
     [ '~w'-[Help] ].
-:- endif.
 user_text(_:Help) -->
     [ '~w'-[Help] ].
+
+%!  has_markdown is semidet.
+%
+%   True when we can render Markdown.  We  load library(doc_markdown) on
+%   demand and hide the  dependency   from  autoload_all/0 because it is
+%   only needed for printing a help message,  while it loads most of the
+%   PlDoc, HTTP, SSL, archive, etc.  packages.  As a result, saved states
+%   only render Markdown if the program loads library(doc_markdown).
+
+has_markdown :-
+    current_predicate(doc_markdown:print_markdown/2),
+    !.
+has_markdown :-
+    exists_source(library(doc_markdown)),
+    use_module(library(doc_markdown), []).
 
 help_elem(M, \Callable) -->
     { callable(Callable) },
