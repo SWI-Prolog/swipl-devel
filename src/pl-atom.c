@@ -2992,11 +2992,6 @@ void
 }
 
 
-/* As PL_register_atom(), but a local atom stays local.  For references
- * from data that belongs to the thread that owns the atom, such as the
- * suspensions of its tabling worklists.
- */
-
 /* As PL_register_atom(), but fails if atom-GC is destroying `a`: its
  * release hook may be running.  This is for atoms that are found in a
  * data structure that the release hook updates, such as the thread
@@ -3018,7 +3013,7 @@ registerAtomIfLive(atom_t a)
 
       if ( ATOM_IS_DESTROYED(ref) || !ATOM_IS_VALID(ref) )
 	return false;
-      if ( ATOM_IS_LOCAL(ref) )
+      if ( ATOM_IS_LOCAL(ref) || ATOM_REF_COUNT(ref+1) == 0 )
 	return register_atom(p, true), true;
       if ( COMPARE_AND_SWAP_UINT(&p->references, ref, ref+1) )
       { if ( ATOM_REF_COUNT(ref+1) == 1 )
@@ -3033,6 +3028,11 @@ registerAtomIfLive(atom_t a)
   return true;
 }
 
+
+/* As PL_register_atom(), but a local atom stays local.  For references
+ * from data that belongs to the thread that owns the atom, such as the
+ * suspensions of its tabling worklists.
+ */
 
 void
 registerAtomLocally(atom_t a)
@@ -3117,6 +3117,37 @@ to hit.  Therefore we must not access `p` after dropping the last
 reference.  All we need is p->type, so we grab that up front.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
+/* An atom whose count reached the maximum keeps it: register_atom() does
+ * not count further references, so we do not know when the last one is
+ * dropped.  Such an atom is never reclaimed.  This can happen: a tabling
+ * suspension refers to the clause of each frame of its continuation, so
+ * many suspensions of a deep recursion have many references to a clause.
+ *
+ * Dropping a reference that does not exist is a bug.  We leave the count
+ * at zero.
+ */
+
+#define ATOM_REFS_FIXED(ref) \
+	( ATOM_REF_COUNT(ref) == ATOM_REF_COUNT_MASK || \
+	  ATOM_REF_COUNT(ref) == 0 )
+
+static void
+fixed_references(Atom p, unsigned int ref)
+{ if ( ATOM_REF_COUNT(ref) == 0 )
+  { char fmt[100];
+    char *enc;
+    char *buf = NULL;
+
+    strcpy(fmt, "OOPS: PL_unregister_atom('%Ls'): -1 references\n");
+    enc = strchr(fmt, '%')+1;
+
+    Sdprintf(fmt, dbgAtomName(p, enc, &buf));
+    if ( buf )
+      PL_free(buf);
+    trap_gdb();
+  }
+}
+
 static void
 unregister_atom(Atom p)
 { unsigned int newref;
@@ -3133,6 +3164,10 @@ unregister_atom(Atom p)
 
     do
     { oldref = p->references;
+      if ( unlikely(ATOM_REFS_FIXED(oldref)) )
+      { fixed_references(p, oldref);
+	return;
+      }
       newref = oldref - 1;
 
       if ( ATOM_REF_COUNT(newref) == 0 )
@@ -3154,6 +3189,10 @@ unregister_atom(Atom p)
 
     do
     { oldref = p->references;
+      if ( unlikely(ATOM_REFS_FIXED(oldref)) )
+      { fixed_references(p, oldref);
+	return;
+      }
       newref = oldref - 1;
 
       if ( ATOM_REF_COUNT(newref) == 0 )
@@ -3168,20 +3207,6 @@ unregister_atom(Atom p)
 	}
       }
     } while( !COMPARE_AND_SWAP_UINT(&p->references, oldref, newref) );
-  }
-
-  if ( unlikely(ATOM_REF_COUNT(newref) == ATOM_REF_COUNT((unsigned int)-1)) )
-  { char fmt[100];
-    char *enc;
-    char *buf = NULL;
-
-    strcpy(fmt, "OOPS: PL_unregister_atom('%Ls'): -1 references\n");
-    enc = strchr(fmt, '%')+1;
-
-    Sdprintf(fmt, dbgAtomName(p, enc, &buf));
-    if ( buf )
-      PL_free(buf);
-    trap_gdb();
   }
 
 /* This is where GD->atoms.unregistered grows, so this is where the margin
