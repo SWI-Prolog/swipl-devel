@@ -35,9 +35,7 @@
 
 :- module(xsb_source, []).
 :- use_module(library(debug),  [debug/3]).
-:- autoload(library(apply),  [convlist/3,partition/4]).
 :- autoload(library(error),  [instantiation_error/1]).
-:- autoload(library(occurs), [sub_term/2]).
 
 /** <module> Support XSB source .P files
 
@@ -45,11 +43,17 @@ This module is a lightweight module that  allows loading .P files as XSB
 source  files.  This   module   is   intended    to   be   loaded   from
 ``<config>/init.pl``, providing transparent usage  of   XSB  files  with
 neglectable impact impact if no XSB sources are used.
+
+XSB files are loaded in  a  single   pass.  The  only  thing we must know
+before loading the first term is whether the file is a module and, if so,
+what it exports: an XSB  file  is  a  module   if  it  has  an  export/1
+directive, which may appear anywhere in the  file. See xsb_exports/2. All
+other directives are handled where they   appear by the term expansion of
+library(dialect/xsb).
 */
 
 % xsb_max_file_size is used for buffering  the   source  in  memory when
-% reading a source file through the   gpp preprocessor. Eventually, this
-% should probably create an intermediate file.
+% reading a source file through the gpp preprocessor.
 
 :- create_prolog_flag(xsb_max_file_size, 100 000 000,
                       [ keep(true)
@@ -67,28 +71,19 @@ user:term_expansion(begin_of_file, Out) :-
     include_options(File, Include),
     compiler_options(COptions),
     '$append'(Include, COptions, Extra),
-    xsb_directives(File, Directives),
-    directive_exports(Directives, Public, Directives1),
+    Header = [ (:- expects_dialect(xsb)),
+               (:- use_module(library(tables)))
+             | Extra
+             ],
+    xsb_exports(File, Public),
+    debug(xsb(header), '~p: exports: ~p', [File, Public]),
     (   Public == []
-    ->  Out = Out1
+    ->  Out = Header
     ;   file_base_name(Path, Module),
         Out = [ (:- module(Module, Public))
-              | Out1
+              | Header
               ]
-    ),
-    Out1 = [ (:- expects_dialect(xsb)),
-             (:- use_module(library(tables)))
-           | Out2
-           ],
-    '$append'(Extra, More, Out2),
-    (   nonvar(Module)
-    ->  setup_call_cleanup(
-            '$set_source_module'(OldM, Module),
-            phrase(head_directives(Directives1, File), More),
-            '$set_source_module'(OldM))
-    ;   phrase(head_directives(Directives1, File), More)
-    ),
-    debug(xsb(header), '~p: directives: ~p', [File, More]).
+    ).
 
 include_options(File, Option) :-
     (   xsb_header_file(File, FileH)
@@ -114,17 +109,90 @@ xsb_header_file(File, FileH) :-
     file_name_extension(Base, 'H', FileH),
     exists_file(FileH).
 
-%!  directive_exports(+AllDirectives, -Public, -OtherDirectives)
+%!  xsb_exports(+File, -Exports:list) is det.
+%
+%   Exports is a list of  all  predicate   indicators  that  appear in an
+%   export/1 directive in File or its header.   File  is being loaded and
+%   its input is left at the current position.
+%
+%   We need all exports before we start loading   because (1) if there is
+%   one, all clauses must be added to  the module, including those before
+%   the first export/1 directive and (2)  files   that  are loaded from
+%   File may import from File.
 
-directive_exports(AllDirectives, Exports, RestDirectives) :-
-    partition(is_export, AllDirectives, ExportDirectives, RestDirectives),
-    phrase(exports(ExportDirectives), Exports).
+xsb_exports(File, Exports) :-
+    (   xsb_header_file(File, FileH)
+    ->  setup_call_cleanup(
+            open(FileH, read, In),
+            read_string(In, _, HeaderText),
+            close(In)),
+        text_exports(HeaderText, Exports, Exports1)
+    ;   Exports = Exports1
+    ),
+    prolog_load_context(stream, Stream),
+    peek_source(Stream, Text),
+    text_exports(Text, Exports1, []).
 
-is_export(export(_)).
+%!  peek_source(+Stream, -Text:string) is det.
+%
+%   Text is the remaining content of Stream.  Does not consume input.
+
+peek_source(In, Text) :-
+    stream_property(In, reposition(true)),
+    !,
+    setup_call_cleanup(
+        stream_property(In, position(Pos)),
+        read_string(In, _, Text),
+        set_stream_position(In, Pos)).
+peek_source(In, Text) :-
+    current_prolog_flag(xsb_max_file_size, MaxSize),
+    peek_string(In, MaxSize, Text).
+
+%!  text_exports(+Text:string, -Exports:list, ?Tail) is det.
+%
+%   Exports is a difference list holding  the   exports  from  Text. Most
+%   files either have no exports or  have   them  at the start. Therefore,
+%   we do not read Text if it does  not contain "export" and stop reading
+%   after the last "export".
+%
+%   @bug: Does not track :- op/3 declarations to update the syntax.
+
+text_exports(Text, Exports, Tail) :-
+    findall(Start, sub_string(Text, Start, _, _, "export"), Starts),
+    (   '$last'(Starts, Last)
+    ->  setup_call_cleanup(
+            '$push_input_context'(xsb_exports),
+            read_exports(Text, Last, Specs),
+            '$pop_input_context'),
+        phrase(exports(Specs), Exports, Tail)
+    ;   Exports = Tail
+    ).
+
+read_exports(Text, Last, Specs) :-
+    setup_call_cleanup(
+        open_string(Text, In),
+        findall(Spec, export_directive(In, Last, Spec), Specs),
+        close(In)).
+
+export_directive(In, Last, Spec) :-
+    repeat,
+        (   character_count(In, Here),
+            Here > Last
+        ->  !, fail
+        ;   read_term(In, Term,
+                      [ syntax_errors(quiet),
+                        module(xsb_source)
+                      ]),
+            (   Term == end_of_file         % explicit end_of_file.
+            ->  !, fail
+            ;   subsumes_term((:- export(_)), Term),
+                Term = (:- export(Spec))
+            )
+        ).
 
 exports([]) -->
     [].
-exports([export(H)|T]) -->
+exports([H|T]) -->
     export_decl(H),
     exports(T).
 
@@ -139,164 +207,6 @@ export_decl((A,B)) -->
     export_decl(B).
 export_decl(PI) -->
     [PI].
-
-%!  head_directives(+Directives, +File)// is det.
-%!  head_directives_s(+Directives, +State)// is det.
-
-head_directives(Directives, File) -->
-    { current_prolog_flag(max_table_subgoal_size_action, Action),
-      (   current_prolog_flag(max_table_subgoal_size, Size)
-      ->  true
-      ;   Size = -1
-      )
-    },
-    head_directives_s(Directives,
-                      #{file: File,
-                        max_table_subgoal_size_action: Action,
-                        max_table_subgoal_size:Size
-                       }).
-
-
-head_directives_s([], _) --> [].
-head_directives_s([H|T], State0) -->
-    { update_state(H, State0, State) },
-    !,
-    head_directives_s(T, State).
-head_directives_s([H|T], State) -->
-    head_directive(H, State),
-    head_directives_s(T, State).
-
-update_state(set_prolog_flag(max_table_subgoal_size_action, Action),
-             State0, State) :-
-    State = State0.put(max_table_subgoal_size_action, Action).
-update_state(set_prolog_flag(max_table_subgoal_size, Size),
-             State0, State) :-
-    State = State0.put(max_table_subgoal_size, Size).
-
-%!  head_directive(+Directive, +State)// is det.
-
-head_directive(import(from(Preds, From)), State) -->
-    !,
-    { assertz(xsb:moved_directive(State.file, import(from(Preds, From))))
-    },
-    [ (:- xsb_import(Preds, From)) ].
-head_directive(table(Preds as XSBOptions), State) -->
-    !,
-    { ignored_table_options(XSBOptions, Options),
-      table_clauses(Preds, Options, Clauses, State),
-      assertz(xsb:moved_directive(State.file, table(Preds as XSBOptions)))
-    },
-    seq(Clauses).
-head_directive(table(Preds), State) -->
-    !,
-    { table_clauses(Preds, true, Clauses, State),
-      assertz(xsb:moved_directive(State.file, table(Preds)))
-    },
-    seq(Clauses).
-head_directive(_, _) -->
-    [].
-
-seq([]) --> [].
-seq([H|T]) --> [H], seq(T).
-
-ignored_table_options((A0,B0), Conj) :-
-    !,
-    ignored_table_options(A0, A),
-    ignored_table_options(B0, B),
-    mkconj(A, B, Conj).
-ignored_table_options(Option, Option) :-
-    supported_table_option(Option),
-    !.
-ignored_table_options(opaque, true) :-
-    !.
-ignored_table_options(if_not_tabled, true) :-
-    !.
-ignored_table_options(Option, true) :-
-    print_message(warning, xsb(table_option_ignored(Option))).
-
-supported_table_option(variant).
-supported_table_option(subsumptive).
-supported_table_option(incremental).
-supported_table_option(shared).
-supported_table_option(private).
-supported_table_option(max_answers(_)).
-supported_table_option(subgoal_abstract(_)).
-supported_table_option(answer_abstract(_)).
-
-mkconj(true, X, X) :- !.
-mkconj(X, true, X) :- !.
-mkconj(X, Y, (X,Y)) :- !.
-
-table_clauses(Preds, Options0, Clauses, State) :-
-    add_defaults(Options0, Options, State),
-    (   Options == true
-    ->  expand_term((:- table(Preds)), Clauses)
-    ;   expand_term((:- table(Preds as Options)), Clauses)
-    ).
-
-add_defaults(Opts, Opts, _) :-
-    sub_term(subgoal_abstract(_), Opts),
-    !.
-add_defaults(Opts0, Opts, State) :-
-    #{max_table_subgoal_size_action:abstract,
-      max_table_subgoal_size:Size} :< State,
-    Size >= 0,
-    !,
-    mkconj(Opts0, subgoal_abstract(Size), Opts).
-add_defaults(Opts, Opts, _).
-
-%!  xsb_directives(+File, -Directives) is semidet.
-%
-%   Directives is a list of all directives in File and its header.
-%
-%   @bug: track :- op/3 declarations to update the syntax.
-
-xsb_directives(File, Directives) :-
-    setup_call_cleanup(
-        '$push_input_context'(xsb_directives),
-        xsb_directives_aux(File, Directives),
-        '$pop_input_context').
-
-xsb_directives_aux(File, Directives) :-
-    xsb_header_file(File, FileH),
-    !,
-    setup_call_cleanup(
-        open(FileH, read, In),
-        findall(D, stream_directive(In, D), Directives, PDirectives),
-        close(In)),
-    xsb_P_directives(PDirectives).
-xsb_directives_aux(_File, Directives) :-
-    xsb_P_directives(Directives).
-
-xsb_P_directives(Directives) :-
-    prolog_load_context(stream, In),
-    stream_property(In, reposition(true)),
-    !,
-    setup_call_cleanup(
-        stream_property(In, position(Pos)),
-        findall(PI, stream_directive(In, PI), Directives),
-        set_stream_position(In, Pos)).
-xsb_P_directives(Directives) :-
-    prolog_load_context(stream, In),
-    current_prolog_flag(xsb_max_file_size, MaxSize),
-    peek_string(In, MaxSize, String),
-    setup_call_cleanup(
-        open_string(String, In2),
-        findall(PI, stream_directive(In2, PI), Directives),
-        close(In2)).
-
-stream_directive(In, Directive) :-
-    repeat,
-        read_term(In, Term,
-                  [ syntax_errors(quiet),
-                    module(xsb_source)
-                  ]),
-        (   Term == end_of_file
-        ->  !, fail
-        ;   Term = (:- Directive),
-            nonvar(Directive)
-        ;   fail
-        ).
 
 % define the typical XSB operators to limit syntax errors while
 % scanning for :- export(_).

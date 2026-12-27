@@ -1,0 +1,36 @@
+% The directives below appear after the clauses they affect.  The file is
+% a module because it has an export/1 directive.
+
+xsb_late_conn(X, Y) :- xsb_late_conn(X, Z), xsb_late_edge(Z, Y).
+xsb_late_conn(X, Y) :- xsb_late_edge(X, Y).
+
+xsb_late_edge(1, 2).
+xsb_late_edge(2, 1).
+
+:- table xsb_late_conn/2 as (subsumptive, opaque).
+
+xsb_late_plain(1).
+
+:- if(fail).
+:- table xsb_late_plain/1.
+:- endif.
+
+xsb_late_ith(X) :- ith(2, [a,b], X).
+
+:- import ith/3 from basics.
+:- import xsb_circular_q/1 from xsb_circular.
+
+xsb_late_q(X) :- xsb_circular_q(X).
+
+/*
+:- export xsb_late_commented/0.
+*/
+
+:- export xsb_late_conn/2, xsb_late_ith/1.
+xsb_late_p(1).
+:- export xsb_late_p/1.
+:- export xsb_late_q/1.
+
+end_of_file.
+
+:- export xsb_late_after_end/0.

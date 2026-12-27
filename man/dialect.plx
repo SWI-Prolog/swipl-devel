@@ -242,20 +242,15 @@ modules more advanced module support we suggest using
 
 SWI-Prolog's emulation of XSB depends on the XSB preferred file name
 extension \fileext{P}. This extension is used by
-\pllib{dialect/xsb/source} to initiate a two phase loading process based
-on term_expansion/2 of the virtual term \const{begin_of_file}.
-
-\begin{enumerate}
-    \item In the first phase the file is read with XSB compatible
-    operator declarations and all directives (:- Term) are extracted.
-    The directives are used to determine that the file defines a
-    module (iff the file contains an export/1 directive) and construct
-    a SWI-Prolog compatible module declaration.  As XSB has a two phase
-    compiler where SWI has a single phase compiler, this is also used to
-    move some directives to the start of the file.
-
-    \item The second phase loads the file as normal.
-\end{enumerate}
+\pllib{dialect/xsb/source} to prepare loading the file based on
+term_expansion/2 of the virtual term \const{begin_of_file}. The file is
+loaded in a single pass, i.e., directives are processed where they
+appear in the file. The one exception is the export/1 directive. An XSB
+file is a module iff it contains an export/1 directive, which may appear
+anywhere in the file. Therefore, the text is first scanned for export/1
+directives using XSB compatible operator declarations and, if there are
+any, the file is loaded as a SWI-Prolog module that exports these
+predicates.
 
 To load a project in both XSB and SWI-Prolog it is advised to make sure
 all source files use the \fileext{P} file name extension.  Next, write a

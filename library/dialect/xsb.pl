@@ -153,22 +153,20 @@ setup_dialect :-
     user:term_expansion/2,
     user:goal_expansion/2.
 
-:- dynamic
-    moved_directive/2.
-
 % Register XSB specific term-expansion to rename conflicting directives.
 
 user:term_expansion(In, Out) :-
     prolog_load_context(dialect, xsb),
     xsb_term_expansion(In, Out).
 
-xsb_term_expansion((:- Directive), []) :-
-    prolog_load_context(file, File),
-    retract(moved_directive(File, Directive)),
-    debug(xsb(header), 'Moved to head: ~p', [Directive]),
-    !.
 xsb_term_expansion((:- import Preds from From),
                    (:- xsb_import(Preds, From))).
+xsb_term_expansion((:- table(Preds as XSBOptions)), (:- table(Decl))) :-
+    table_options(XSBOptions, Options),
+    (   Options == true
+    ->  Decl = Preds
+    ;   Decl = (Preds as Options)
+    ).
 xsb_term_expansion((:- index(_PI, _, _)), []).  % what is tbis?
 xsb_term_expansion((:- index(_PI, _How)), []).
 xsb_term_expansion((:- index(_PI)), []).
@@ -207,6 +205,47 @@ mode_specs(_) -->
 swi_mode(Arg) :-
     atom(Arg),
     memberchk(Arg, [+,-,?]).
+
+%!  table_options(+XSBOptions, -Options) is det.
+%
+%   Remove options from an XSB `:- table Preds as Options` that are not
+%   supported or have no meaning in  SWI-Prolog.  Options is `true` if no
+%   options remain.
+
+table_options(Var, _) :-
+    var(Var),
+    !,
+    instantiation_error(Var).
+table_options((A0,B0), Conj) :-
+    !,
+    table_options(A0, A),
+    table_options(B0, B),
+    mkconj(A, B, Conj).
+table_options(Option, Option) :-
+    supported_table_option(Option),
+    !.
+table_options(opaque, true) :-
+    !.
+table_options(if_not_tabled, true) :-
+    !.
+table_options(Option, true) :-
+    print_message(warning, xsb(table_option_ignored(Option))).
+
+supported_table_option(variant).
+supported_table_option(subsumptive).
+supported_table_option(incremental).
+supported_table_option(monotonic).
+supported_table_option(lazy).
+supported_table_option(dynamic).
+supported_table_option(shared).
+supported_table_option(private).
+supported_table_option(max_answers(_)).
+supported_table_option(subgoal_abstract(_)).
+supported_table_option(answer_abstract(_)).
+
+mkconj(true, X, X) :- !.
+mkconj(X, true, X) :- !.
+mkconj(X, Y, (X,Y)).
 
 user:goal_expansion(In, Out) :-
     prolog_load_context(dialect, xsb),

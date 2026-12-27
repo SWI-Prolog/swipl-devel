@@ -1,0 +1,4 @@
+:- import xsb_late_p/1 from xsb_late.
+:- export xsb_circular_q/1.
+
+xsb_circular_q(X) :- xsb_late_p(X).

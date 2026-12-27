@@ -1,0 +1,5 @@
+% Mentions :- export foo/1, but is not a module.
+
+xsb_no_module_p(X) :- xsb_no_module_p(X).
+xsb_no_module_p(1).
+:- table xsb_no_module_p/1.
