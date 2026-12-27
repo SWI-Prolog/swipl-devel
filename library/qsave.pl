@@ -55,6 +55,14 @@ also used by the commandline sequence below.
   ==
   swipl -o exe -c file.pl ...
   ==
+
+Using the option directory(Dir), the state and  all shared libraries that
+are needed to run it are saved in the directory  Dir.  This directory can
+be copied to a computer on which SWI-Prolog is not installed.
+
+  ==
+  swipl -o exe --directory=dist -c file.pl ...
+  ==
 */
 
 :- meta_predicate
@@ -94,8 +102,12 @@ save_option(stand_alone, boolean,
             "Add emulator at start").
 save_option(traditional, boolean,
             "Use traditional mode").
+save_option(directory,   atom,
+            "Create a stand-alone application in directory").
 save_option(emulator,    ground,
             "Emulator to use").
+save_option(gui,         boolean,
+            "Create a Windows GUI application").
 save_option(foreign,     qsave_foreign_option,
             "Include foreign code in state").
 save_option(obfuscate,   boolean,
@@ -141,12 +153,16 @@ qsave_program(File) :-
 qsave_program(FileBase, Options0) :-
     meta_options(is_meta, Options0, Options1),
     check_options(Options1),
-    exe_file(FileBase, File, Options1),
-    option(class(SaveClass), Options1, runtime),
-    qsave_init_file_option(SaveClass, Options1, Options),
+    application_options(FileBase, Options1, Options2),
+    exe_file(FileBase, File, Options2),
+    option(class(SaveClass), Options2, runtime),
+    qsave_init_file_option(SaveClass, Options2, Options),
     prepare_entry_points(Options),
     save_autoload(Options),
-    qsave_state(File, SaveClass, Options).
+    (   option(directory(Dir), Options)
+    ->  save_application(Dir, File, SaveClass, Options)
+    ;   qsave_state(File, SaveClass, Options)
+    ).
 
 qsave_state(File, SaveClass, Options) :-
     system_specific_join(Join, Options),
@@ -323,6 +339,510 @@ shell_quote(Arg, QArg) :-
 
 
                  /*******************************
+                 *    STAND-ALONE APPLICATION   *
+                 *******************************/
+
+%!  application_options(+File, +Options0, -Options) is det.
+%
+%   If directory(Dir) is specified, add the   options  needed to make the
+%   state independent from  the  installed   system.  As  the application
+%   cannot autoload, undefined predicates are by default an error.
+%
+%   @error domain_error(file_base_name, File) if File has a directory.
+%   @error permission_error(combine_with_directory, save_option, Option)
+%   if Options0 has an option that conflicts with directory(Dir).
+%   @error existence_error(application_support, Arch) if we do not know
+%   how to find the shared libraries on this platform.
+
+application_options(File, Options0, Options) :-
+    option(directory(_), Options0),
+    !,
+    application_platform(Platform),
+    (   file_base_name(File, File)
+    ->  true
+    ;   domain_error(file_base_name, File)
+    ),
+    platform_foreign(Platform, Foreign),
+    Required = [ stand_alone(true), foreign(Foreign), zip(false) ],
+    maplist(no_conflict(Options0), Required),
+    merge_options(Required, Options0, Options1),
+    merge_options(Options1, [undefined(error)], Options).
+application_options(_, Options, Options).
+
+no_conflict(Options, Required) :-
+    Required =.. [Name,Value],
+    Option =.. [Name,Given],
+    (   option(Option, Options),
+        Given \== Value
+    ->  permission_error(combine_with_directory, save_option, Option)
+    ;   true
+    ).
+
+application_platform(Platform) :-
+    current_prolog_flag(windows, true),
+    !,
+    Platform = windows.
+application_platform(Platform) :-
+    current_prolog_flag(executable_format, elf),
+    !,
+    Platform = elf.
+application_platform(Platform) :-
+    current_prolog_flag(executable_format, macho),
+    !,
+    Platform = macho.
+application_platform(_) :-
+    current_prolog_flag(arch, Arch),
+    existence_error(application_support, Arch).
+
+platform_foreign(windows, copy).
+platform_foreign(elf,     save).
+platform_foreign(macho,   save).
+
+%!  save_application(+Directory, +File, +SaveClass, +Options) is det.
+%
+%   Save the state and the shared libraries  it needs in Directory.  On
+%   Windows, this is an executable with the  DLLs in the same directory.
+%   On ELF systems, this is an executable that finds its shared objects in
+%   the subdirectory ``lib``.  This requires patchelf(1).  If this is not
+%   available File is a shell script that runs ``lib/File``.  MacOS uses
+%   the same layout as ELF.  This requires the Xcode command line tools.
+
+save_application(Dir0, File, SaveClass, Options) :-
+    absolute_file_name(Dir0, Dir),
+    application_platform(Platform),
+    save_application(Platform, Dir, File, SaveClass, Options).
+
+save_application(windows, Dir, File, SaveClass, Options) :-
+    ensure_directory(Dir),
+    atomic_list_concat([Dir, File], /, Exe),
+    qsave_state(Exe, SaveClass, Options).
+save_application(elf, Dir, File, SaveClass, Options) :-
+    emulator(Emulator, Options),
+    foreign_library_files(Foreign),
+    shared_libraries([Emulator|Foreign], Libs),
+    atomic_list_concat([Dir, lib], /, LibDir),
+    ensure_directory(LibDir),
+    atomic_list_concat([Dir, File], /, Main),
+    maplist(copy_shared_library(LibDir), Libs, LibFiles),
+    (   find_tool(patchelf, _)
+    ->  maplist(remove_rpath, LibFiles),
+        relocatable_emulator(Emulator, Emulator1),
+        merge_options([ emulator(Emulator1),
+                        patchelf(true)
+                      ], Options, Options1),
+        qsave_state(Main, SaveClass, Options1)
+    ;   print_message(warning, qsave(no_patchelf)),
+        atomic_list_concat([LibDir, File], /, Exe),
+        qsave_state(Exe, SaveClass, Options),
+        create_launcher(Main, File)
+    ).
+save_application(macho, Dir, File, SaveClass, Options) :-
+    maplist(required_tool, [otool, install_name_tool, codesign], _),
+    emulator(Emulator, Options),
+    foreign_library_files(Foreign),
+    macho_closure([Emulator|Foreign], Emulator, Libs, Refs),
+    atomic_list_concat([Dir, lib], /, LibDir),
+    ensure_directory(LibDir),
+    atomic_list_concat([Dir, File], /, Main),
+    maplist(copy_macho_library(LibDir, Refs), Libs),
+    tmp_file(emulator, Emulator1),
+    copy_file(Emulator, Emulator1),
+    relocate_macho(Emulator1, Refs, ['-add_rpath', '@executable_path/lib']),
+    merge_options([ emulator(Emulator1),
+                    macho_refs(Refs)
+                  ], Options, Options1),
+    qsave_state(Main, SaveClass, Options1).
+
+%!  relocatable_emulator(+Emulator, -Copy) is det.
+%
+%   Copy is a (temporary) copy of  Emulator   that  searches  for shared
+%   objects in the directory ``lib`` next  to   the  executable.  We use
+%   ``DT_RPATH`` instead of the default ``DT_RUNPATH``  because the latter
+%   is not used for indirect dependencies, nor for the dependencies of the
+%   foreign libraries that we load from the state.  Note that ``DT_RPATH``
+%   is ignored for objects that have  a ``DT_RUNPATH``. Therefore we must
+%   remove this from all libraries.
+%
+%   We must do this before adding the state because patchelf(1) may move
+%   sections.
+
+relocatable_emulator(Emulator, Copy) :-
+    tmp_file(emulator, Copy),
+    copy_file(Emulator, Copy),
+    run_tool(patchelf, ['--force-rpath', '--set-rpath', '$ORIGIN/lib'], Copy).
+
+remove_rpath(File) :-
+    run_tool(patchelf, ['--remove-rpath'], File).
+
+%!  find_tool(+Name, -Prog) is semidet.
+%!  required_tool(+Name, -Prog) is det.
+%
+%   Find an external program.
+%
+%   @error existence_error(program, Name)
+
+find_tool(Name, Prog) :-
+    absolute_file_name(path(Name), Prog,
+                       [ access(execute),
+                         file_errors(fail)
+                       ]).
+
+required_tool(Name, Prog) :-
+    find_tool(Name, Prog),
+    !.
+required_tool(Name, _) :-
+    throw(error(existence_error(program, Name),
+                context(_, 'required to create a stand-alone application'))).
+
+%!  run_tool(+Name, +Args, +File) is det.
+%!  run_tool(+Name, +Args, +File, -Lines) is det.
+%
+%   Run a program on File.  Lines  is  a  list  of strings holding both the
+%   standard and error output.  We cannot use a  pipe because this does not
+%   provide the exit status.
+%
+%   @error qsave(tool_failed(Name, File, Status, Output)) if the program
+%   fails.
+
+run_tool(Name, Args, File) :-
+    run_tool(Name, Args, File, _).
+
+run_tool(Name, Args, File, Lines) :-
+    required_tool(Name, Prog),
+    append([Prog|Args], [File], Argv),
+    maplist(shell_quote, Argv, QArgv),
+    atomic_list_concat(QArgv, ' ', Cmd0),
+    tmp_file(output, Output),
+    shell_quote(Output, QOutput),
+    format(string(Cmd), 'LC_ALL=C ~w > ~w 2>&1', [Cmd0, QOutput]),
+    call_cleanup(
+        ( shell(Cmd, Status),
+          setup_call_cleanup(
+              open(Output, read, In, [encoding(utf8)]),
+              read_string(In, _, Text),
+              close(In))
+        ),
+        delete_if_exists(Output)),
+    split_string(Text, "\n", "", Lines),
+    (   (   Status == 0
+        ;   accept_status(Name, Lines)
+        )
+    ->  true
+    ;   split_string(Text, "", " \n", [Message]),
+        throw(error(qsave(tool_failed(Name, File, Status, Message)), _))
+    ).
+
+%!  accept_status(+Name, +Lines) is semidet.
+%
+%   True when the non-zero exit status of a program can be ignored.  This
+%   concerns ldd(1) for  statically  linked  executables   and  ldd(1)  from
+%   musl, which complains that the ``PL_*`` symbols of our foreign libraries
+%   are undefined after listing the dependencies.
+
+accept_status(ldd, Lines) :-
+    member(Line, Lines),
+    ldd_result(Text),
+    sub_string(Line, _, _, _, Text),
+    !.
+
+ldd_result(" => ").
+ldd_result("not a dynamic executable").         % glibc
+ldd_result("ot a valid dynamic program").       % musl
+
+% Avoid library(filesex) and library(process) because these would load
+% foreign code that ends up in the state.
+
+ensure_directory(Dir) :-
+    exists_directory(Dir),
+    !.
+ensure_directory(Dir) :-
+    file_directory_name(Dir, Parent),
+    Parent \== Dir,
+    ensure_directory(Parent),
+    make_directory(Dir).
+
+foreign_library_files(Files) :-
+    current_prolog_flag(arch, Arch),
+    findall(File,
+            ( current_foreign_library(foreign(Name), _),
+              arch_find_shlib(Arch, foreign(Name), File)
+            ),
+            Files).
+
+%!  shared_libraries(+Objects, -Libs:list) is det.
+%
+%   Libs are the shared libraries needed by the ELF files Objects that
+%   must be part of the application as terms lib(Name,File).  Name is the
+%   name by which the library is loaded.
+
+shared_libraries(Objects, Libs) :-
+    maplist(object_dependencies, Objects, Nested),
+    append(Nested, Libs0),
+    sort(Libs0, Libs1),
+    exclude(system_library, Libs1, Libs).
+
+object_dependencies(Object, Libs) :-
+    run_tool(ldd, [], Object, Lines),
+    convlist(dependency(Object), Lines, Libs).
+
+%!  dependency(+Object, +Line, -Lib) is semidet.
+%
+%   Parse a line of ldd(1) output.  Lines we are interested in are one
+%   of
+%
+%       libname.so.N => /path/to/libname.so.N (0xaddress)
+%       libname.so.N => not found
+
+dependency(Object, Line, lib(Name, File)) :-
+    sub_string(Line, BL, _, AL, " => "),
+    !,
+    sub_string(Line, 0, BL, _, Name0),
+    split_string(Name0, "", " \t", [NameS]),
+    atom_string(Name, NameS),
+    sub_string(Line, _, AL, 0, Target),
+    (   sub_string(Target, 0, _, _, "not found")
+    ->  print_message(warning, qsave(no_shared_library(Name, Object))),
+        fail
+    ;   sub_string(Target, BP, _, _, " (0x"),
+        sub_atom(Target, 0, BP, _, File)
+    ).
+
+%!  system_library(+Lib) is semidet.
+%
+%   True when Lib must come from the target system because it is tightly
+%   related to the kernel, dynamic linker, graphics driver or desktop.
+
+system_library(lib(Name, _File)) :-
+    system_library_prefix(Prefix),
+    sub_atom(Name, 0, _, _, Prefix),
+    !.
+
+system_library_prefix('ld-').              % C library
+system_library_prefix('libc.').
+system_library_prefix('libm.').
+system_library_prefix('libmvec.').
+system_library_prefix('libdl.').
+system_library_prefix('librt.').
+system_library_prefix('libpthread.').
+system_library_prefix('libresolv.').
+system_library_prefix('libutil.').
+system_library_prefix('libanl.').
+system_library_prefix('libnsl.').
+system_library_prefix('libnss_').
+system_library_prefix('libGL').            % Graphics
+system_library_prefix('libEGL').
+system_library_prefix('libOpenGL').
+system_library_prefix('libvulkan').
+system_library_prefix('libdrm').
+system_library_prefix('libgbm').
+system_library_prefix('libX').
+system_library_prefix('libxcb').
+system_library_prefix('libwayland-').
+
+copy_shared_library(Dir, lib(Name, File), Dest) :-
+    atomic_list_concat([Dir, Name], /, Dest),
+    copy_file(File, Dest).
+
+%!  macho_closure(+Objects, +Emulator, -Libs, -Refs) is det.
+%
+%   Find the non-system libraries needed by the Mach-O files Objects.  As
+%   otool(1) only lists direct dependencies we must compute the transitive
+%   closure.
+%
+%   @arg Libs is a list lib(Name,File), where Name is the file name in the
+%   application and File is the library with symbolic links resolved.
+%   @arg Refs is a list Ref-Name, mapping the references found in the
+%   objects to the name of the library.
+
+macho_closure(Objects, Emulator, Libs, Refs) :-
+    macho_rpaths(Emulator, Emulator, RPaths),
+    macho_closure(Objects, Emulator, RPaths, [], Libs, [], Refs).
+
+macho_closure([], _, _, Libs, Libs, Refs, Refs).
+macho_closure([Object|Objects], Emulator, RPaths, Libs0, Libs, Refs0, Refs) :-
+    macho_references(Object, References),
+    macho_rpaths(Object, Emulator, RPaths1),
+    append(RPaths1, RPaths, RPaths2),
+    foldl(macho_reference(Object, Emulator, RPaths2), References,
+          s(Objects,Libs0,Refs0), s(Objects1,Libs1,Refs1)),
+    macho_closure(Objects1, Emulator, RPaths, Libs1, Libs, Refs1, Refs).
+
+macho_reference(Object, Emulator, RPaths, Ref,
+                s(Agenda0,Libs0,Refs0), s(Agenda,Libs,Refs)) :-
+    (   resolve_macho(Ref, Object, Emulator, RPaths, File)
+    ->  (   memberchk(lib(Name,File), Libs0)
+        ->  Libs = Libs0,
+            Agenda = Agenda0
+        ;   file_base_name(Ref, Name),
+            (   memberchk(lib(Name,File2), Libs0)
+            ->  throw(error(permission_error(copy, shared_library, File),
+                            context(_, conflicts_with(File2))))
+            ;   true
+            ),
+            Libs = [lib(Name,File)|Libs0],
+            Agenda = [File|Agenda0]
+        ),
+        (   memberchk(Ref-Name0, Refs0)
+        ->  (   Name0 == Name
+            ->  Refs = Refs0
+            ;   throw(error(permission_error(relocate, shared_library, Ref),
+                            context(_, ambiguous(Name0, Name))))
+            )
+        ;   Refs = [Ref-Name|Refs0]
+        )
+    ;   print_message(warning, qsave(no_shared_library(Ref, Object))),
+        s(Agenda,Libs,Refs) = s(Agenda0,Libs0,Refs0)
+    ).
+
+%!  resolve_macho(+Ref, +Object, +Emulator, +RPaths, -File) is semidet.
+%
+%   Find the file for a reference the way dyld(1) does.  File has symbolic
+%   links resolved, such that we include each library only once.
+
+resolve_macho(Ref, Object, Emulator, RPaths, File) :-
+    (   atom_concat('@rpath/', Rest, Ref)
+    ->  member(RPath, RPaths),
+        atomic_list_concat([RPath, Rest], /, File0)
+    ;   expand_macho_path(Object, Emulator, Ref, File0)
+    ),
+    exists_file(File0),
+    !,
+    real_file(File0, File).
+
+expand_macho_path(Object, Emulator, Path, Expanded) :-
+    (   macho_path_prefix(Prefix, Object, Emulator, Origin),
+        atom_concat(Prefix, Rest, Path)
+    ->  real_file(Origin, File),
+        file_directory_name(File, Dir),
+        atom_concat(Dir, Rest, Expanded)
+    ;   Expanded = Path
+    ).
+
+macho_path_prefix('@loader_path',     Object, _, Object).
+macho_path_prefix('@executable_path', _, Emulator, Emulator).
+
+real_file(File0, File) :-
+    (   catch(read_link(File0, _, File1), _, fail)
+    ->  true
+    ;   File1 = File0
+    ),
+    absolute_file_name(File1, File).
+
+%!  macho_references(+Object, -References:list(atom)) is det.
+%
+%   References are the libraries Object refers to, except for those that
+%   are part of MacOS.  The latter often do not exist as a file.  For a
+%   library this includes the name of the library itself.
+
+macho_references(Object, References) :-
+    run_tool(otool, ['-L'], Object, Lines),
+    convlist(macho_reference_line, Lines, References0),
+    sort(References0, References1),
+    exclude(macos_library, References1, References).
+
+macho_reference_line(Line, Ref) :-
+    string_concat("\t", Line1, Line),
+    sub_string(Line1, B, _, _, " (compatibility version"),
+    !,
+    sub_atom(Line1, 0, B, _, Ref).
+
+macos_library(Ref) :- sub_atom(Ref, 0, _, _, '/usr/lib/'), !.
+macos_library(Ref) :- sub_atom(Ref, 0, _, _, '/System/').
+
+%!  macho_rpaths(+Object, +Emulator, -RPaths) is det.
+%!  macho_raw_rpaths(+Object, -RPaths) is det.
+%
+%   RPaths are the ``LC_RPATH`` entries of Object.  The first expands
+%   ``@loader_path`` and ``@executable_path``.
+
+macho_rpaths(Object, Emulator, RPaths) :-
+    macho_raw_rpaths(Object, RPaths0),
+    maplist(expand_macho_path(Object, Emulator), RPaths0, RPaths).
+
+macho_raw_rpaths(Object, RPaths) :-
+    run_tool(otool, ['-l'], Object, Lines),
+    raw_rpaths(Lines, RPaths0),
+    list_to_set(RPaths0, RPaths).
+
+raw_rpaths([], []).
+raw_rpaths([Cmd,_Size,Line|T0], [RPath|T]) :-
+    sub_string(Cmd, _, _, 0, "cmd LC_RPATH"),
+    sub_string(Line, _, _, A, " path "),
+    !,
+    sub_string(Line, _, A, 0, Rest),
+    sub_string(Rest, E, _, _, " (offset "),
+    !,
+    sub_atom(Rest, 0, E, _, RPath),
+    raw_rpaths(T0, T).
+raw_rpaths([_|T0], T) :-
+    raw_rpaths(T0, T).
+
+%!  relocate_macho(+File, +Refs, +ExtraArgs) is det.
+%
+%   Modify File to find the libraries of  the application as ``@rpath/Name``
+%   and remove all its rpaths. This implies that all libraries are found
+%   using the rpath of the executable, also for libraries that are loaded
+%   from a temporary file.  ExtraArgs is passed to install_name_tool(1).
+%
+%   Changing the file invalidates its signature and Apple silicon refuses
+%   to run code that is not signed.  Therefore we add an _ad hoc_ signature.
+
+relocate_macho(File, Refs, ExtraArgs) :-
+    macho_raw_rpaths(File, RPaths),
+    foldl(delete_rpath_arg, RPaths, Args0, Args1),
+    macho_references(File, References),
+    foldl(change_ref_arg(Refs), References, Args1, ExtraArgs),
+    (   Args0 == []
+    ->  true
+    ;   run_tool(install_name_tool, Args0, File)
+    ),
+    run_tool(codesign, ['-f', '-s', '-'], File).
+
+delete_rpath_arg(RPath, ['-delete_rpath', RPath|T], T).
+
+change_ref_arg(Refs, Ref, Args, T) :-
+    memberchk(Ref-Name, Refs),
+    !,
+    atom_concat('@rpath/', Name, NewRef),
+    (   Ref == NewRef
+    ->  Args = T
+    ;   Args = ['-change', Ref, NewRef|T]
+    ).
+change_ref_arg(_, _, T, T).
+
+%   Delete the target first: MacOS caches the signature with the inode and
+%   kills processes that use a file that has been overwritten.
+
+copy_macho_library(Dir, Refs, lib(Name, File)) :-
+    atomic_list_concat([Dir, Name], /, Dest),
+    delete_if_exists(Dest),
+    copy_file(File, Dest),
+    atom_concat('@rpath/', Name, Id),
+    relocate_macho(Dest, Refs, ['-id', Id]).
+
+%!  create_launcher(+Script, +Name) is det.
+%
+%   Create a shell script that  runs   ``lib/Name``  from  the directory in
+%   which the script resides, using the shared objects from this directory.
+%   We must resolve symbolic links to allow   for linking the script from a
+%   directory in ``$PATH``.
+
+create_launcher(Script, Name) :-
+    shell_quote(Name, QName),
+    current_prolog_flag(posix_shell, Shell),
+    setup_call_cleanup(
+        open(Script, write, Out, [encoding(utf8)]),
+        format(Out,
+               '#!~w~n~n\c
+                dir=$(dirname "$(readlink -f "$0")")/lib~n\c
+                export LD_LIBRARY_PATH="$dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"~n\c
+                exec "$dir"/~w "$@"~n',
+               [Shell, QName]),
+        close(Out)),
+    '$mark_executable'(Script).
+
+
+                 /*******************************
                  *           HEADER             *
                  *******************************/
 
@@ -367,6 +887,12 @@ stand_alone(Options) :-
 emulator(Emulator, Options) :-
     (   option(emulator(OptVal), Options)
     ->  absolute_file_name(OptVal, [access(read)], Emulator)
+    ;   option(gui(true), Options),
+        current_prolog_flag(windows, true)
+    ->  current_prolog_flag(executable, OsExe),
+        prolog_to_os_filename(Exe, OsExe),
+        file_directory_name(Exe, BinDir),
+        atomic_list_concat([BinDir, 'swipl-win.exe'], /, Emulator)
     ;   current_prolog_flag(executable, Emulator)
     ).
 
@@ -1081,12 +1607,35 @@ save_foreign_libraries(_RC, ExeFile, Options) :-
     copy_foreign_libraries(ExeFile, Options).
 save_foreign_libraries(_, _, _).
 
-save_foreign_libraries1(Arch, RC, _Options) :-
+save_foreign_libraries1(Arch, RC, Options) :-
     forall(current_foreign_library(FileSpec, _Predicates),
-           ( find_foreign_library(Arch, FileSpec, EntryName, File, Time),
+           ( find_foreign_library(Arch, FileSpec, EntryName, File0, Time),
+             relocatable_library(File0, File, Options),
              term_to_atom(EntryName, Name),
              zipper_append_file(RC, Name, File, [time(Time)])
            )).
+
+%!  relocatable_library(+File, -Relocatable, +Options) is det.
+%
+%   If we create an application, ensure the dependencies of the library
+%   are found using the ``DT_RPATH`` (ELF) or ``LC_RPATH`` (MacOS) of the
+%   executable.
+%
+%   @see relocatable_emulator/2 and relocate_macho/3.
+
+relocatable_library(File, Copy, Options) :-
+    option(patchelf(true), Options),
+    !,
+    tmp_file(shared, Copy),
+    copy_file(File, Copy),
+    remove_rpath(Copy).
+relocatable_library(File, Copy, Options) :-
+    option(macho_refs(Refs), Options),
+    !,
+    tmp_file(shared, Copy),
+    copy_file(File, Copy),
+    relocate_macho(Copy, Refs, []).
+relocatable_library(File, File, _).
 
 %!  copy_foreign_libraries(+Exe, +Options) is det.
 %
@@ -1548,7 +2097,14 @@ suffix_multiplier(g, 1024 * 1024 * 1024).
                  *            MESSAGES          *
                  *******************************/
 
-:- multifile prolog:message/3.
+:- multifile
+    prolog:message//1,
+    prolog:error_message//1.
+
+prolog:error_message(qsave(tool_failed(Tool, File, Status, Message))) -->
+    [ '`~w` failed with status ~w on ~w:'-[Tool, Status, File], nl,
+      '~w'-[Message]
+    ].
 
 prolog:message(no_resource(Name, File)) -->
     [ 'Could not find resource ~w on ~w or system resources'-
@@ -1557,5 +2113,12 @@ prolog:message(qsave(nondet)) -->
     [ 'qsave_program/2 succeeded with a choice point'-[] ].
 prolog:message(qsave(copy_foreign_libraries)) -->
     [ 'Copying foreign libraries is only supported on Windows' ].
+prolog:message(qsave(no_patchelf)) -->
+    [ 'Could not find `patchelf`; using a shell script to start the \c
+       application' ].
+prolog:message(qsave(no_shared_library(Name, Object))) -->
+    [ 'Could not find shared library ~w, needed by ~w'-[Name, Object] ].
+prolog:message(qsave(strip_failed(File))) -->
+    [ 'Could not strip ~w; using the original'-[File] ].
 prolog:message(copy_foreign_library(Lib,Dir)) -->
     [ 'Copying ~w to ~w'-[Lib, Dir] ].

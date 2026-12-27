@@ -33,7 +33,10 @@ the saved state. In this case the state may be added to the
 state and the shared objects/DLLs required to make the emulator work. If
 the emulator can be statically linked for the target platform this
 creates a single file executable that does not require SWI-Prolog
-installed on the target computer.
+installed on the target computer. Otherwise, the option
+\term{directory}{Dir} of qsave_program/2 creates a directory that contains
+the executable and the required shared objects/DLLs. See
+\secref{standalone-app}.
 
 \section{Understanding saved states}
 \label{sec:saved-states}
@@ -147,6 +150,19 @@ to itself and load this state. Provided the application has
 all libraries loaded, the resulting executable is completely independent
 from the runtime environment or location where it was built. See also
 \secref{cmdlinecomp}.
+	\termitem{directory}{+Dir}
+Create a stand-alone application in the directory \arg{Dir} that can be
+used on a computer on which SWI-Prolog is not installed. The \arg{File}
+argument of qsave_program/2 is the name of the application and may not
+contain a directory. \arg{Dir} is created if it does not exist. Existing
+files that are not part of the application are left untouched. This option
+implies \term{stand_alone}{true} and either \term{foreign}{copy}
+(Windows) or \term{foreign}{save}. The default for \const{undefined}
+becomes \const{error}. See \secref{standalone-app}.
+	\termitem{gui}{+Boolean}
+If \const{true}, use \program{swipl-win.exe} as default for the
+\const{emulator} option. This creates a Windows application that does not
+open a console and has no standard output. Ignored on other platforms.
 	\termitem{emulator}{+File}
 File to use for the emulator or executable used by the startup script.
 Default is the running Prolog image \emph{after} following symbolic
@@ -209,19 +225,23 @@ particular architectures.
 If \arg{Action} is \textbf{copy}, the foreign extensions are copied to
 the installation location.  This feature is currently only supported
 for Windows, where both DLLs required to run \program{swipl.exe} and
-DLLs loaded through extensions are are copied to the same directory as
+DLLs loaded through extensions are copied to the same directory as
 where the executable is saved.  Required DLLs are found using
-win_process_modules/2.  Thus, we can create an executable using e.g.,
+win_process_modules/1.  Thus, we can create an executable using e.g.,
 
 \begin{code}
 swipl -o dist/myprog.exe --foreign=copy -c myprog.pl
 \end{code}
 
+See also the option \term{directory}{Dir}, which builds on this and also
+supports Linux.
+
 The \exam{--foreign=copy} option is introduced in 9.3.6.
 
 	\termitem{undefined}{+Value}
 Defines what happens if an undefined predicate is found during the
-code analysis.  Values are \const{ignore} (default) or \const{error}.
+code analysis.  Values are \const{ignore} (default, unless
+\term{directory}{Dir} is given) or \const{error}.
 In the latter case creating the state is aborted with a message that
 indicates the undefines predicates and from where they are called.
 	\termitem{obfuscate}{+Boolean}
@@ -375,6 +395,66 @@ user:file_search_path(foreign, Dir) :-
     current_prolog_flag(executable, Exe),
     file_directory_name(Exe, Dir).
 \end{code}
+
+
+\section{Creating a stand-alone application}
+\label{sec:standalone-app}
+
+The \term{directory}{Dir} option of qsave_program/2 creates a directory
+that holds an application and all it needs to run on a computer on which
+SWI-Prolog is not installed. Given a program \file{hello.pl} that defines
+its entry point using \exam{:- initialization(main, main).}, the command
+below creates the application in the directory \file{dist}. This example
+is available as \file{hello.pl} in the \file{demo} directory of the
+installation.
+
+\begin{code}
+swipl -o hello --directory=dist -c hello.pl
+\end{code}
+
+The directory can be copied to another computer that runs the same
+operating system on the same type of CPU. Its layout depends on the
+operating system:
+
+\begin{description}
+    \item[Windows]
+The directory contains \file{hello.exe} and the required DLLs. Use
+\cmdlineoption{--gui} to create an application that does not open a
+console.
+    \item[Linux and other ELF based systems that provide \program{ldd}]
+The directory contains the executable \file{hello} and a subdirectory
+\file{lib} that holds the required shared objects, except for the C library and libraries that
+are closely related to the graphics hardware and desktop. As a result, the
+target must have the same or a more recent version of the C library, and
+graphical applications require the X11 or Wayland and OpenGL libraries to
+be installed.
+
+Creating an executable that finds its shared objects relative to its own
+location requires the program \program{patchelf}. If this is not available
+when creating the application, a warning is printed and \file{hello} is a
+shell script that sets
+\env{LD_LIBRARY_PATH} and starts the executable from \file{lib}. In this
+case, processes started by the application inherit
+\env{LD_LIBRARY_PATH}, which may cause them to use the wrong libraries.
+    \item[MacOS]
+The directory contains the executable \file{hello} and a subdirectory
+\file{lib} that holds the required shared libraries, except for those that
+are part of MacOS. Creating the application requires the programs
+\program{otool}, \program{install_name_tool} and \program{codesign}, which
+are part of MacOS and the Xcode command line tools. The target must run a
+version of MacOS that is supported by all included libraries. The result is
+a command line program rather than an application bundle (\fileext{app}).
+
+The executable and libraries have an \jargon{ad hoc} signature. As the
+saved state is added after signing the executable, the executable cannot be
+signed with a Developer ID or notarized. MacOS does run the application on
+the computer on which it was created, but Gatekeeper stops copies that are
+downloaded until the user removes the quarantine attribute, e.g., using
+\exam{xattr -dr com.apple.quarantine dist}.
+\end{description}
+
+Other platforms are currently not supported. Files that the program needs
+at runtime should be declared using resource/2.
 
 
 \section{State initialization}

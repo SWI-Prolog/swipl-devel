@@ -38,6 +38,13 @@ executable using ``chmod +x file.pl``.
     Simple path finding implementation with some excercises to use the debugger.
   - unicode.pl <br>
     Illustrates SWI-Prolog's support for Unicode source.
+  - hello.pl <br>
+    A commandline application.  The comment explains how to turn it into
+    a stand-alone application that runs on computers on which SWI-Prolog
+    is not installed.
+  - hello_gui.pl <br>
+    As hello.pl, but opens a window.  Only available if the graphics
+    package xpce is installed.
 
 
 ## Further information (manual, mailing list, user web)
