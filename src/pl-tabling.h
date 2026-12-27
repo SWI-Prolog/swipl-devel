@@ -140,7 +140,7 @@ typedef struct worklist
   word		handle;			/* Prolog handle (integer) or 0 */
   struct PL_local_data *owner;		/* Thread completing my table */
   unsigned	ground : 1;		/* Ground call (early completion) */
-  unsigned	executing : 1;		/* $tbl_wkl_work/3 in progress */
+  unsigned	executing : 1;		/* $tbl_wkl_work/7 in progress */
   unsigned	in_global_wl : 1;	/* already in global worklist */
   unsigned	negative : 1;		/* this is a suspended negation */
   unsigned	neg_delayed : 1;	/* Negative node was delayed */
@@ -152,6 +152,7 @@ typedef struct worklist
 
   tbl_component*component;		/* component I belong to */
   trie	       *table;			/* My answer table */
+  struct wkl_step_state *step;		/* State of $tbl_wkl_work/7 */
   Definition	predicate;		/* Predicate we are associated with */
 
   buffer	delays;			/* Delayed answers */

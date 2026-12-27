@@ -25,7 +25,7 @@ the comment next to it says "cannot prune as may be in worklist delay
 lists".  The answer may also still be in an answer cluster of its
 worklist (`wl->head`, `CLUSTER_ANSWERS`).
 
-`'$tbl_wkl_work'/6` skips removed answers by testing `an->value == 0`.
+`'$tbl_wkl_work'/7` skips removed answers by testing `an->value == 0`.
 That works for a node deleted without pruning.  A pruned node, however,
 is freed: to the trie's free list if it was allocated in a chunk, and to
 `alloc_pool` otherwise.  `free_trie_node()` does not clear `value`, so

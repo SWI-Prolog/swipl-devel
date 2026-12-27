@@ -1003,7 +1003,7 @@ completion_(SCC) :-
 %!  '$tbl_wkl_work'(+WorkList,
 %!                  -Answer,
 %!                  -Continuation, -Wrapper, -TargetWorklist,
-%!                  -Delays) is nondet.
+%!                  -Delays, -More) is nondet.
 %
 %   True when Continuation needs to run with Answer and possible answers
 %   need to be added to  TargetWorklist.   The  remaining  arguments are
@@ -1022,6 +1022,10 @@ completion_(SCC) :-
 %       _aggregation_. Otherwise, ModeArgs is the the
 %       reserved trie node produced by '$tbl_trienode'/1.
 %
+%   If the same suspension gets more answers, More is bound and Answer is
+%   not.  In that case we must call '$tbl_wkl_answer'/3 to enumerate the
+%   answers.  Backtracking into this predicate preserves Continuation.
+%
 %   @arg Answer is the answer term from the answer cluster (node in
 %   the answer trie).  For answer subsumption it is a term Ret/ModeArgs
 %   @arg Goal to Delays are extracted from the dependency/5 term in
@@ -1032,7 +1036,12 @@ completion_(SCC) :-
 :- if(current_prolog_flag(prolog_debug, true)).
 completion_step(SourceWL) :-
     '$tbl_wkl_work'(SourceWL,
-                    Answer, Continuation, TargetSkeleton, TargetWL, Delays),
+                    Answer, Continuation, TargetSkeleton, TargetWL, Delays,
+                    More),
+    (   var(More)
+    ->  true
+    ;   '$tbl_wkl_answer'(SourceWL, Answer, TargetWL)
+    ),
     tdebug(wl_goal(SourceWL, SourceGoal, _)),
     tdebug(wl_goal(TargetWL, TargetGoal, _Skeleton)),
     tdebug('$tbl_add_global_delays'(Delays, AllDelays)),
@@ -1046,7 +1055,12 @@ completion_step(SourceWL) :-
 :- else.
 completion_step(SourceWL) :-                    % inlines delim/4
     '$tbl_wkl_work'(SourceWL,
-                    _Answer, Continuation, TargetSkeleton, TargetWL, Delays),
+                    Answer, Continuation, TargetSkeleton, TargetWL, Delays,
+                    More),
+    (   var(More)
+    ->  true
+    ;   '$tbl_wkl_answer'(SourceWL, Answer, TargetWL)
+    ),
     '$tbl_reset'(Continuation, SourceCall, Cont,
                  TargetWL, TargetSkeleton, Delays),
     delim_suspended(SourceCall, Cont, TargetSkeleton, TargetWL, Delays),

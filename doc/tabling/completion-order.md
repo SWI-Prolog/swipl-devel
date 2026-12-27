@@ -4,7 +4,7 @@ Status: implemented.  Motivated by OpenRuleBench, where open transitive
 closure (`tc`), same generation (`sg`) and `wine` were 5-8 times slower
 than XSB.
 
-`'$tbl_wkl_work'/6` combines a cluster of A answers with a cluster of S
+`'$tbl_wkl_work'/7` combines a cluster of A answers with a cluster of S
 suspensions.  It used to pass each answer to all suspensions before
 moving to the next answer.
 
@@ -34,6 +34,25 @@ the clauses for `Z1` there too.  Going by suspension makes variant `sg`
 with one argument bound 20% slower at the same number of instructions,
 with 5 times more L3 fills.  So we do so only if the continuation is
 empty (see below) or there are at least 256 suspensions.
+
+## Sharing the continuation
+
+`'$tbl_wkl_work'/7` creates a new copy of the suspension for each answer
+and backtracking into it discards the copy.  If the current suspension
+gets more answers, i.e., when going by suspension or if there is only one
+suspension (left recursion), it delivers the copy with the source
+skeleton unbound and binds its last argument.  `'$tbl_wkl_answer'/3` then
+enumerates the answers and backtracking into it preserves the copy.  If
+there is only one answer the additional cost is an inlined `var/1` test.
+
+Conditional answers, tnot/1, attributed variables and answers for which
+we must test that they match use a new copy.
+
+As a result, answers may share the terms of the continuation.  Changes
+made using `nb_setarg/3` to a term created *before* calling the tabled
+goal are thus visible when continuing with the next answer, as they are
+without tabling.  Which answers share a copy depends on scheduling, so
+programs should not rely on it.
 
 ## Empty continuations
 

@@ -197,7 +197,7 @@ typedef struct aindex_table
   aindex_path	paths[];	/* as sindex_table.paths */
 } aindex_table;
 
-typedef struct
+typedef struct wkl_step_state
 { worklist     *list;		/* worklist we enumerate */
   cluster      *acp;		/* Current answer cluster */
   cluster      *scp;		/* Current suspension cluster */
@@ -220,6 +220,7 @@ typedef struct
   ssize_t	at_wild;	/* chain to do after the current one or -1 */
   const ssize_t *prev;		/* links of the current chain or NULL */
   size_t	link;		/* Link for the last work or 0 */
+  int		sharing;	/* SHARE_*: status of $tbl_wkl_answer/3 */
 } wkl_step_state;
 
 #define CAND_UNDECIDED	0	/* new answer, its candidates not looked up */
@@ -7514,6 +7515,7 @@ free_wkl_state(wkl_step_state *state)
 
   aindex_free(state->aindex);
   wl->executing = false;
+  wl->step = NULL;
   freeForeignState(state, sizeof(*state));
   if ( wl->needs_answer_gc )
     prune_answers_worklist(wl);
@@ -7531,7 +7533,7 @@ is_forward_answer(trie_node *an)
 
 /* Add the current answer to the target of the current suspension, whose
  * continuation is empty.  This does the same as resuming it using
- * '$tbl_reset'/6, but without leaving '$tbl_wkl_work'/6.  If we process
+ * '$tbl_reset'/6, but without leaving '$tbl_wkl_work'/7.  If we process
  * the clusters by suspension, continue with the next answers that are
  * known to match, restoring the suspension only once.
  *
@@ -7686,11 +7688,140 @@ out:
 }
 
 
+/* Sharing the continuation.  Normally '$tbl_wkl_work'/7 creates a fresh
+ * copy of the suspension for each answer.  If there are more answers for
+ * the current suspension it leaves the source skeleton unbound and binds
+ * `More`.  Next, '$tbl_wkl_answer'/3 enumerates the answers by unifying
+ * the skeleton, such that backtracking preserves the copy.  This only
+ * deals with unconditional answers that are known to match and without
+ * attributed variables.  If the next answer is not one of these,
+ * '$tbl_wkl_answer'/3 leaves the state at this answer and
+ * '$tbl_wkl_work'/7 proceeds from there.
+ */
+
+#define SHARE_NO	0	/* not sharing */
+#define SHARE_BUSY	1	/* '$tbl_wkl_answer'/3 is to be called */
+#define SHARE_DONE	2	/* did all answers for the suspension */
+#define SHARE_NEXT	3	/* state is at an unprocessed answer */
+
+/* True if the current suspension gets another answer */
+
+static inline bool
+wkl_has_more_answers(const wkl_step_state *state)
+{ const suspension *sp = state->suspensions.here;
+
+  if ( state->by_suspension )
+  { return ( (state->decided || !sp->instance) &&
+	     (state->prev ? state->prev[state->at] >= 0 : state->at > 0) );
+  }
+
+  return ( state->suspensions.base == state->suspensions.top &&
+	   !sp->instance &&
+	   state->acp_index > 1 );
+}
+
+static bool
+wkl_next_shared_answer(wkl_step_state *state)
+{ if ( !wkl_has_more_answers(state) )
+    return false;
+
+  if ( state->by_suspension )
+  { wkl_next_answer(state);
+    state->answer = get_answer_from_cluster(state->acp, state->at);
+  } else
+  { state->acp_index--;
+    state->answer = get_answer_from_cluster(state->acp, state->acp_index-1);
+    state->candidates = CAND_ALL;
+  }
+  state->keys_inited = 0;
+
+  return true;
+}
+
+/* Unify a0+1... with the current suspension, leaving the source skeleton
+ * in a0 unbound.  Returns false without an exception if the suspension
+ * has attributed variables.
+ */
+
+#define share_suspension(state, a0) LDFUNC(share_suspension, state, a0)
+static bool
+share_suspension(DECL_LD wkl_step_state *state, term_t a0)
+{ Word attvars = LD->attvar.attvars;
+  term_t susp;
+  Word dp;
+  Functor f;
+
+  if ( !(susp=PL_new_term_ref()) ||
+       !PL_recorded(state->suspensions.here->term, susp) ||
+       LD->attvar.attvars != attvars ||
+       !ensureStackSpace(10, 6) )
+    return false;
+
+  dp = valTermRef(susp);
+  deRef(dp);
+  f = valueTerm(*dp);
+  for(int i=0; i<5; i++)
+    unify_arg_term(a0+i, &f->arguments[i]);
+
+  return PL_unify_atom(a0+5, ATOM_true);
+}
+
+/** '$tbl_wkl_answer'(+Worklist, -Answer, +TargetWorklist) is nondet.
+ *
+ * Unify Answer with the answers for the suspension that was made
+ * available by '$tbl_wkl_work'/7 if this binds `More`.
+ */
+
+static
+PRED_IMPL("$tbl_wkl_answer", 3, tbl_wkl_answer, PL_FA_NONDETERMINISTIC)
+{ PRED_LD
+  wkl_step_state *state;
+
+  switch( CTX_CNTRL )
+  { case FRG_FIRST_CALL:
+    { worklist *wl;
+
+      if ( !get_worklist(A1, &wl) )
+	return false;
+      state = wl->step;
+      if ( !state || state->sharing != SHARE_BUSY )
+	return PL_error(NULL, 0, "no shared suspension",
+			ERR_PERMISSION, ATOM_access, ATOM_worklist, A1);
+      break;
+    }
+    case FRG_REDO:
+      state = CTX_PTR;
+      break;
+    default:				/* '$tbl_wkl_work'/7 cleans up */
+      return true;
+  }
+
+  if ( !tbl_unify_answer(state->answer->node, A2) ||
+       !idg_set_current_wl(A3) )
+    return false;
+
+  if ( !wkl_next_shared_answer(state) )
+  { state->sharing = SHARE_DONE;
+    return true;
+  }
+  if ( !is_forward_answer(state->answer->node) ||
+       unlikely(LD->tabling.links != NULL) )
+  { state->sharing = SHARE_NEXT;
+    return true;
+  }
+
+  ForeignRedoPtr(state);
+}
+
+
 /**
  * '$tbl_wkl_work'(+WorkList,
  *		   -Answer,
  *		   -Continuation, -TargetSkeleton, -TargetWorklist,
- *		   -Delays)
+ *		   -Delays, -More)
+ *
+ * If More is unbound, Answer is the answer.  Otherwise Answer is to be
+ * enumerated using '$tbl_wkl_answer'/3.
  *
  * Time: each answer of the answer cluster meets every suspension of the
  * suspension cluster, or, if that cluster is indexed, per index path the
@@ -7700,7 +7831,7 @@ out:
  */
 
 static
-PRED_IMPL("$tbl_wkl_work", 6, tbl_wkl_work, PL_FA_NONDETERMINISTIC)
+PRED_IMPL("$tbl_wkl_work", 7, tbl_wkl_work, PL_FA_NONDETERMINISTIC)
 { PRED_LD
   wkl_step_state *state;
   trie_node *can = NULL;
@@ -7725,7 +7856,9 @@ PRED_IMPL("$tbl_wkl_work", 6, tbl_wkl_work, PL_FA_NONDETERMINISTIC)
 	    state->list   = wl;
 	    state->aindex = NULL;
 	    state->link   = 0;
+	    state->sharing = SHARE_NO;
 	    wl->executing = true;
+	    wl->step	  = state;
 
 	    if ( wkl_init_pair(state, acp, scp) ||
 		 advance_wkl_state(state) )
@@ -7743,6 +7876,15 @@ PRED_IMPL("$tbl_wkl_work", 6, tbl_wkl_work, PL_FA_NONDETERMINISTIC)
       if ( state->link )
       { unlink_work(state->link);
 	state->link = 0;
+      }
+      if ( state->sharing != SHARE_NO )
+      { bool next = (state->sharing == SHARE_NEXT);
+
+	state->sharing = SHARE_NO;
+	if ( !next && !advance_wkl_state(state) )
+	{ free_wkl_state(state);
+	  return false;
+	}
       }
       break;
     case FRG_CUTTED:
@@ -7929,6 +8071,16 @@ work:
     if ( can && can != an )			/* A2 holds another answer */
     { Undo(fli_context->mark);
       can = NULL;
+    }
+    if ( !can && is_forward_answer(an) && !IS_TNOT(sp->term) &&
+	 wkl_has_more_answers(state) && likely(LD->tabling.links == NULL) )
+    { if ( share_suspension(state, A2) )
+      { state->sharing = SHARE_BUSY;
+	ForeignRedoPtr(state);
+      }
+      if ( PL_exception(0) )
+	break;
+      Undo(fli_context->mark);
     }
     { Word attvars = LD->attvar.attvars;
 
@@ -16118,7 +16270,7 @@ Links tell on which answers of incomplete tables an answer depends.  They
 are used to explain answers (see doc/ddebug/tabling.md) and only maintained
 if LD->tabling.links is not NULL, see '$tbl_links'/2.
 
-'$tbl_wkl_work'/6 combines an answer with a suspension.  Running the
+'$tbl_wkl_work'/7 combines an answer with a suspension.  Running the
 continuation produces answers and suspensions.  For each such pair we create
 a link that holds the answer and the link that was current when the suspension
 was created.  Following the links from an answer gives all answers of
@@ -16343,7 +16495,7 @@ link_work(DECL_LD worklist *wl, const suspension *sp, trie_node *an,
   return link;
 }
 
-/* We backtracked into '$tbl_wkl_work'/6.  Reclaim the link if it did not
+/* We backtracked into '$tbl_wkl_work'/7.  Reclaim the link if it did not
  * produce anything.
  */
 
@@ -16516,7 +16668,8 @@ BeginPredDefs(tabling)
   PRED_DEF("$tbl_wkl_negative",		1, tbl_wkl_negative,	     0)
   PRED_DEF("$tbl_wkl_is_false",		1, tbl_wkl_is_false,	     0)
   PRED_DEF("$tbl_wkl_answer_trie",	2, tbl_wkl_answer_trie,      0)
-  PRED_DEF("$tbl_wkl_work",		6, tbl_wkl_work,          NDET)
+  PRED_DEF("$tbl_wkl_answer",		3, tbl_wkl_answer,        NDET)
+  PRED_DEF("$tbl_wkl_work",		7, tbl_wkl_work,          NDET)
   PRED_DEF("$tbl_variant_table",	6, tbl_variant_table,	     0)
   PRED_DEF("$tbl_abstract_table",       6, tbl_abstract_table,       0)
   PRED_DEF("$tbl_existing_variant_table", 5, tbl_existing_variant_table, 0)

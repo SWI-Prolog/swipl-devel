@@ -46,7 +46,7 @@
 
 /** <module> Test passing answers to suspensions during completion
 
-'$tbl_wkl_work'/6 combines a cluster of answers  with one of suspensions
+'$tbl_wkl_work'/7 combines a cluster of answers  with one of suspensions
 either by answer or by suspension, using an index on the answers if call
 subsumption is used, and copies answers itself if the tabled call is the
 last call of the clause.  '$tbl_subsumed_table'/5   is the fast path for
@@ -230,5 +230,56 @@ test(interrupt, [Ex == time_limit_exceeded, cleanup(abolish_all_tables)]) :-
     graph(1, 40, 80, id),
     closures(loop).
 :- endif.
+
+% Many answers for one suspension share the copy of the continuation.
+
+:- table (left/2, left_t/2, left_a/2, left_u/2, und/1) as variant.
+
+left(X,Y) :- e(X,Y).
+left(X,Y) :- left(X,Z), e(Z,Y).
+
+left_t(X,Y) :- e(X,Y).                  % bindings, choice points, compounds
+left_t(X,Y) :-
+    T = f(_,A,[X,B]),
+    left_t(X,Z),
+    T = f(V,_,_), var(V), var(A), var(B),
+    V = Z, A = Z, ( B = Z ; B = none ),
+    e(Z,Y), T = f(Z,Z,[X,_]).
+
+left_a(X,Y) :- e(X,Y).                  % attributed variable
+left_a(X,Y) :- freeze(V, V == Z), left_a(X,Z), V = Z, e(Z,Y).
+
+und(X) :- tnot(und(X)).
+left_u(X,Y) :- e(X,Y), ( 0 =:= Y mod 3 -> und(1) ; true ).
+left_u(X,Y) :- left_u(X,Z), e(Z,Y).
+
+shared(P, Pairs) :-
+    G =.. [P,X,Y],
+    findall(X-Y, (between(1,30,X), G), Pairs0),
+    sort(Pairs0, Pairs).
+
+test(shared, [forall(between(1,5,Seed)), Pairs == Ref]) :-
+    graph(Seed, 30, 60, =), closure(Ref),
+    shared(left, Pairs).
+test(shared_term, [forall(between(1,5,Seed)), Pairs == Ref]) :-
+    graph(Seed, 30, 60, =), closure(Ref),
+    shared(left_t, Pairs).
+test(shared_attvar, [forall(between(1,5,Seed)), Pairs == Ref]) :-
+    graph(Seed, 30, 60, =), closure(Ref),
+    shared(left_a, Pairs).
+test(shared_undefined, [forall(between(1,5,Seed)), Pairs == Ref]) :-
+    graph(Seed, 30, 60, =), closure(Ref),
+    shared(left_u, Pairs).
+test(shared_undefined_value, [forall(between(1,5,Seed)), True == Ref]) :-
+    graph(Seed, 30, 60, =),             % true: path without multiples of 3
+    findall(X-Y, (e(X,Y), Y mod 3 =\= 0), Es),
+    findall(X-Y, (between(1,30,X), call_delays(left_u(X,Y), true)), True0),
+    sort(True0, True),
+    findall(X-Y, (between(1,30,X), upath(Es, X, Y)), Ref0),
+    sort(Ref0, Ref).
+% The first edge decides: after it any edge may be used.
+upath(Es, X, Y) :-
+    findall(Z, member(X-Z, Es), Zs0), sort(Zs0, Zs),
+    reach(Zs, Zs, Ys), member(Y, Ys).
 
 :- end_tests(completion_order).

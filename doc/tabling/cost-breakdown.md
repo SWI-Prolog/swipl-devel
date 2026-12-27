@@ -290,6 +290,9 @@ completion loop, i.e., sharing one copy of the continuation between
 answers.  That changes the semantics of `nb_setarg/3` on terms of the
 continuation, and saves at most the 6-9% above.
 
+Later implemented for a suspension that gets multiple answers in one
+call.  See [completion order](completion-order.md).
+
 ### Variant answers (500pDoubleFirst)
 
 bintree18 and 500pDoubleFirst are 62% of the total time of the suite.
