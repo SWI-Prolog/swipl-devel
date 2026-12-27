@@ -7335,6 +7335,33 @@ drop_intermediate_tables(DECL_LD tbl_component *root)
  * of dependencies when abolishing tries.
  */
 
+/* True if one of the arguments of the answer skeleton is an attributed
+ * variable.
+ */
+
+#define skeleton_has_attvar(skel) LDFUNC(skeleton_has_attvar, skel)
+static bool
+skeleton_has_attvar(DECL_LD term_t skel)
+{ Word p = valTermRef(skel);
+
+  deRef(p);
+  if ( isTerm(*p) )
+  { Functor f = valueTerm(*p);
+    size_t arity = arityFunctor(f->definition);
+
+    for(size_t i=0; i<arity; i++)
+    { Word a;
+
+      deRef2(&f->arguments[i], a);
+      if ( isAttVar(*a) )
+	return true;
+    }
+  }
+
+  return false;
+}
+
+
 #define table_complete_all(scc, status, cl, skel) \
 	LDFUNC(table_complete_all, scc, status, cl, skel)
 
@@ -7416,7 +7443,8 @@ table_complete_all(DECL_LD term_t scc, term_t status, term_t cl,
 
 	if ( leader->value_count == 0 )
 	  return PL_unify_atom(status, ATOM_false);
-	if ( (answer=trie_single_value_node(leader)) )
+	if ( (answer=trie_single_value_node(leader)) &&
+	     !skeleton_has_attvar(skel) )	/* (*) */
 	  return ( unify_trie_term(answer, NULL, skel) &&
 		   PL_unify_atom(status, ATOM_true) );
       }
@@ -7443,7 +7471,7 @@ PRED_IMPL("$tbl_table_complete_all", 3, tbl_table_complete_all, 0)
  * tells how to return the answers:
  *
  *   - `true` if the table has a single answer, which is unified
- *     with Skeleton.
+ *     with Skeleton.  See also (*).
  *   - `false` if the table has no answers.
  *   - `trie` if Clause is the answer trie.
  *   - `clause` if Clause is the compiled clause of the answer trie.
@@ -7451,6 +7479,11 @@ PRED_IMPL("$tbl_table_complete_all", 3, tbl_table_complete_all, 0)
  *
  * Most leaders, e.g., all leaders of naive reverse, have zero or one
  * answer.
+ *
+ * (*) If the call has attributed variables we return a single answer as
+ * `trie`.  Otherwise the wakeup would run inside '$tbl_leader'/5, i.e.,
+ * before its cleanup destroys the component, and the cleanup would see
+ * the non-determinism and exceptions of the wakeup.
  */
 
 static
