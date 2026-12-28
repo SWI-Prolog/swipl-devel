@@ -68,6 +68,15 @@ random_seq(0, []).
 test(state, [X==Y]) :-
 	tr(100, X,Y).
 
+test(seed, [forall(member(E, [0, -10, 1<<40, 1<<60, 1<<100])), N == 10]) :- % #1689
+	findall(L, ( between(0, 9, I),
+		     S is E+I,
+		     set_random(seed(S)),
+		     random_seq(5, L)
+		   ), Ls),
+	sort(Ls, Set),
+	length(Set, N).
+
 test(random_subseq, [
 	forall((between(-3, 3, U), numlist(-3, U, List))),
 	true(subseq(List, Subseq, Complement))
