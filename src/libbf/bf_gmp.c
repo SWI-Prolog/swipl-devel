@@ -639,13 +639,8 @@ mpz_scan1(const mpz_t n, mp_bitcnt_t start)
 }
 
 
-/* Binary complement.   This would  be easy, but  we must  recall that
-   least significant 0-limbs are not  in tab.  These should become all
-   1's.  So, we need to extend the  tab, shift the bits we have to the
-   most significant place, fill the new least significant segment with
-   1s   and    complement   the    old   libs.    Finally    we   need
-   bf_normalize_and_round() to  adjust for 0s  we may now have  at the
-   most significant end.
+/* Binary complement.  LibBF uses sign and magnitude, so we cannot flip
+   the bits.  In two's complement, ~n is -n-1.
 */
 
 void
@@ -653,19 +648,8 @@ mpz_com(mpz_t r, const mpz_t n)
 { if ( r != n )
     mpz_set(r, n);
 
-  size_t alllimbs = (r->expn+8*sizeof(limb_t)-1)/(8*sizeof(limb_t));
-  size_t len0 = r->len;
-  if ( len0 < alllimbs )
-  { bf_resize(r, (limb_t)alllimbs);
-    memmove(&r->tab[alllimbs-len0], &r->tab[0], len0*sizeof(limb_t));
-    for(size_t i=0; i<alllimbs-len0; i++)
-      r->tab[i] = ~(limb_t)0;
-  }
-
-  for(size_t i = alllimbs-len0; i<alllimbs; i++)
-    r->tab[i] ^= ~(limb_t)0;
-
-  bf_normalize_and_round(r, BF_PREC_INF, BF_RNDN);
+  bf_neg(r);
+  mpz_sub_ui(r, r, 1);
 }
 
 

@@ -414,6 +414,14 @@ dec(X, Y) :-
 
 unbound(_).
 
+test(complement, [forall(member(X, [1<<64, -(1<<64), (1<<64)-1,
+                                    (1<<64)+1, 1<<200])),
+                  Y =:= -X-1]) :-       % #1686
+    Y is \X.
+test(complement_mask, X =:= 1<<100) :-
+    X is (1<<100) /\ \(1<<64).
+test(complement_zero, X == -1) :-
+    X is \((1<<64)-(1<<64)).
 test(add_promote1) :-
     A is 1 + 9223372036854775807,
     A =:= 9223372036854775808.
