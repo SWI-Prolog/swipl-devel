@@ -4657,7 +4657,7 @@ ar_random(Number n1, Number r)
 
       do
       { rnd = mt_rand_u32(LD->arith.random.state);
-	if ( msb > 32 )
+	if ( n1->value.i > ((int64_t)1<<32) ) /* needs more than 32 bits */
 	  rnd |= (uint64_t)mt_rand_u32(LD->arith.random.state)<<32;
 	rnd &= mask;
       } while(rnd >= n1->value.i);
