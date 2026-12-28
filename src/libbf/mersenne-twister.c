@@ -13,6 +13,39 @@
  * Written by Christian Stigen Larsen
  * Distributed under the modified BSD license.
  * 2015-02-17, 2017-12-06
+ *
+ * mt_randseed() is adapted from init_by_array() in mt19937ar.c, which is
+ * covered by the following license:
+ *
+ * Copyright (C) 1997 - 2002, Makoto Matsumoto and Takuji Nishimura,
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ *
+ *   1. Redistributions of source code must retain the above copyright
+ *      notice, this list of conditions and the following disclaimer.
+ *
+ *   2. Redistributions in binary form must reproduce the above copyright
+ *      notice, this list of conditions and the following disclaimer in the
+ *      documentation and/or other materials provided with the distribution.
+ *
+ *   3. The names of its contributors may not be used to endorse or promote
+ *      products derived from this software without specific prior written
+ *      permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+ * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+ * A PARTICULAR PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE COPYRIGHT OWNER OR
+ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+ * LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+ * NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+ * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
 #include <stdio.h>
@@ -110,48 +143,45 @@ generate_numbers(MTState *state)
   state->index = 0;
 }
 
+/* Set the state from an array of 32 bit words.  This is init_by_array()
+ * from the reference implementation (mt19937ar.c).  It mixes all words of
+ * the seed into the entire state.
+ */
+
 void
 mt_randseed(MTState *state, const uint32_t *data, size_t len)
-{
-  /*
-   * The equation below is a linear congruential generator (LCG), one of the
-   * oldest known pseudo-random number generator algorithms, in the form
-   * X_(n+1) = = (a*X_n + c) (mod m).
-   *
-   * We've implicitly got m=32 (mask + word size of 32 bits), so there is no
-   * need to explicitly use modulus.
-   *
-   * What is interesting is the multiplier a.  The one we have below is
-   * 0x6c07865 --- 1812433253 in decimal, and is called the Borosh-Niederreiter
-   * multiplier for modulus 2^32.
-   *
-   * It is mentioned in passing in Knuth's THE ART OF COMPUTER
-   * PROGRAMMING, Volume 2, page 106, Table 1, line 13.  LCGs are
-   * treated in the same book, pp. 10-26
-   *
-   * You can read the original paper by Borosh and Niederreiter as well.  It's
-   * called OPTIMAL MULTIPLIERS FOR PSEUDO-RANDOM NUMBER GENERATION BY THE
-   * LINEAR CONGRUENTIAL METHOD (1983) at
-   * http://www.springerlink.com/content/n7765ku70w8857l7/
-   *
-   * You can read about LCGs at:
-   * http://en.wikipedia.org/wiki/Linear_congruential_generator
-   *
-   * From that page, it says: "A common Mersenne twister implementation,
-   * interestingly enough, uses an LCG to generate seed data.",
-   *
-   * Since we're using 32-bits data types for our MT array, we can skip the
-   * masking with 0xFFFFFFFF below.
-   */
+{ uint32_t *MT = state->MT;
+  uint32_t i, k;
+  size_t j, n;
 
   state->mark  = ~0;		/* so we have no leading zeros, simplifying saving the state */
   state->index = MT_SIZE;
 
-  int i;
-  for ( i=0; i<len && i<MT_SIZE; i++ )
-    state->MT[i] = data[i];
-  for ( ; i<MT_SIZE; ++i )
-    state->MT[i] = 0x6c078965*(state->MT[i-1] ^ state->MT[i-1]>>30) + i;
+  MT[0] = 19650218;
+  for(i=1; i<MT_SIZE; i++)
+    MT[i] = 1812433253*(MT[i-1] ^ MT[i-1]>>30) + i;
+
+  i = 1;
+  j = 0;
+  for(n = len > MT_SIZE ? len : MT_SIZE; n > 0; n--)
+  { uint32_t key = len > 0 ? data[j] : 0; /* bigint 0 has no limbs */
+
+    MT[i] = (MT[i] ^ (MT[i-1] ^ MT[i-1]>>30)*1664525) + key + (uint32_t)j;
+    if ( ++i >= MT_SIZE )
+    { MT[0] = MT[MT_SIZE-1];
+      i = 1;
+    }
+    if ( ++j >= len )
+      j = 0;
+  }
+  for(k=MT_SIZE-1; k > 0; k--)
+  { MT[i] = (MT[i] ^ (MT[i-1] ^ MT[i-1]>>30)*1566083941) - i;
+    if ( ++i >= MT_SIZE )
+    { MT[0] = MT[MT_SIZE-1];
+      i = 1;
+    }
+  }
+  MT[0] = 0x80000000;		/* assure non-zero initial array */
 }
 
 uint32_t
