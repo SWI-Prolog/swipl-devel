@@ -549,6 +549,8 @@ mpz_urandomm(mpz_t r, gmp_randstate_t state, const mpz_t N)
   { bf_set_si(r, 0);
   } else if ( bf_is_exp_2(N) )
   { mpz_urandom_2exp(r, state, (mp_bitcnt_t)mpz_sizeinbase(N,2));
+    if ( mpz_cmp(r, N) >= 0 )	/* one bit too many if whole bytes */
+      mpz_sub(r, r, N);
   } else
   { do
     { mpz_urandom_2exp(r, state, (mp_bitcnt_t)mpz_sizeinbase(N,2)+1);

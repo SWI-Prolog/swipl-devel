@@ -474,6 +474,12 @@ test(getbit_zeros, [forall(member(S, [128, 200, 1000])), L == [S]]) :-
     X is 1<<S,
     End is S+100,
     findall(K, (between(0, End, K), getbit(X, K) =:= 1), L).
+test(random_range, [forall(member(E, [1<<55, 1<<63, 1<<71]))]) :- % #1688
+    N is E,
+    forall(between(1, 100, _), random(N) < N).
+test(random_33_bits) :-                 % results must not stop at 1<<32
+    N is (1<<33)-1,
+    once((between(1, 200, _), random(N) >= 1<<32)).
 test(add_promote1) :-
     A is 1 + 9223372036854775807,
     A =:= 9223372036854775808.
