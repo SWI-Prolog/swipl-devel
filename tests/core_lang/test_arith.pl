@@ -463,6 +463,17 @@ test(complement_mask, X =:= 1<<100) :-
     X is (1<<100) /\ \(1<<64).
 test(complement_zero, X == -1) :-
     X is \((1<<64)-(1<<64)).
+test(float_neg, [forall(member(X, [(1<<55)+2, (1<<55)+4,
+                                   ((1<<53)+1)<<200, 10**23])),
+                 NF =:= -PF]) :-        % #1687
+    P is X,
+    N is -P,
+    PF is float(P),
+    NF is float(N).
+test(getbit_zeros, [forall(member(S, [128, 200, 1000])), L == [S]]) :-
+    X is 1<<S,
+    End is S+100,
+    findall(K, (between(0, End, K), getbit(X, K) =:= 1), L).
 test(add_promote1) :-
     A is 1 + 9223372036854775807,
     A =:= 9223372036854775808.

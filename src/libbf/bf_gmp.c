@@ -597,17 +597,18 @@ mpz_tstbit(const mpz_t n, mp_bitcnt_t i)
   } else
   { limb_t boffset = n->expn-1 - i; /* offset from msb */
     limb_t loffset = boffset/(sizeof(limb_t)*8);
-    if ( loffset >= n->len )
-      set = 0;
-
-    /* bit is 0..63, counting from lsb */
-    int bit = sizeof(limb_t)*8 - 1 - boffset % (sizeof(limb_t)*8);
-    set = !!(n->tab[n->len-1-loffset] & ((limb_t)1<<bit));
+    if ( loffset >= n->len )		/* trailing zero limbs are not in tab */
+    { set = 0;
+    } else
+    { /* bit is 0..63, counting from lsb */
+      int bit = sizeof(limb_t)*8 - 1 - boffset % (sizeof(limb_t)*8);
+      set = !!(n->tab[n->len-1-loffset] & ((limb_t)1<<bit));
+    }
   }
 
   if ( n->sign )
   { mp_bitcnt_t lsb = mpz_scan1(n, 0);
-    if ( i > lsb+1 )
+    if ( i > lsb )
       set = !set;
   }
 
