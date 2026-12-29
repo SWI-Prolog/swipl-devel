@@ -7678,6 +7678,8 @@ VMI(T_VAR, 0, 1, (CA1_INTEGER))
 
   if ( isVar(*vp) )
   { DEBUG(MSG_TRIE_VM, Sdprintf("First var %zd\n", offset));
+    /* T_FUNCTOR may have used all of BIND_TRAIL_SPACE for TrieSaveState(). */
+    ENSURE_GLOBAL_SPACE(0, vp = TrieVarP(offset));
     Trail(vp, linkValI(TrieCurrentP));
   } else
   { int rc;
