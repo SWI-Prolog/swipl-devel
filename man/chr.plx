@@ -221,7 +221,10 @@ Possible values are \texttt{on} (default) and \texttt{off}. See
 \secref{chr-debugging} for more details on debugging.  The default is
 derived from the Prolog flag \prologflag{generate_debug_info}, which
 is \const{true} by default.  See \cmdlineoption{--no-debug}.
-If debugging is enabled, optimization must be disabled.
+If debugging is enabled, optimization must be disabled.  Note that debug
+mode does not use indexes to find constraints and does not reorder the
+heads of a rule.  This can make rules with multiple heads many orders of
+magnitude slower.
 \end{description}
 \end{description}
 
