@@ -44,6 +44,8 @@ typedef struct closure
 
 #if USE_LD_MACROS
 #define	get_closure_predicate(t, def)	LDFUNC(get_closure_predicate, t, def)
+#define	unify_wrapped_goal(t, head, def, wname) \
+	LDFUNC(unify_wrapped_goal, t, head, def, wname)
 #endif /*USE_LD_MACROS*/
 
 extern PL_blob_t _PL_closure_blob;	/* defined in pl-wrap.c */
@@ -71,6 +73,8 @@ void	  resetWrappedSupervisor(Definition def, bool do_linger);
 void	  unregisterWrappedSupervisor(Code codes);
 Code	  skipWrapperPrefix(Code PC);
 bool	  get_closure_predicate(term_t t, Definition *def);
+bool	  unify_wrapped_goal(term_t t, term_t head, Definition def,
+			     atom_t wname);
 
 #undef LDFUNC_DECLARATIONS
 

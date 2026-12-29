@@ -456,28 +456,18 @@ PRED_IMPL("wrapped_predicate", 2, wrapped_predicate, PL_FA_TRANSPARENT)
 }
 
 
-/** '$wrapped_implementation'(:Goal, +Name, -Wrapped)
- *
- *  Calling Wrapped calls the predicate referenced by Goal as seen
- *  from the wrapper Name.
+/* Unify t with a goal that calls def for the plain goal head as seen from
+ * the wrapper wname.  False without an exception if def has no such
+ * wrapper.
  */
 
-static
-PRED_IMPL("$wrapped_implementation", 3, wrapped_implementation,
-	  PL_FA_TRANSPARENT)
-{ PRED_LD
-  Procedure proc;
-  atom_t wname;
-  Code codes;
-  term_t head = PL_new_term_ref();
+bool
+unify_wrapped_goal(DECL_LD term_t t, term_t head, Definition def, atom_t wname)
+{ Code codes;
 
-  if ( !PL_get_atom_ex(A2, &wname) ||
-       !get_procedure(A1, &proc, head, GP_RESOLVE) )
-    return false;
-
-  if ( (codes = find_wrapper(proc->definition, wname)) )
+  if ( (codes = find_wrapper(def, wname)) )
   { atom_t aref = codes[2];
-    size_t arity = proc->definition->functor->arity;
+    size_t arity = def->functor->arity;
 
     if ( arity > 0 )
     { Word p;
@@ -493,14 +483,34 @@ PRED_IMPL("$wrapped_implementation", 3, wrapped_implementation,
 	for(i=0; i<arity; i++)
 	  p[i+1] = linkValI(&a[i]);
 	*valTermRef(impl) = consCompound(p);
-	return PL_unify(A3, impl);
+	return PL_unify(t, impl);
       }
     } else
-    { return PL_unify_atom(A3, aref);
+    { return PL_unify_atom(t, aref);
     }
   }
 
   return false;
+}
+
+
+/** '$wrapped_implementation'(:Goal, +Name, -Wrapped)
+ *
+ *  Calling Wrapped calls the predicate referenced by Goal as seen
+ *  from the wrapper Name.
+ */
+
+static
+PRED_IMPL("$wrapped_implementation", 3, wrapped_implementation,
+	  PL_FA_TRANSPARENT)
+{ PRED_LD
+  Procedure proc;
+  atom_t wname;
+  term_t head = PL_new_term_ref();
+
+  return ( PL_get_atom_ex(A2, &wname) &&
+	   get_procedure(A1, &proc, head, GP_RESOLVE) &&
+	   unify_wrapped_goal(A3, head, proc->definition, wname) );
 }
 
 

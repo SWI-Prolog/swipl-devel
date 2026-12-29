@@ -10149,6 +10149,86 @@ PRED_IMPL("$tnot_implementation", 2, tnot_implementation, PL_FA_TRANSPARENT)
   return tbl_implementation(A1, A2, true);
 }
 
+
+/** '$tbl_tnot'(:Goal, -Status, -Trie, -Skeleton, -Worker) is semidet.
+ *
+ * Implements the common case of tnot/1: Goal uses variant tabling and its
+ * table is private and not incremental or monotonic.  Finds or creates
+ * the table.  Fails if this has an unconditional answer.  Otherwise,
+ * Status is one of
+ *
+ *   - `true` if the table is complete and has no answers
+ *   - `delay` if the only answer of Trie is conditional
+ *   - fresh(SCC, WorkList) if the table is new.  The caller must run
+ *     Worker as the leader.
+ *   - A worklist if the table is incomplete and has no answers.  The
+ *     current component is merged with the component of the table.
+ *   - `general` if this is not the common case.  This has no side
+ *     effects, except that there may be a new fresh table.
+ */
+
+static
+PRED_IMPL("$tbl_tnot", 5, tbl_tnot, PL_FA_TRANSPARENT)
+{ PRED_LD
+  Module m = NULL;
+  term_t head = PL_new_term_ref();
+  functor_t f;
+  Procedure proc;
+  Definition def;
+  table_props *tp;
+  trie *atrie;
+  worklist *wl;
+
+  if ( !PL_strip_module(A1, &m, head) ||
+       !PL_get_functor(head, &f) ||
+       !(proc = resolveProcedure(f, m)) ||
+       !isDefinedProcedure(proc) )
+    goto general;
+  def = getProcDefinition(proc);
+  if ( def->module != m ||
+       !(tp=def->tabling) ||
+       (tp->flags & (TP_TABLED|TP_VARIANT|
+		     TP_SHARED|TP_INCREMENTAL|TP_MONOTONIC)) !=
+		    (TP_TABLED|TP_VARIANT) )
+    goto general;
+
+  if ( !tbl_sync_point(def) ||
+       !(atrie=get_answer_table(def, A1, A4, NULL, AT_CREATE)) )
+    return false;
+  if ( atrie->data.IDG )
+    goto general;
+
+  wl = atrie->data.worklist;
+  if ( isoff(atrie, TRIE_COMPLETE) )
+  { if ( !wl || wl == WL_GROUND )
+      return ( unify_wrapped_goal(A5, head, def, ATOM_table) &&
+	       unify_fresh(A2, atrie, def, true) );
+    if ( !WL_IS_WORKLIST(wl) )
+      goto general;
+    if ( !merge_consumer_component(wl) )
+      return false;
+  }
+
+  if ( atrie->value_count > 0 )
+  { trie_node *answer = trie_single_value_node(atrie);
+
+    if ( !answer )			/* non-ground goal */
+      goto general;
+    return ( answer_is_conditional(answer) &&
+	     PL_unify_atomic(A3, trie_symbol(atrie)) &&
+	     PL_unify_atom(A2, ATOM_delay) );
+  }
+
+  if ( ison(atrie, TRIE_COMPLETE) )
+    return PL_unify_atom(A2, ATOM_true);
+
+  return unify_worklist(A2, wl);
+
+general:
+  return !PL_exception(0) && PL_unify_atom(A2, ATOM_general);
+}
+
+
 static
 PRED_IMPL("$tbl_implementation", 2, tbl_implementation, PL_FA_TRANSPARENT)
 { PRED_LD
@@ -10168,6 +10248,39 @@ PRED_IMPL("$tbl_implementation", 2, tbl_implementation, PL_FA_TRANSPARENT)
  *   - incremental
  *   - normal
  */
+
+/** '$tbl_tnot_merged'(+WorkList, -Status, -Trie) is semidet.
+ *
+ * Get the status for tnot/1 after running the leader of a new table that
+ * was merged into the component of a parent.  WorkList is the worklist
+ * of this table.  Fails if the table has an unconditional answer.
+ * Otherwise Status is one of
+ *
+ *   - `delay` if the only answer of Trie is conditional
+ *   - `suspend` if the table has no answers
+ *   - `general` if there are multiple answers
+ */
+
+static
+PRED_IMPL("$tbl_tnot_merged", 3, tbl_tnot_merged, 0)
+{ PRED_LD
+  worklist *wl;
+  trie_node *answer;
+
+  if ( !get_worklist(A1, &wl) ||
+       !merge_consumer_component(wl) )
+    return false;
+
+  if ( wl->table->value_count == 0 )
+    return PL_unify_atom(A2, ATOM_suspend);
+  if ( !(answer=trie_single_value_node(wl->table)) )
+    return PL_unify_atom(A2, ATOM_general);
+
+  return ( answer_is_conditional(answer) &&
+	   PL_unify_atomic(A3, trie_symbol(wl->table)) &&
+	   PL_unify_atom(A2, ATOM_delay) );
+}
+
 
 static
 PRED_IMPL("$is_answer_trie", 2, is_answer_trie, 0)
@@ -16840,7 +16953,9 @@ BeginPredDefs(tabling)
   PRED_DEF("$tbl_force_truth_value",    3, tbl_force_truth_value,    0)
   PRED_DEF("$tbl_set_answer_completed", 1, tbl_set_answer_completed, 0)
   PRED_DEF("$tbl_is_answer_completed",  1, tbl_is_answer_completed,  0)
+  PRED_DEF("$tbl_tnot_merged",	3, tbl_tnot_merged,	     0)
   PRED_DEF("$tnot_implementation",      2, tnot_implementation,   META)
+  PRED_DEF("$tbl_tnot",			5, tbl_tnot,		  META)
   PRED_DEF("$tbl_implementation",       2, tbl_implementation,    META)
   PRED_DEF("$is_answer_trie",		2, is_answer_trie,	     0)
 

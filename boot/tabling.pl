@@ -1085,7 +1085,53 @@ completion_step(SourceWL) :-                    % inlines delim/4
 %
 %   (*): Only variant tabling is allowed under tnot/1.
 
-tnot(Goal0) :-
+tnot(Goal) :-
+    '$tbl_tnot'(Goal, Status, Trie, Skeleton, Worker),
+    (   Status = fresh(SCC, WorkList)
+    ->  tdebug(tnot, 'tnot: ~p: fresh', [Goal]),
+        '$tbl_leader'(SCC,
+                      run_leader(Skeleton, Worker, SCC, WorkList, LStatus, _,
+                                 false),
+                      Goal, _OldCurrent, Trie),
+        tnot_done_leader(LStatus, Goal, WorkList, Skeleton)
+    ;   Status == true
+    ->  true
+    ;   Status == delay
+    ->  tdebug(tnot, 'tnot: adding ~p to delay list', [Goal]),
+        add_delay(Trie)
+    ;   Status == general
+    ->  tnot_general(Goal)
+    ;   negation_suspend(Goal, Skeleton, Status)
+    ).
+
+%!  tnot_done_leader(+Status, :Goal, +WorkList, +Skeleton)
+%
+%   Decide on tnot(Goal) after completing  a   new  table  for Goal. See
+%   '$tbl_leader_complete'/4 for Status. If   the component was `merged`
+%   or there may be conditional answers we must inspect the table.
+
+tnot_done_leader(true, _, _, _) :-              % has an answer
+    fail.
+tnot_done_leader(false, _, _, _).               % has no answers
+tnot_done_leader(trie, Goal, _, _) :-
+    tnot_general(Goal).
+tnot_done_leader(clause, Goal, _, _) :-
+    tnot_general(Goal).
+tnot_done_leader(merged, Goal, WorkList, Skeleton) :-
+    '$tbl_tnot_merged'(WorkList, Status, Trie),
+    (   Status == suspend
+    ->  negation_suspend(Goal, Skeleton, WorkList)
+    ;   Status == delay
+    ->  tdebug(tnot, 'tnot: adding ~p to delay list', [Goal]),
+        add_delay(Trie)
+    ;   tnot_general(Goal)
+    ).
+
+%!  tnot_general(:Goal)
+%
+%   Implementation of tnot/1 that deals with all types of tables.
+
+tnot_general(Goal0) :-
     '$tnot_implementation'(Goal0, Goal),        % verifies Goal is tabled
     (   '$tbl_existing_variant_table'(_, Goal, Trie, Status, Skeleton),
         Status \== invalid
