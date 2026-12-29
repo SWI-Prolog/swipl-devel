@@ -37,7 +37,6 @@
 	    with_rwlock/4	% +LockId, :Goal, +ModeSpec, +Options
 	  ]).
 :- autoload(library(error), [must_be/2, type_error/2]).
-:- autoload(library(lists), [member/2]).
 :- autoload(library(option), [option/2]).
 
 :- meta_predicate
@@ -92,13 +91,12 @@ with_rwlock(LockId, Goal, ModeSpec, Options) :-
     rwmode(ModeSpec, Mode, Pri),
 
     flag(LockId, Id, Id+1),
-    (   with_mutex(LockId, may_start(LockId, Mode, Pri, Id))
-    ->  true
-    ;   wait(LockId, Mode, Pri, Id, Options)
-    ),
-    call_cleanup(once(Goal),
-		 with_mutex(LockId, completed(LockId, Id))).
-
+    deadline_option(DOption, Options),
+    call_cleanup(
+	(   acquire(LockId, Mode, Pri, Id, DOption),
+	    once(Goal)
+	),
+	with_mutex(LockId, completed(LockId, Id))).
 
 rwmode(read,  Mode,  Pri) =>
     Mode = read,
@@ -120,30 +118,58 @@ rwmode(Mode, _, _) =>
 	   waiting/4		% LockId, Mode, Pri, Id
        ) as volatile.
 
-may_start(LockId, _Mode, Pri, _) :-
-    waiting(LockId, _, WPri, _),
-    WPri > Pri,
-    !,
-    fail.
-may_start(LockId, read, _Pri, Id) :-
-    \+ access(LockId, write, _),
-    !,
-    asserta(access(LockId, read, Id)).
-may_start(LockId, write, _Pri, Id) :-
-    \+ access(LockId, _, _),
-    !,
-    asserta(access(LockId, write, Id)).
+%!  acquire(+LockId, +Mode, +Pri, +Id, +DeadlineOption) is det.
+%
+%   Get the lock, waiting for it if needed. On success, access/3 holds a
+%   fact for Id. The caller must call  completed/2, also if we raise an
+%   exception. We must register as waiting in  the same critical region
+%   as the one that decides we have to  wait. Otherwise the last holder
+%   may complete in between and nobody wakes us.
 
-wait(LockId, Mode, Pri, Id, Options) :-
-    deadline_option(DOption, Options),
-    assertz(waiting(LockId, Mode, Pri, Id)),
+acquire(LockId, Mode, Pri, Id, DOption) :-
+    with_mutex(LockId, start_or_queue(LockId, Mode, Pri, Id, State)),
+    (   State == started
+    ->  true
+    ;   wait(LockId, Id, DOption)
+    ).
+
+start_or_queue(LockId, Mode, Pri, Id, State) :-
+    (   may_start(LockId, Mode, Pri)
+    ->  asserta(access(LockId, Mode, Id)),
+	State = started
+    ;   assertz(waiting(LockId, Mode, Pri, Id)),
+	State = queued
+    ).
+
+may_start(LockId, Mode, Pri) :-
+    \+ ( waiting(LockId, _, WPri, _),
+	 WPri > Pri
+       ),
+    compatible(LockId, Mode).
+
+%!  compatible(+LockId, +Mode) is semidet.
+%
+%   True when the current holders of the lock allow for access in Mode.
+
+compatible(LockId, read) :-
+    \+ access(LockId, write, _).
+compatible(LockId, write) :-
+    \+ access(LockId, _, _).
+
+%!  wait(+LockId, +Id, +DeadlineOption) is det.
+%
+%   Wait until wakeup/1 gives us the lock.  If we time out we may still
+%   have been given the lock just now.  In that case we simply use it.
+
+wait(LockId, Id, DOption) :-
     (   thread_wait(\+ waiting(LockId, _, _, Id),
 		    [ wait_preds([waiting/4])
 		    | DOption
 		    ])
     ->  true
-    ;   retractall(waiting(LockId, _, _, Id)),
-	throw(time_limit_exceeded(rwlock))
+    ;   access(LockId, _, Id)
+    ->  true
+    ;   throw(time_limit_exceeded(rwlock))
     ).
 
 deadline_option([deadline(Time)], Options) :-
@@ -156,17 +182,33 @@ deadline_option([deadline(Time)], Options) :-
     !.
 deadline_option([], _).
 
+%!  completed(+LockId, +Id) is det.
+%
+%   Id no longer needs the lock, either because its goal completed or
+%   because it gave up waiting. In the latter case it may have blocked
+%   others that have lower priority, so we must call wakeup/1 as well.
+
 completed(LockId, Id) :-
+    retractall(waiting(LockId, _, _, Id)),
     retractall(access(LockId, _, Id)),
-    with_mutex(LockId, wakeup(LockId)).
+    wakeup(LockId).
+
+%!  wakeup(+LockId) is det.
+%
+%   Give the lock to the waiting threads that may start, by priority and
+%   then order of arrival. This is either a single writer or one or more
+%   readers. We must register them as holder  here: if this is left to
+%   the thread we wake, others can get the lock before it does so.
 
 wakeup(LockId) :-
     findall(t(Mode,Pri,Id), waiting(LockId, Mode, Pri, Id), Triples),
-    sort(2, >=, Triples, Sorted),
-    member(t(Mode,Pri,Id), Sorted),
-    (   Mode == write
-    ->  \+ access(LockId, _, _)
-    ;   \+ access(LockId, _, _)
-    ), !,
-    retractall(waiting(LockId, _, _, Id)).
-wakeup(_).
+    sort(2, @>=, Triples, Sorted),
+    grant(Sorted, LockId).
+
+grant([t(Mode,_,Id)|T], LockId) :-
+    compatible(LockId, Mode),
+    !,
+    asserta(access(LockId, Mode, Id)),
+    retractall(waiting(LockId, _, _, Id)),
+    grant(T, LockId).
+grant(_, _).

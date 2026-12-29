@@ -38,6 +38,8 @@
 :- use_module(library(debug)).
 :- use_module(library(rwlocks)).
 :- use_module(library(apply)).
+:- use_module(library(aggregate)).
+:- use_module(library(lists)).
 
 % Declare dynamic predicates for thread safety
 :- thread_local
@@ -167,5 +169,133 @@ test(write_blocks_reads, [setup(cleanup_thread_data), cleanup(cleanup_rwlock(tes
 
 test(invalid_mode, [throws(error(type_error(rwlock_mode, invalid), _))]) :-
     with_rwlock(test_lock, true, invalid).
+
+% Issue #1691.  A thread that had to wait for the lock was not registered
+% as holding it.
+
+test(waiter_holds_lock, [cleanup(cleanup_rwlock(test_lock))]) :-
+    message_queue_create(Queue),
+    holder(Queue, a, write, A),
+    queued(Queue, b, write, B),
+    release(A),
+    thread_get_message(Queue, entered(b)),
+    assertion(rwlocks:access(test_lock, write, _)),
+    catch(with_rwlock(test_lock, true, write, [timeout(0.05)]),
+          E, true),
+    assertion(E == time_limit_exceeded(rwlock)),
+    release(B),
+    join([A,B]),
+    message_queue_destroy(Queue).
+
+test(readers_start_together, [cleanup(cleanup_rwlock(test_lock))]) :-
+    message_queue_create(Queue),
+    holder(Queue, a, write, A),
+    queued(Queue, b, read, B),
+    queued(Queue, c, read, C),
+    release(A),
+    % Both must enter before either is released
+    get_entered(Queue, b),
+    get_entered(Queue, c),
+    maplist(release, [B,C]),
+    join([A,B,C]),
+    message_queue_destroy(Queue).
+
+% A writer that gives up must wake readers that wait only because the
+% writer has a higher priority.
+
+test(timeout_wakes_others, [cleanup(cleanup_rwlock(test_lock))]) :-
+    message_queue_create(Queue),
+    holder(Queue, a, read, A),
+    thread_create(catch(with_rwlock(test_lock, true, write, [timeout(0.5)]),
+                        time_limit_exceeded(rwlock), true), W),
+    wait_queued(1),
+    queued(Queue, b, read, B),
+    get_entered(Queue, b),
+    maplist(release, [A,B]),
+    join([A,B,W]),
+    message_queue_destroy(Queue).
+
+test(kill_waiter, [cleanup(cleanup_rwlock(test_lock))]) :-
+    message_queue_create(Queue),
+    holder(Queue, a, write, A),
+    thread_create(catch(with_rwlock(test_lock, true, write),
+                        stop, true), W),
+    wait_queued(1),
+    thread_signal(W, throw(stop)),
+    thread_join(W, Status),
+    assertion(Status == true),
+    assertion(\+ rwlocks:waiting(test_lock, _, _, _)),
+    release(A),
+    join([A]),
+    message_queue_destroy(Queue).
+
+test(stress, [Max-Count == 1-800, cleanup(cleanup_rwlock(test_lock))]) :-
+    State = state(0, 0, 0),             % Inside, Max inside, Count
+    message_queue_create(Queue),
+    thread_send_message(Queue, State),
+    findall(Id, ( between(1, 8, _),
+                  thread_create(forall(between(1, 100, _),
+                                       with_rwlock(test_lock,
+                                                   visit(Queue),
+                                                   write)),
+                                Id)
+                ), Ids),
+    join(Ids),
+    thread_get_message(Queue, state(_, Max, Count)),
+    message_queue_destroy(Queue).
+
+%   visit(+Queue) maintains the number of threads that are inside.
+
+visit(Queue) :-
+    thread_get_message(Queue, state(In0, Max0, Count0)),
+    In is In0+1,
+    Max is max(Max0, In),
+    Count is Count0+1,
+    thread_send_message(Queue, state(In, Max, Count)),
+    sleep(0),
+    thread_get_message(Queue, state(In1, Max1, Count1)),
+    In2 is In1-1,
+    thread_send_message(Queue, state(In2, Max1, Count1)).
+
+%   holder(+Queue, +Name, +Mode, -Thread) creates a thread that holds the
+%   lock until release/1.  queued/4 does the same for a thread that must
+%   wait and returns after it is queued.
+
+holder(Queue, Name, Mode, Thread) :-
+    hold(Queue, Name, Mode, Thread),
+    get_entered(Queue, Name).
+
+queued(Queue, Name, Mode, Thread) :-
+    aggregate_all(count, rwlocks:waiting(test_lock, _, _, _), Count0),
+    hold(Queue, Name, Mode, Thread),
+    Count is Count0+1,
+    wait_queued(Count).
+
+hold(Queue, Name, Mode, Thread) :-
+    thread_create(
+        with_rwlock(test_lock,
+                    ( thread_send_message(Queue, entered(Name)),
+                      thread_get_message(release)
+                    ), Mode), Thread).
+
+release(Thread) :-
+    thread_send_message(Thread, release).
+
+get_entered(Queue, Name) :-
+    thread_get_message(Queue, entered(Name), [timeout(10)]).
+
+wait_queued(Count) :-
+    thread_wait(aggregate_all(count, rwlocks:waiting(test_lock, _, _, _),
+                              Count),
+                [ timeout(10),
+                  module(rwlocks),
+                  wait_preds([waiting/4])
+                ]).
+
+join(Threads) :-
+    forall(member(Id, Threads),
+           ( thread_join(Id, Status),
+             assertion(Status == true)
+           )).
 
 :- end_tests(rwlocks).
