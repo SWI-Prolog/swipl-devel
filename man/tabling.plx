@@ -1423,7 +1423,18 @@ that the goals produce the same answers.  The search starts with the
 predicates that are already tabled, so it can also be used to find
 predicates whose tabling is not needed.  The result includes statistics
 on the number of call variants per argument, which reveals arguments
-that cause many tables, such as accumulators.  Loops that run through
+that cause many tables, such as accumulators.
+
+Tabling may also be needed without recursion.  A predicate that produces
+the same answer many times causes everything that follows the call to run
+again for each duplicate, even if the predicate is called only once.
+This is typical for joins, e.g., \exam{c(X,Y) :- d(X,Z), d(Z,Y)}.  The
+learner reports such predicates and tries to table them.  As the number
+of duplicates typically grows faster than the data, a small data set used
+for learning should have about the same number of facts for each constant
+as the real data.
+
+Loops that run through
 findall/3, aggregate_all/3 or a predicate defined in C are reported
 separately and their predicates are not tabled (see shift/1).  If the
 first configuration fails, the search continues from the original

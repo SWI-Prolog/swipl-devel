@@ -76,6 +76,8 @@ load_data :-
     use_module(LearnTC, []),
     data_file('learn_barrier.pl', LearnBarrier),
     use_module(LearnBarrier, []),
+    data_file('learn_dup.pl', LearnDup),
+    use_module(LearnDup, []),
     use_module(library(dialect/xsb), []),
     data_file('xsb_modes.P', XSBModes),
     current_prolog_flag(verbose, Verbose),
@@ -225,6 +227,58 @@ test(learn_fallback, [Selected, Moves, Config] ==
     findall(M, (member(Run, R.runs), M = Run.move), Moves),
     Config = R.config.
 
+test(learn_duplicates, Dupl == [p/2-8000/400]) :-
+    auto_table_learn(learn_dup:p(_,_), R,
+                     [modules([learn_dup]), time_limit(10), search(false)]),
+    findall(PI-A/D,
+            ( member(P, R.duplicates),
+              _:PI = P.pi, A = P.answers, D = P.distinct
+            ), Dupl).
+test(learn_unique, [Dupl, Moves, Config] == [[], [initial], []]) :-
+    auto_table_learn(learn_dup:u(_,_), R,
+                     [modules([learn_dup]), time_limit(10)]),
+    Dupl = R.duplicates,
+    findall(M, (member(Run, R.runs), M = Run.move), Moves),
+    Config = R.config.
+test(learn_reuse, [Move, Status, Tabled, Restored] ==
+                  [reuse, ok, [p/2,q/2], []]) :-
+    % Without tabling, r/2 has over 1G (duplicate) answers.  Tabling must be
+    % learned from an incomplete run.
+    auto_table_learn(learn_dup:r(_,_), R,
+                     [ modules([learn_dup]),
+                       inference_limit(3 000 000),
+                       max_runs(1),
+                       time_limit(60)
+                     ]),
+    R.runs = [Run|_],
+    Move = Run.move,
+    Status = Run.status,
+    findall(PI, ( member(PI, [p/2,q/2]),
+                  memberchk((learn_dup:PI)-_, R.config)
+                ), Tabled),
+    tabled_in(learn_dup, Restored).
+test(sketch_small, [Count, Same] == [3, true]) :-
+    sketch([a, f(_), 1, f(_), a], S1),
+    sketch([1, f(_), a], S2),
+    prolog_auto_table:sketch_count(S1, Count),
+    same(S1, S2, Same).
+test(sketch_large, [Close, Same, Differ] == [true, true, false]) :-
+    numlist(1, 20 000, L1),
+    reverse(L1, L2),
+    numlist(5 000, 25 000, L3),
+    maplist(sketch, [L1,L2,L3], [S1,S2,S3]),
+    prolog_auto_table:sketch_count(S1, Count),
+    (   Count > 15 000, Count < 25 000 -> Close = true ; Close = Count ),
+    same(S1, S2, Same),
+    same(S1, S3, Differ).
+test(sketch_special, [Count, Same] == [2, true]) :-
+    Cyclic = f(Cyclic),
+    put_attr(X, test_auto_table, a),
+    sketch([Cyclic, g(X), Cyclic], S1),
+    sketch([g(X), Cyclic], S2),
+    prolog_auto_table:sketch_count(S1, Count),
+    same(S1, S2, Same).
+
 test(learn_search, [Config, Restored] ==
                     [[(learn_tc:tc/2)-subsumptive], [u/1,v/1]]) :-
     auto_table_learn(learn_tc:q, R,
@@ -249,3 +303,13 @@ test(learn_apply, [Directives, Tabled] ==
     table(learn_tc:v/1).
 
 :- end_tests(auto_table).
+
+sketch(Terms, Sketch) :-
+    prolog_auto_table:new_sketch(1000, Sketch),
+    forall(member(T, Terms), prolog_auto_table:sketch_add(Sketch, T)).
+
+same(S1, S2, Same) :-
+    (   prolog_auto_table:same_sketch(S1, S2)
+    ->  Same = true
+    ;   Same = false
+    ).

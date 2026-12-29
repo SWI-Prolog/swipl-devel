@@ -51,12 +51,13 @@
 :- use_module(library(assoc), [list_to_assoc/2, get_assoc/3]).
 :- use_module(library(lists), [member/2, append/3, append/2, sum_list/2,
                                last/2, subtract/3, reverse/2, min_member/2,
-                               selectchk/3]).
+                               selectchk/3, list_to_set/2]).
 :- use_module(library(prolog_code), [comma_list/2]).
 :- use_module(library(wfs), [call_delays/2]).
 :- use_module(library(pairs), [pairs_keys_values/3, pairs_keys/2,
                                pairs_values/2, group_pairs_by_key/2]).
 :- use_module(library(aggregate), [aggregate_all/3]).
+:- autoload(library(terms), [term_factorized/3]).
 :- autoload(library(prolog_xref),
             [xref_source/2, xref_mode/3, xref_current_source/1,
              xref_clean/1]).
@@ -801,13 +802,18 @@ bfs_next(Path, W, Q0-V0, Q-V) :-
 %       1,000.
 %     - hot(+Count)
 %       Report statistics for the Count predicates with the most call
-%       variants.  Default 10.
+%       variants and for the Count predicates with the most duplicate
+%       answers.  Default 10.
 %     - search(+Bool)
 %       If `true` (default), run the second phase (see below).
 %     - objective(+Objective)
 %       What to optimise in the second phase.  One of `time` (CPU
-%       time), `memory` (table space) or `balanced` (default, the sum
-%       of both relative to the initial configuration).
+%       time), `memory` (table space) or `balanced` (default).  The
+%       latter minimises the product of the CPU time and the memory
+%       used by the program including its tables.  This implies that
+%       tables that are small compared to the program are accepted if
+%       they save time, while tables that double the memory usage must
+%       make the program at least twice as fast.
 %     - max_runs(+Count)
 %       Maximum number of configurations to try.  Default 50.
 %     - modes(+Modes)
@@ -819,21 +825,52 @@ bfs_next(Path, W, Q0-V0, Q-V) :-
 %     - output(+File)
 %       Write the table directives for the best configuration to File.
 %
-%   The second phase searches for the best configuration, a mapping
-%   from predicates to `variant`, `subsumptive` or not tabled.  It
-%   starts with the predicates that were already tabled plus the
-%   selected predicates of the first phase.  Each configuration is
-%   evaluated by running Goals with fresh tables, measuring CPU time
-%   and table space.  A configuration is rejected if a goal does not
-%   complete or produces different answers than the initial
-%   configuration.  If the initial configuration fails, e.g., because
-%   a cut prunes a call to an incomplete table, the search starts from
-%   the original tabling.  If that fails too, the best configuration is
-%   the original tabling.  The search moves are: untable all tabled
+%   The second phase searches for the best configuration, a mapping from
+%   predicates to `variant`, `subsumptive` or not tabled.  It starts
+%   with the predicates that were already tabled plus the selected
+%   predicates of the first phase.  If a goal exceeded its limits in the
+%   first phase, the predicates that produce many duplicate answers or
+%   are often called with the same arguments are tabled and the first
+%   phase is repeated to observe more of the computation, up to 10
+%   times.  In this case the search starts with these predicates tabled
+%   as well.  Each configuration is evaluated by running Goals with
+%   fresh tables, measuring CPU time and table space.  A configuration
+%   is rejected if a goal does not complete or produces different
+%   answers than the initial configuration.  If a goal has more than
+%   100,000 distinct answers only a sample of the answers is compared.
+%   If the initial configuration fails, e.g., because a cut prunes a
+%   call to an incomplete table, the search starts from the original
+%   tabling.  If that fails too, it starts with the predicates tabled
+%   that produce many duplicate answers or are often called with the
+%   same arguments.  If no configuration works, the best configuration
+%   is the original tabling.  The search moves are: untable all tabled
 %   predicates that are not involved in any observed loop (if this
 %   fails, try halves), untable a single predicate, switch between
-%   variant and subsumptive tabling, and table a predicate that is
-%   often called with the same arguments.
+%   variant and subsumptive tabling, and table a predicate that produces
+%   many duplicate answers or is often called with the same arguments.
+%
+%   A predicate that produces duplicate answers for the same call may
+%   cause a lot of work, even if it is called only once: everything
+%   that follows the call runs again for each duplicate.  This is
+%   typical for joins that project away a variable, as in the example
+%   below, where c/2 has a duplicate for each additional Z that
+%   connects X to Y.
+%
+%   ```
+%   a(X,Y) :- c(X,Z), d(Z,Y).
+%   c(X,Y) :- d(X,Z), d(Z,Y).
+%   ```
+%
+%   The number of duplicates typically grows faster than the size of
+%   the data, while the size of the table is limited by the number of
+%   distinct answers.  This implies that tabling may not pay off for a
+%   small data set, while it is crucial for a large one.  When using a
+%   small data set for learning, make sure it has about the same
+%   number of facts for each constant as the real data, i.e., reduce
+%   the number of constants as well as the number of facts.
+%
+%   The number of variants and distinct answers are exact up to 1,000
+%   and an estimate above that.
 %
 %   Result is a dict with the keys below.
 %
@@ -852,19 +889,28 @@ bfs_next(Path, W, Q0-V0, Q-V) :-
 %       List of dicts with statistics for each predicate that is
 %       involved in a loop.  Keys are `pi`, `calls`, `variants`,
 %       `args` (number of distinct values per argument), `tabled`
-%       (whether the predicate was already tabled) and `loops` (number
-%       of loop detections).
+%       (whether the predicate was already tabled), `loops` (number
+%       of loop detections), `answers` (number of answers) and
+%       `distinct` (number of answers without the duplicates for the
+%       same call).
 %     - goals
 %       List of `Goal-Status`, where `Status` is the result of running
 %       the goal: `true`, `false`, `time_limit_exceeded`,
 %       `inference_limit_exceeded` or an error.
 %     - hot
 %       Statistics for the predicates with the most call variants.
+%     - duplicates
+%       Statistics for the predicates that produce the most duplicate
+%       answers for the same call.
 %     - config
 %       The best configuration found by the second phase, a list of
 %       `PI-Mode`, where `Mode` is `variant` or `subsumptive`.
 %     - runs
 %       List of dicts describing each configuration that was tried.
+%       The first is called `initial`, `original` (original tabling)
+%       or `reuse` (initial and the predicates tabled because they
+%       produce duplicate answers or are often called with the same
+%       arguments).
 %     - directives
 %       List of table directives for the best configuration.
 
@@ -880,12 +926,15 @@ auto_table_learn(M:Goals0, Result, Options) :-
     goal_list(Goals0, M, Goals),
     candidate_predicates(Options, Candidates),
     original_tabling(Candidates, Original, Fixed),
-    discover(Goals, Candidates, Discovery, Options),
-    learned_selection(Discovery, Selected),
-    Result0 = Discovery.put(selected, Selected),
+    discover(Goals, Candidates, Discovery0, Options),
     (   option(search(true), Options, true)
-    ->  search(Goals, Result0, Original, Fixed, Result, Options)
-    ;   Result = Result0
+    ->  discover_incomplete(Goals, Candidates, Original,
+                            Discovery0, Discovery, Extra, Options),
+        learned_selection(Discovery, Selected),
+        Result0 = Discovery.put(selected, Selected),
+        search(Goals, Result0, Extra, Original, Fixed, Result, Options)
+    ;   learned_selection(Discovery0, Selected),
+        Result = Discovery0.put(selected, Selected)
     ).
 
 goal_list(Var, _, _) :-
@@ -977,16 +1026,187 @@ discover(Goals, Candidates, Discovery, Options) :-
     loop_predicates(LoopList, Candidates, FinalState, Preds),
     option(hot(NHot), Options, 10),
     hot_predicates(FinalState, NHot, Hot),
+    duplicate_predicates(FinalState, NHot, Duplicates),
+    free_slots(FinalState),
     pairs_keys_values(GoalStatus, Goals, Statuses),
     Discovery = learned{loops:LoopList, barrier_loops:BarrierList,
-                        predicates:Preds, hot:Hot, goals:GoalStatus}.
+                        predicates:Preds, hot:Hot,
+                        duplicates:Duplicates, goals:GoalStatus}.
 
-new_slot(PI, slot(PI, 0, 0, Trie, ArgTries)) :-
+%!  discover_incomplete(+Goals, +Candidates, +Original, +Discovery0,
+%!                      -Discovery, -Extra, +Options) is det.
+%
+%   If running a goal exceeded its limits, we only observed the start
+%   of the computation.  Table the predicates for which we already
+%   know that they produce many duplicate answers or are often called
+%   with the same arguments and observe the goals again.  As this
+%   avoids repeated work we get further and may find more such
+%   predicates.  Repeat this until the goals complete or we find no
+%   more predicates.  Extra is the list of predicates that we tabled
+%   and Discovery combines all observations.
+
+discover_incomplete(Goals, Candidates, Original, Discovery0, Discovery,
+                    Extra, Options) :-
+    incomplete(Discovery0),
+    reusable_predicates(Discovery0, [_|_]),
+    !,
+    State = search(Original, [], Options),
+    setup_call_cleanup(
+        true,
+        discover_rounds(10, Goals, Candidates, State,
+                        Discovery0, Discovery1, [], Extra, Options),
+        restore_tabling(Original, State)),
+    maplist(update_tabled, Discovery1.predicates, Preds),
+    maplist(update_tabled, Discovery1.duplicates, Duplicates),
+    Discovery = Discovery1.put(#{predicates:Preds, duplicates:Duplicates}).
+discover_incomplete(_, _, _, Discovery, Discovery, [], _).
+
+discover_rounds(Rounds, Goals, Candidates, State, Discovery0, Discovery,
+                Extra0, Extra, Options) :-
+    Rounds > 0,
+    reusable_predicates(Discovery0, New0),
+    subtract(New0, Extra0, New),
+    New \== [],
+    append(Extra0, New, Extra1),
+    print_message(silent, auto_table(discover(Extra1))),
+    original_config(State, OrigConfig),
+    foldl(add_variant_tabling, Extra1, OrigConfig, Config),
+    catch(apply_config(Config, State), error(_,_), fail),
+    discover(Goals, Candidates, Discovery1, Options),
+    \+ ( member(_-Status, Discovery1.goals),
+         \+ normal_status(Status)
+       ),
+    !,
+    merge_discovery(Discovery0, Discovery1, Discovery2),
+    (   incomplete(Discovery1)
+    ->  Rounds1 is Rounds-1,
+        discover_rounds(Rounds1, Goals, Candidates, State,
+                        Discovery2, Discovery, Extra1, Extra, Options)
+    ;   Discovery = Discovery2,
+        Extra = Extra1
+    ).
+discover_rounds(_, _, _, _, Discovery, Discovery, Extra, Extra, _).
+
+add_variant_tabling(PI, Config0, Config) :-
+    (   memberchk(PI-_, Config0)
+    ->  Config = Config0
+    ;   sort([PI-variant|Config0], Config)
+    ).
+
+incomplete(Discovery) :-
+    member(_-Status, Discovery.goals),
+    limit_status(Status),
+    !.
+
+limit_status(Status) :-
+    Status == time_limit_exceeded,
+    !.
+limit_status(Status) :-
+    Status == inference_limit_exceeded.
+
+normal_status(true) :- !.
+normal_status(false) :- !.
+normal_status(Status) :-
+    limit_status(Status).
+
+%!  reusable_predicates(+Discovery, -PIs) is det.
+%
+%   PIs are the predicates that are not tabled for which tabling is
+%   likely to avoid work because they produce many duplicate answers
+%   or are often called with the same arguments.  The most promising
+%   predicates come first.  Predicates in a loop through a barrier are
+%   excluded as tabling these raises an error.
+
+reusable_predicates(Discovery, PIs) :-
+    pairs_keys(Discovery.barrier_loops, BarrierLoops),
+    append(BarrierLoops, Blocked),
+    findall(PI,
+            ( (   member(P, Discovery.duplicates)
+              ;   member(P, Discovery.hot),
+                  P.calls >= 2*P.variants
+              ),
+              P.tabled == false,
+              PI = P.pi,
+              \+ memberchk(PI, Blocked)
+            ), PIs0),
+    list_to_set(PIs0, PIs).
+
+%!  merge_discovery(+Discovery0, +Discovery1, -Discovery) is det.
+%
+%   Add the observations of Discovery1, which was made with more
+%   predicates tabled, to those of Discovery0.  Tabled predicates do
+%   not produce duplicates.  So, we keep the statistics that show most
+%   duplicates.
+
+merge_discovery(D0, D1, D) :-
+    append(D0.loops, D1.loops, Loops0),
+    sort(Loops0, Loops),
+    append(D0.barrier_loops, D1.barrier_loops, BarrierLoops0),
+    sort(BarrierLoops0, BarrierLoops),
+    merge_stats(D0.predicates, D1.predicates, Preds),
+    merge_stats(D0.hot, D1.hot, Hot),
+    append(D0.duplicates, D1.duplicates, Dupl0),
+    findall(Count-P,
+            ( member(P, Dupl0),
+              Count is P.answers-P.distinct
+            ), Keyed),
+    length(Keyed, Len),
+    top_values(Len, Keyed, Dupl1),
+    merge_stats(Dupl1, [], Dupl),
+    D = D0.put(#{loops:Loops, barrier_loops:BarrierLoops,
+                 predicates:Preds, hot:Hot, duplicates:Dupl}).
+
+merge_stats(Stats0, Stats1, Stats) :-
+    append(Stats0, Stats1, All),
+    foldl(add_stats, All, [], Rev),
+    reverse(Rev, Stats).
+
+add_stats(P, Seen, Seen) :-
+    member(P0, Seen),
+    P0.pi == P.pi,
+    !.
+add_stats(P, Seen, [P|Seen]).
+
+update_tabled(P0, P) :-
+    (   tabled(P0.pi) -> Tabled = true ; Tabled = false ),
+    P = P0.put(tabled, Tabled).
+
+%!  new_slot(+PI, -Slot) is det.
+%
+%   Slot is a term slot(PI, Calls, Loops, Variants, ArgVariants,
+%   Answers, Distinct, Single) that holds the statistics for PI.
+%   Variants, the arguments of ArgVariants and Distinct are sketches (see
+%   new_sketch/2) of the call variants, the values of each argument
+%   and the answers.  The latter are combined with the call that
+%   produced them.  Single is the number of calls that produced exactly
+%   one answer, which are not added to Distinct.  Answers minus Single
+%   and the size of Distinct is the number of duplicate answers within
+%   the individual calls.
+
+new_slot(PI, slot(PI, 0, 0, Variants, ArgVariants, 0, Distinct, 0)) :-
     PI = _:_/Arity,
-    trie_new(Trie),
-    length(ArgTries0, Arity),
-    maplist(trie_new, ArgTries0),
-    ArgTries =.. [args|ArgTries0].
+    sample_size(Max),
+    new_sketch(Max, Variants),
+    length(ArgVariants0, Arity),
+    maplist(new_sketch(Max), ArgVariants0),
+    ArgVariants =.. [args|ArgVariants0],
+    new_sketch(Max, Distinct).
+
+free_slots(State) :-
+    State =.. [_|Slots],
+    maplist(free_slot, Slots).
+
+free_slot(slot(_, _, _, Variants, ArgVariants, _, Distinct, _)) :-
+    ArgVariants =.. [_|ArgSketches],
+    maplist(free_sketch, [Variants,Distinct|ArgSketches]).
+
+%!  sample_size(-Count) is det.
+%
+%   Number of distinct calls and answers we keep for each predicate
+%   while observing the program.  If there are more, their number is
+%   estimated with a typical error of about 4%.
+
+sample_size(1000).
 
 wrap_candidates([], _).
 wrap_candidates([PI|PIs], I) :-
@@ -1021,7 +1241,7 @@ observe_call(I, Head, Wrapped) :-
     nb_getval(auto_table_learn,
               ctx(State, Loops, BarrierLoops, MaxDepth, AncDepth)),
     arg(I, State, Slot),
-    count_call(Slot, Head),
+    count_call(Slot, Head, Call),
     (   nb_current(auto_table_stack, Stack)
     ->  true
     ;   Stack = []
@@ -1038,39 +1258,76 @@ observe_call(I, Head, Wrapped) :-
         ),
         (   arg(1, Slot, PI),
             tabled(PI)
-        ->  call_observed(Depth, I, Head, Stack, Wrapped)
+        ->  call_observed(Depth, I, Call, Head, Stack, Wrapped)
         ;   fail
         )
     ;   Depth >= MaxDepth
     ->  deep_loop(Stack, I, State, Loops),
         fail
-    ;   call_observed(Depth, I, Head, Stack, Wrapped)
+    ;   call_observed(Depth, I, Call, Head, Stack, Wrapped)
     ).
 
-call_observed(Depth, I, Head, Stack, Wrapped) :-
+call_observed(Depth, I, Call, Head, Stack, Wrapped) :-
     Depth1 is Depth+1,
     copy_term(Head, Copy),
     prolog_current_frame(Frame),
     b_setval(auto_table_stack, s(Depth1, I, Copy, Stack, Frame)),
+    CallState = call(Call, false),
+    prolog_current_choice(Choice0),
     call(Wrapped),
-    b_setval(auto_table_stack, Stack).
+    prolog_current_choice(Choice),
+    b_setval(auto_table_stack, Stack),
+    (   Choice == Choice0,
+        arg(2, CallState, false)
+    ->  count_single_answer(I)
+    ;   nb_setarg(2, CallState, true),
+        count_answer(I, Call, Head)
+    ).
 
-count_call(Slot, Head) :-
+%!  count_answer(+Index, +Call, +Answer) is det.
+%!  count_single_answer(+Index) is det.
+%
+%   Count an answer for the Call-th call to the predicate Index.  The
+%   second is used if this is the only answer for this call, which
+%   implies there is no need to remember it.  We must get the slot from
+%   the global variable: if Wrapped was suspended we run in a copy of
+%   the environment.
+
+count_answer(I, Call, Answer) :-
+    count_slot(I, 6, Slot),
+    arg(7, Slot, Distinct),
+    sketch_add(Distinct, Call-Answer).
+
+count_single_answer(I) :-
+    count_slot(I, 6, Slot),
+    slot_increment(8, Slot).
+
+count_slot(I, Arg, Slot) :-
+    nb_getval(auto_table_learn, ctx(State, _, _, _, _)),
+    arg(I, State, Slot),
+    slot_increment(Arg, Slot).
+
+slot_increment(Arg, Slot) :-
+    arg(Arg, Slot, C0),
+    C is C0+1,
+    nb_setarg(Arg, Slot, C).
+
+count_call(Slot, Head, C) :-
     arg(2, Slot, C0),
     C is C0+1,
     nb_setarg(2, Slot, C),
-    arg(4, Slot, Trie),
-    insert_variant(Trie, Head),
-    arg(5, Slot, ArgTries),
-    forall(( compound(ArgTries),
-             arg(AI, ArgTries, ArgTrie)
+    arg(4, Slot, Variants),
+    sketch_add(Variants, Head),
+    arg(5, Slot, ArgVariants),
+    forall(( compound(ArgVariants),
+             arg(AI, ArgVariants, ArgSketch)
            ),
            ( arg(AI, Head, A),
-             insert_variant(ArgTrie, A)
+             sketch_add(ArgSketch, A)
            )).
 
 insert_variant(Trie, Term) :-
-    (   catch(trie_insert(Trie, Term), _, true)
+    (   catch(trie_insert(Trie, Term), error(_,_), true)
     ->  true
     ;   true
     ).
@@ -1290,18 +1547,54 @@ hot_predicates(State, N, Hot) :-
     State =.. [_|Slots],
     findall(V-Slot,
             ( member(Slot, Slots),
-              arg(4, Slot, Trie),
-              trie_count(Trie, V),
+              arg(4, Slot, Variants),
+              sketch_count(Variants, V),
               V > 0
             ), Pairs),
+    top_values(N, Pairs, TopSlots),
+    maplist(slot_stats, TopSlots, Hot).
+
+%!  duplicate_predicates(+State, +N, -Duplicates) is det.
+%
+%   Duplicates is a list of statistics dicts for the N predicates that
+%   produce the most duplicate answers for the same call.  Everything
+%   that follows the call runs again for each duplicate.  Tabling the
+%   predicate avoids this, also if it is called only once.  Predicates
+%   with few duplicates, both absolute and relative to the number of
+%   answers, are ignored.
+
+duplicate_predicates(State, N, Duplicates) :-
+    State =.. [_|Slots],
+    findall(Count-Slot,
+            ( member(Slot, Slots),
+              arg(6, Slot, Answers),
+              slot_distinct(Slot, Distinct),
+              Count is Answers-Distinct,
+              Count >= 100,
+              Answers >= 1.25*Distinct
+            ), Pairs),
+    top_values(N, Pairs, TopSlots),
+    maplist(slot_stats, TopSlots, Duplicates).
+
+slot_distinct(Slot, Distinct) :-
+    arg(6, Slot, Answers),
+    arg(7, Slot, Sketch),
+    arg(8, Slot, Single),
+    sketch_count(Sketch, Count),
+    Distinct is min(Answers, Single+Count).
+
+%!  top_values(+N, +Pairs, -Values) is det.
+%
+%   Values are the values of the (at most) N Pairs with the highest key.
+
+top_values(N, Pairs, Values) :-
     keysort(Pairs, Sorted),
     reverse(Sorted, Desc),
     length(Desc, Len),
     Take is min(N, Len),
     length(Top, Take),
     append(Top, _, Desc),
-    pairs_values(Top, TopSlots),
-    maplist(slot_stats, TopSlots, Hot).
+    pairs_values(Top, Values).
 
 pred_stats(State, PI, Stats) :-
     State =.. [_|Slots],
@@ -1311,22 +1604,149 @@ pred_stats(State, PI, Stats) :-
     slot_stats(Slot, Stats).
 
 slot_stats(Slot, Stats) :-
-    Slot = slot(PI, Calls, LoopCount, Trie, ArgTries),
-    trie_count(Trie, Variants),
-    (   compound(ArgTries)
-    ->  ArgTries =.. [_|ArgTrieList]
-    ;   ArgTrieList = []
+    Slot = slot(PI, Calls, LoopCount, VariantSketch, ArgSketches,
+                Answers, _, _),
+    sketch_count(VariantSketch, Variants0),
+    Variants is min(Calls, Variants0),
+    (   compound(ArgSketches)
+    ->  ArgSketches =.. [_|ArgSketchList]
+    ;   ArgSketchList = []
     ),
-    maplist(trie_count, ArgTrieList, ArgCounts),
+    maplist(sketch_count, ArgSketchList, ArgCounts),
+    slot_distinct(Slot, Distinct),
     (   tabled(PI) -> Tabled = true ; Tabled = false ),
     Stats = pred{pi:PI, calls:Calls, variants:Variants, args:ArgCounts,
-                 tabled:Tabled, loops:LoopCount}.
+                 tabled:Tabled, loops:LoopCount,
+                 answers:Answers, distinct:Distinct}.
+
+
+		 /*******************************
+		 *           SKETCHES           *
+		 *******************************/
+
+%!  new_sketch(+Max, -Sketch) is det.
+%
+%   A sketch represents a set of terms (modulo variable renaming) in
+%   bounded memory.  It is a term sketch(Level, Count, Max, Trie),
+%   where Trie holds the Count members of the set for which the low
+%   Level bits of the hash are zero.  Level is the smallest value for
+%   which Count is at most Max.  So, the sketch is exact for sets up to
+%   Max terms and holds a sample that depends only on the set, i.e.,
+%   not on the order in which the terms are added, for larger sets.
+
+new_sketch(Max, sketch(0, 0, Max, Trie)) :-
+    trie_new(Trie).
+
+%!  sketch_add(!Sketch, +Term) is det.
+%
+%   Add Term to the set.  Terms that cannot be stored in a trie, i.e.,
+%   cyclic terms and terms with attributed variables, are translated.
+%   Note that we may only catch errors here: this may be interrupted
+%   by the time limit.
+
+sketch_add(Sketch, Term) :-
+    catch(sketch_add_(Sketch, Term), error(_,_),
+          sketch_add_translated(Sketch, Term)).
+
+sketch_add_translated(Sketch, Term) :-
+    copy_term(Term, Copy, Constraints),
+    term_factorized(Copy-Constraints, Skeleton, Substitution),
+    catch(sketch_add_(Sketch, '$translated'(Skeleton, Substitution)),
+          error(_,_), true).
+
+sketch_add_(Sketch, Term) :-
+    Sketch = sketch(Level, Count0, Max, Trie),
+    in_sample(Level, Term),
+    sketch_key(Term, Key),
+    trie_insert(Trie, Key),
+    !,
+    Count is Count0+1,
+    nb_setarg(2, Sketch, Count),
+    (   Count > Max
+    ->  sketch_next_level(Sketch)
+    ;   true
+    ).
+sketch_add_(_, _).
+
+%!  sketch_key(+Term, -Key) is det.
+%
+%   Key is the term we store for Term.  Large terms are represented by
+%   their hashes to limit the memory usage.
+
+sketch_key(Term, Key) :-
+    term_size(Term, Size),
+    (   Size =< 50
+    ->  Key = Term
+    ;   variant_hash(Term, Hash),
+        variant_sha1(Term, SHA1),
+        Key = '$large'(Hash, SHA1)
+    ).
+
+%!  in_sample(+Level, +TermOrKey) is semidet.
+%
+%   True if the low Level bits of the hash of a term are zero.  Yields
+%   the same result for a term and its key (see sketch_key/2).
+
+in_sample(0, _) :-
+    !.
+in_sample(Level, Term) :-
+    (   Term = '$large'(Hash, _),
+        integer(Hash)
+    ->  true
+    ;   variant_hash(Term, Hash)
+    ),
+    Hash /\ ((1<<Level)-1) =:= 0.
+
+sketch_next_level(Sketch) :-
+    Sketch = sketch(Level0, _, Max, Trie0),
+    Level is Level0+1,
+    trie_new(Trie),
+    forall(( trie_gen(Trie0, Term),
+             in_sample(Level, Term)
+           ),
+           trie_insert(Trie, Term)),
+    trie_count(Trie, Count),
+    nb_setarg(1, Sketch, Level),
+    nb_setarg(2, Sketch, Count),
+    nb_setarg(4, Sketch, Trie),
+    trie_destroy(Trie0),
+    (   Count > Max,
+        Level < 24                      % size of the hash
+    ->  sketch_next_level(Sketch)
+    ;   true
+    ).
 
 trie_count(Trie, Count) :-
     (   trie_property(Trie, value_count(Count))
     ->  true
     ;   Count = 0
     ).
+
+%!  sketch_count(+Sketch, -Count) is det.
+%
+%   Count is the (estimated) number of terms in the set.
+
+sketch_count(sketch(Level, Count0, _, _), Count) :-
+    Count is Count0<<Level.
+
+%!  free_sketch(!Sketch) is det.
+%
+%   Reclaim the memory of Sketch now instead of waiting for the atom
+%   garbage collector.
+
+free_sketch(sketch(_, _, _, Trie)) :-
+    trie_destroy(Trie).
+
+%!  same_sketch(+Sketch1, +Sketch2) is semidet.
+%
+%   True when both sketches, which must have the same maximum size,
+%   represent the same set.  If the sets are larger than this maximum
+%   we only compare a sample.
+
+same_sketch(sketch(Level, Count, Max, Trie1),
+            sketch(Level, Count, Max, Trie2)) :-
+    forall(trie_gen(Trie1, Term),
+           trie_lookup(Trie2, Term, _)).
 
 %!  learned_selection(+Discovery, -Selected) is det.
 %
@@ -1416,9 +1836,13 @@ extra_table_flag(incremental).
 extra_table_flag(shared).
 extra_table_flag(monotonic).
 
-%!  search(+Goals, +Result0, +Original, +Fixed, -Result, +Options)
+%!  search(+Goals, +Result0, +Extra, +Original, +Fixed, -Result,
+%!         +Options)
+%
+%   Extra is the list of predicates that had to be tabled to observe
+%   the goals within the limits (see discover_incomplete/7).
 
-search(Goals, Result0, Original, Fixed, Result, Options) :-
+search(Goals, Result0, Extra, Original, Fixed, Result, Options) :-
     option(apply(Apply), Options, false),
     pairs_keys_values(Original, OrigPIs, OrigStates),
     maplist(state_mode, OrigStates, OrigModes),
@@ -1431,11 +1855,11 @@ search(Goals, Result0, Original, Fixed, Result, Options) :-
     sort(Config0, Initial),
     State = search(Original, [], Options),
     (   Apply == true
-    ->  run_search(Goals, Initial, Result0, Fixed, State, Search),
+    ->  run_search(Goals, Initial, Extra, Result0, Fixed, State, Search),
         apply_config(Search.config, State)
     ;   setup_call_cleanup(
             true,
-            run_search(Goals, Initial, Result0, Fixed, State, Search),
+            run_search(Goals, Initial, Extra, Result0, Fixed, State, Search),
             restore_tabling(Original, State))
     ),
     directives(Search.config, Directives),
@@ -1454,44 +1878,89 @@ restore_tabling(Original, State) :-
     apply_config(Config, State),
     abolish_all_tables.
 
-%!  run_search(+Goals, +Initial, +Result0, +Fixed, +State, -Search)
+%!  run_search(+Goals, +Initial, +Extra, +Result0, +Fixed, +State,
+%!             -Search)
 %
-%   Hill climbing from the Initial configuration.
+%   Hill climbing from the first configuration that works (see
+%   start_configs/6).
 
-run_search(Goals, Initial, Result0, Fixed, State, Search) :-
+run_search(Goals, Initial, Extra, Result0, Fixed, State, Search) :-
     arg(3, State, Options),
-    limits(Options, Limits),
     option(max_runs(MaxRuns), Options, 50),
     option(objective(Objective), Options, balanced),
     must_be(oneof([time,memory,balanced]), Objective),
-    evaluate(Goals, Initial, initial, Limits, [], State, Run00),
-    (   Run00.status == ok
-    ->  Start = Initial,
-        Run0 = Run00,
-        Runs0 = [Run00]
-    ;   print_message(warning, auto_table(initial_failed(Run00.status))),
-        original_config(State, Original),
-        Original \== Initial,
-        evaluate(Goals, Original, original, Limits, [], State, Run01),
-        Run01.status == ok
-    ->  Start = Original,
-        Run0 = Run01,
-        Runs0 = [Run01, Run00]
-    ;   true
-    ),
-    (   nonvar(Start)
-    ->  Ref = Run0.answers,
-        Ctx = ctx(Goals, Ref, Run0, Objective, Fixed, Result0, State),
+    program_space(Base),
+    original_config(State, Original),
+    start_configs(Initial, Extra, Original, Result0, Configs),
+    start_run(Configs, Goals, State, [], Runs0, Start),
+    (   Start = start(Config, Run0, Ref)
+    ->  Ctx = ctx(Goals, Ref, Base, Objective, Fixed, Result0, State),
         length(Runs0, Used),
         Budget is MaxRuns-Used,
-        moves(Start, Ctx, Moves),
-        climb(Moves, Start, Run0, Ctx, Budget, Runs0, Best, Runs)
-    ;   original_config(State, Best),    % no configuration works
-        Runs = [Run00]
+        moves(Config, Ctx, Moves),
+        climb(Moves, Config, Run0, Ctx, Budget, Runs0, Best, Runs)
+    ;   Best = Original,                % no configuration works
+        Runs = Runs0
     ),
     reverse(Runs, RunsInOrder),
-    maplist(public_run, RunsInOrder, PublicRuns),
-    Search = #{config:Best, runs:PublicRuns}.
+    Search = #{config:Best, runs:RunsInOrder}.
+
+%!  start_configs(+Initial, +Extra, +Original, +Result0, -Configs) is det.
+%
+%   Configs is a list of `Move-Config` for the configurations from
+%   which we may start the search, in the order we try them.  If we
+%   needed to table the predicates Extra to observe the goals within
+%   the limits we start with these.  Otherwise, we only add the
+%   predicates for which tabling is likely to avoid work if the
+%   simpler configurations fail, e.g., due to a timeout.
+
+start_configs(Initial, Extra, Original, Result0, Configs) :-
+    (   Extra == []
+    ->  reusable_predicates(Result0, Reusable),
+        foldl(add_variant_tabling, Reusable, Initial, Extended),
+        Configs0 = [ initial-Initial, original-Original, reuse-Extended ]
+    ;   foldl(add_variant_tabling, Extra, Initial, Extended),
+        Configs0 = [ reuse-Extended, initial-Initial, original-Original ]
+    ),
+    foldl(add_config, Configs0, [], Rev),
+    reverse(Rev, Configs).
+
+add_config(_-Config, Configs, Configs) :-
+    memberchk(_-Config, Configs),
+    !.
+add_config(Pair, Configs, [Pair|Configs]).
+
+%!  start_run(+Configs, +Goals, +State, +Runs0, -Runs, -Start) is det.
+%
+%   Start is a term start(Config, Run, Answers) for the first of
+%   Configs that works or `none` if none works.
+
+start_run([], _, _, Runs, Runs, none).
+start_run([Move-Config|Configs], Goals, State, Runs0, Runs, Start) :-
+    arg(3, State, Options),
+    limits(Options, Limits),
+    evaluate(Goals, Config, Move, Limits, -, State, Run, Answers),
+    Runs1 = [Run|Runs0],
+    (   Run.status == ok
+    ->  Start = start(Config, Run, Answers),
+        Runs = Runs1
+    ;   print_message(warning,
+                      auto_table(start_failed(Move, Run.status))),
+        start_run(Configs, Goals, State, Runs1, Runs, Start)
+    ).
+
+%!  program_space(-Bytes) is det.
+%
+%   Bytes is the memory used by the program without tables.
+
+program_space(Bytes) :-
+    abolish_all_tables,
+    garbage_collect,
+    (   catch(statistics(heapused, Bytes0), error(_,_), fail),
+        Bytes0 > 0
+    ->  Bytes = Bytes0
+    ;   Bytes = 20 000 000
+    ).
 
 %!  original_config(+State, -Config) is det.
 %
@@ -1504,9 +1973,6 @@ original_config(State, Config) :-
     maplist(state_mode, States, Modes),
     pairs_keys_values(Config0, PIs, Modes),
     sort(Config0, Config).
-
-public_run(Run, Public) :-
-    del_dict(answers, Run, _, Public).
 
 %!  climb(+Moves, +Config, +Run, +Ctx, +Budget, +Runs0, -Best, -Runs)
 %
@@ -1522,15 +1988,16 @@ climb([Move|Moves], Config, Run, Ctx, Budget, Runs0, Best, Runs) :-
     apply_move(Move, Config, Config1),
     (   Config1 == Config
     ->  climb(Moves, Config, Run, Ctx, Budget, Runs0, Best, Runs)
-    ;   Ctx = ctx(Goals, Ref, Run0, Objective, _Fixed, _Result0, State),
+    ;   Ctx = ctx(Goals, Ref, Base, Objective, _Fixed, _Result0, State),
         arg(3, State, Options),
         limits(Options, Limits0),
         scale_limits(Limits0, Run, Limits),
-        evaluate(Goals, Config1, Move, Limits, Ref, State, Run1),
+        evaluate(Goals, Config1, Move, Limits, Ref, State, Run1, Answers),
+        free_answers(Answers),
         Budget1 is Budget-1,
         Runs1 = [Run1|Runs0],
         (   Run1.status == ok,
-            accept(Objective, Run1, Run, Run0)
+            accept(Objective, Run1, Run, Base)
         ->  moves(Config1, Ctx, NewMoves0),
             tried_moves(Runs1, Tried0),
             inverse_moves(Move, Config, Inverse),
@@ -1559,6 +2026,8 @@ tried(Tried, Move) :-
 %!  inverse_moves(+Move, +OldConfig, -Inverse) is det.
 %
 %   Moves that undo Move.  We do not try these after accepting Move.
+%   Tabling one of several predicates that were untabled together does
+%   not undo the move and may still pay off.
 
 inverse_moves(mode(PI, _), Config, [mode(PI, Old)]) :-
     memberchk(PI-Old, Config),
@@ -1566,38 +2035,44 @@ inverse_moves(mode(PI, _), Config, [mode(PI, Old)]) :-
 inverse_moves(untable(PI), Config, [table(PI, Old)]) :-
     memberchk(PI-Old, Config),
     !.
-inverse_moves(untable_all(PIs), Config, Inverse) :-
+inverse_moves(untable_all([PI]), Config, Inverse) :-
     !,
-    findall(table(PI, Old), (member(PI, PIs), memberchk(PI-Old, Config)),
-            Inverse).
+    inverse_moves(untable(PI), Config, Inverse).
 inverse_moves(table(PI, _), _, [untable(PI)]) :-
     !.
 inverse_moves(_, _, []).
 
-%!  accept(+Objective, +New, +Current, +Initial) is semidet.
+%!  accept(+Objective, +New, +Current, +Base) is semidet.
 %
 %   True if we accept New over Current.  This is the case if New is
-%   better or New is about as good and tables fewer predicates.
+%   better or New is about as good and either tables fewer predicates
+%   or tables the same number of predicates using less space.  Base is
+%   the memory used by the program without tables.
 
-accept(Objective, New, Cur, Init) :-
-    (   better(Objective, New, Cur, Init)
+accept(Objective, New, Cur, Base) :-
+    (   better(Objective, New, Cur, Base)
     ->  true
     ;   length(New.config, NN),
         length(Cur.config, NC),
-        NN < NC,
-        \+ worse(Objective, New, Cur, Init)
+        (   NN < NC
+        ->  true
+        ;   NN =:= NC,
+            Objective == balanced,
+            New.space < Cur.space*0.95
+        ),
+        \+ worse(Objective, New, Cur, Base)
     ).
 
 worse(time, New, Cur, _) :-
     New.time > Cur.time*1.05.
 worse(memory, New, Cur, _) :-
     New.space > Cur.space*1.05.
-worse(balanced, New, Cur, Init) :-
-    score(New, Init, SN),
-    score(Cur, Init, SC),
+worse(balanced, New, Cur, Base) :-
+    score(New, Base, SN),
+    score(Cur, Base, SC),
     SN > SC*1.05.
 
-%!  better(+Objective, +New, +Current, +Initial) is semidet.
+%!  better(+Objective, +New, +Current, +Base) is semidet.
 %
 %   True if New is better than Current.  Time measurements need to
 %   improve by at least 5% to compensate for noise.
@@ -1610,21 +2085,26 @@ better(memory, New, Cur, _) :-
     ;   New.space =:= Cur.space,
         New.time < Cur.time*0.95
     ).
-better(balanced, New, Cur, Init) :-
-    score(New, Init, SN),
-    score(Cur, Init, SC),
+better(balanced, New, Cur, Base) :-
+    score(New, Base, SN),
+    score(Cur, Base, SC),
     SN < SC*0.95.
 
-score(Run, Init, Score) :-
-    Score is (Run.time+0.001)/(Init.time+0.001) +
-             (Run.space+1000)/(Init.space+1000).
+%!  score(+Run, +Base, -Score) is det.
+%
+%   Score for the `balanced` objective: the product of the time and the
+%   memory used by the program including its tables.  The 10ms added to
+%   the time avoids that noise dominates short runs.
+
+score(Run, Base, Score) :-
+    Score is (Run.time+0.01)*(Run.space+Base).
 
 %!  moves(+Config, +Ctx, -Moves) is det.
 %
 %   Generate the moves for Config, in the order we try them.
 
 moves(Config, Ctx, Moves) :-
-    Ctx = ctx(_Goals, _Ref, _Run0, _Objective, _Fixed, Result0, State),
+    Ctx = ctx(_Goals, _Ref, _Base, _Objective, _Fixed, Result0, State),
     arg(3, State, Options),
     option(modes(Modes), Options, [variant,subsumptive]),
     pairs_keys(Config, Tabled),
@@ -1637,6 +2117,7 @@ moves(Config, Ctx, Moves) :-
     variant_order(Tabled, Result0, Ordered),
     findall(untable(PI), member(PI, Ordered), Untable),
     reverse(Ordered, ByVariants),
+    reusable_predicates(Result0, Reusable),
     findall(mode(PI, Mode),
             ( member(PI, ByVariants),
               memberchk(PI-Current, Config),
@@ -1644,11 +2125,8 @@ moves(Config, Ctx, Moves) :-
               Mode \== Current
             ), ModeMoves),
     findall(table(PI, variant),
-            ( member(P, Result0.hot),
-              PI = P.pi,
-              \+ memberchk(PI-_, Config),
-              P.tabled == false,
-              P.calls >= 2*P.variants
+            ( member(PI, Reusable),
+              \+ memberchk(PI-_, Config)
             ), Add),
     append([Bulk, Untable, ModeMoves, Add], Moves).
 
@@ -1692,14 +2170,17 @@ pi_in(PIs, PI-_) :-
     memberchk(PI, PIs).
 
 %!  evaluate(+Goals, +Config, +Move, +Limits, +RefAnswers, +State,
-%!           -Run) is det.
+%!           -Run, -Answers) is det.
 %
 %   Apply Config and run Goals.  Run is a dict with the keys `move`,
 %   `config`, `status` (`ok`, `different_answers` or the error),
 %   `time` (CPU seconds), `inferences`, `space` (memory used by the
-%   tables in bytes), `tables` and `answers`.
+%   tables in bytes) and `tables`.  Answers is a list with the answers
+%   for each goal, represented as a sketch (see new_sketch/2) to avoid
+%   that goals with many answers need a lot of memory.  RefAnswers is
+%   the Answers of a previous run or `-`.
 
-evaluate(Goals, Config, Move, Limits, Ref, State, Run) :-
+evaluate(Goals, Config, Move, Limits, Ref, State, Run, Answers) :-
     catch(apply_config(Config, State), E, true),
     (   var(E)
     ->  abolish_all_tables,
@@ -1715,8 +2196,8 @@ evaluate(Goals, Config, Move, Limits, Ref, State, Run) :-
         Inferences is I1-I0,
         (   member(error(Status0), Answers)
         ->  Status = Status0
-        ;   Ref \== [],
-            Ref \== Answers
+        ;   Ref \== (-),
+            \+ maplist(same_sketch, Ref, Answers)
         ->  Status = different_answers
         ;   Status = ok
         )
@@ -1724,8 +2205,7 @@ evaluate(Goals, Config, Move, Limits, Ref, State, Run) :-
         Time = 0, Inferences = 0, Space = 0, Tables = 0, Answers = []
     ),
     Run = run{move:Move, config:Config, status:Status, time:Time,
-              inferences:Inferences, space:Space, tables:Tables,
-              answers:Answers},
+              inferences:Inferences, space:Space, tables:Tables},
     print_message(silent, auto_table(run(Run))).
 
 %!  table_space(-Count, -Bytes) is det.
@@ -1747,25 +2227,27 @@ trie_space(Trie, Size) :-
     (   trie_property(Trie, compiled_size(Size1)) -> true ; Size1 = 0 ),
     Size is Size0+Size1.
 
+free_answers(Answers) :-
+    forall(( member(Sketch, Answers),
+             Sketch \= error(_)
+           ),
+           free_sketch(Sketch)).
+
+%!  goal_answers(+Limits, :Goal, -Answers) is det.
+%
+%   Answers is a sketch of the set of answers for Goal and their delays
+%   or a term error(E).
+
 goal_answers(Limits, Goal, Answers) :-
+    new_sketch(100 000, Sketch),
     catch(call_with_limits(
               Limits,
-              findall(Goal-Delays, call_delays(Goal, Delays), List)),
+              forall(call_delays(Goal, Delays),
+                     sketch_add(Sketch, Goal-Delays))),
           E, true),
     (   var(E)
-    ->  answer_set(List, Answers)
+    ->  Answers = Sketch
     ;   Answers = error(E)
-    ).
-
-answer_set(List, Set) :-
-    maplist(answer_hash, List, Hashes),
-    sort(Hashes, Set).
-
-answer_hash(Answer, Hash) :-
-    (   catch(variant_sha1(Answer, Hash), _, fail)
-    ->  true
-    ;   copy_term(Answer, Hash),
-        numbervars(Hash, 0, _, [singletons(true)])
     ).
 
 %!  apply_config(+Config, +State) is det.
@@ -1841,11 +2323,15 @@ message(learned(R)) -->
     learned_barrier_loops(R.get(barrier_loops, [])),
     learned_preds(R.predicates),
     learned_hot(R.hot),
+    learned_duplicates(R.duplicates),
     learned_selected(R.selected),
     learned_runs(R.get(runs, [])),
     learned_directives(R.get(directives, -)).
-message(initial_failed(Status)) -->
-    [ 'auto_table_learn/3: initial configuration failed: ~p'-[Status] ].
+message(start_failed(Move, Status)) -->
+    [ 'auto_table_learn/3: ~w configuration failed: ~p'-[Move, Status] ].
+message(discover(PIs)) -->
+    [ 'auto_table_learn/3: limit exceeded.  Observing again, tabling ' ],
+    sequence(pi, [', '], PIs).
 message(run(Run)) -->
     run(Run).
 
@@ -1957,6 +2443,15 @@ learned_hot([]) -->
 learned_hot(Preds) -->
     [ 'Predicates with the most call variants:', nl ],
     sequence(learned_pred, Preds).
+
+learned_duplicates([]) -->
+    !.
+learned_duplicates(Preds) -->
+    [ 'Predicates that produce duplicate answers for the same call:', nl ],
+    sequence(learned_duplicate, Preds).
+
+learned_duplicate(P) -->
+    [ '  ~q: ~D answers, ~D distinct'-[P.pi, P.answers, P.distinct], nl ].
 
 learned_runs([]) -->
     !.
