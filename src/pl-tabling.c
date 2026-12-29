@@ -4090,6 +4090,7 @@ by pushVolatileAtom() and will  be  unified   before  anything  else  in
 
 #define AT_ABSTRACT		0x0020	/* subgoal_abstract(N) tabling */
 #define AT_NOFRESH		0x0040	/* A fresh table does not exist */
+#define AT_NOHANDLE		0x0080	/* No handle for a fresh private table */
 #define AT_SCOPE_MASK (AT_SHARED|AT_PRIVATE)
 
 #ifdef O_PLMT
@@ -8236,6 +8237,9 @@ out_fail:
  *   - `fresh` if the table is new
  *   - `complete` if the table is completed
  *   - A worklist pointer
+ *
+ * If the table is fresh, private and has no IDG node, Trie is left
+ * unbound to avoid creating a symbol for it.
  */
 
 #define tbl_variant_table(closure, variant, Trie, abstract,	    \
@@ -8283,8 +8287,13 @@ tbl_variant_table(DECL_LD term_t closure, term_t variant, term_t Trie,
       return ( PL_unify_atomic(Trie, clref) &&
 	       PL_unify_atomic(status, ATOM_complete) );
     } else
-    { return ( PL_unify_atomic(Trie, trie_symbol(atrie)) &&
-	       unify_table_status(status, atrie, def, true) );
+    { if ( !unify_table_status(status, atrie, def, true) )
+	return false;
+      if ( (flags&AT_NOHANDLE) &&
+	   !atrie->data.IDG &&
+	   PL_is_functor(status, FUNCTOR_fresh2) )
+	return true;
+      return PL_unify_atomic(Trie, trie_symbol(atrie));
     }
   }
 
@@ -8296,7 +8305,7 @@ PRED_IMPL("$tbl_variant_table", 6, tbl_variant_table, 0)
 { PRED_LD
 
   bool rc = tbl_variant_table(A1, A2, A3, 0, A4, A5, A6,
-			      AT_CREATE);
+			      AT_CREATE|AT_NOHANDLE);
   DEBUG(CHK_SECURE, checkStacks(NULL));
   return rc;
 }
@@ -11144,9 +11153,19 @@ idg_init_variant(DECL_LD trie *atrie, Definition def, term_t variant)
 }
 
 
+/* Set the current node.  As all users only consider tables that have an
+ * IDG node, a table without one is the same as no current node.  This
+ * avoids creating a symbol for the trie of such tables.
+ */
+
 static bool
 set_idg_current(DECL_LD trie *atrie)
 { Word p;
+
+  if ( atrie && !atrie->data.IDG )
+    atrie = NULL;
+  if ( !atrie && isVar(*valTermRef(LD->tabling.idg_current)) )
+    return true;
 
   if ( !ensureGlobalSpace(0, ALLOW_GC) )
     return false;
@@ -11222,15 +11241,16 @@ PRED_IMPL("$idg_add_edge", 1, idg_add_edge, 0)
 
 /** '$idg_set_current'(-OldCurrent, +ATrie)
  *
- * Set the current to Atrie and return the old current.
+ * Set the current to Atrie and return the old current.  ATrie is unbound
+ * for a fresh table that has no IDG node.  See '$tbl_variant_table'/6.
  */
 
 static
 PRED_IMPL("$idg_set_current", 2, idg_set_current, 0)
 { PRED_LD
-  trie *atrie;
+  trie *atrie = NULL;
 
-  if ( get_trie(A2, &atrie) )
+  if ( PL_is_variable(A2) || get_trie(A2, &atrie) )
   { atom_t current;
 
     if ( (current = word2atom(*valTermRef(LD->tabling.idg_current))) )

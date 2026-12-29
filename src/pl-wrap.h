@@ -48,6 +48,16 @@ typedef struct closure
 
 extern PL_blob_t _PL_closure_blob;	/* defined in pl-wrap.c */
 
+/* True if w is a closure or a term whose name is a closure */
+
+static inline bool
+is_closure_goal(word w)
+{ if ( isTerm(w) )
+    w = valueFunctor(word2functor(valueTerm(w)->definition))->name;
+
+  return isAtom(w) && atomValue(word2atom(w))->type == &_PL_closure_blob;
+}
+
 /* A wrapper supervisor starts with S_CALLWRAPPER or S_TABLED.  Both
  * have the same arguments: <wrapper clause> <closure> <wrapper name>
  */

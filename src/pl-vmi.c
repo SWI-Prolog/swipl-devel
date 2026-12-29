@@ -7071,6 +7071,9 @@ TargetWL, call_continuation(List)) it calls '$tbl_wkl_answer'/3 from the
 pushed environments as if this is the goal that suspended.  This way we
 push the environments only once to process multiple answers.
 
+The worker of a tabled predicate is call(Closure(Arg ...)).  We call the
+closure directly.
+
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 VMI(I_RESET, 0, 0, ())
@@ -7139,6 +7142,13 @@ VMI(I_RESET, 0, 0, ())
       DEF = FR->predicate;
       ARGP = argFrameP(lTop, 0);
       NEXT_INSTRUCTION;
+    }
+    if ( hasFunctor(*g, FUNCTOR_call1) )
+    { Word c;
+
+      deRef2(argTermP(*g, 0), c);
+      if ( is_closure_goal(*c) )
+	p = c;				/* avoid the frame for call/1 */
     }
   }
 			  /* = B_VAR0 */

@@ -738,8 +738,9 @@ run_leader(Skeleton, Worker, SCC, Worklist, Status, Clause, Suspend) :-
     tdebug(wl_goal(Worklist, Goal, Skeleton)),
     tdebug(schedule, '-> Activate component ~p for ~p', [SCC, Goal]),
     tdebug(activate, '~p: created wl=~p', [Skeleton, Worklist]),
-    (   '$tbl_set_delay_list'([]),              % activate
-        delim(Skeleton, Worker, Worklist, []),
+    (   '$tbl_set_delay_list'([]),              % activate, inlines delim/4
+        '$tbl_reset'(Worker, SourceCall, Continuation, Worklist, Skeleton, []),
+        delim_suspended(SourceCall, Continuation, Skeleton, Worklist, []),
         fail
     ;   tdebug(schedule, '-> Complete component ~p for ~p', [SCC, Goal]),
         '$tbl_pop_worklist'(SCC, WorkList1)     % completion
