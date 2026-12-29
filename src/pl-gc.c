@@ -5051,12 +5051,14 @@ given vm-state.
 static boolex_t
 gcEnsureSpace(DECL_LD vm_state *state)
 { boolex_t rc = true;
-  size_t lneeded = 0;
+  size_t lneeded;
 
-  if ( LD->gvar.grefs )
-    lneeded += sizeof(struct fliFrame) + LD->gvar.grefs*sizeof(word);
+  /* PL_open_foreign_frame() demands this above the frame itself */
+  lneeded = MINFOREIGNSIZE*sizeof(word);
+  /* gvars_to_term_refs() always opens a frame */
+  lneeded += sizeof(struct fliFrame) + LD->gvar.grefs*sizeof(word);
   if ( LD->frozen_bar )
-    lneeded += sizeof(Word);
+    lneeded += sizeof(gc_wordptr);
   if ( LD->gc.young_base > gBase )
     lneeded += sizeof(struct fliFrame) + gen_scan_roots(false)*sizeof(word);
   if ( state->save_argp )
