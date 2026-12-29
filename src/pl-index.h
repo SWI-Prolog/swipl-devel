@@ -246,6 +246,32 @@ first_clause_static(DECL_LD Word argv, Definition def,
 }
 
 
+/* Prefetch a clause we are likely to try after `next`, the clause we try on
+ * backtracking.  The clauses for one key are found all over the memory if
+ * there are many clauses.  We look ahead while the clause references are
+ * close to each other, i.e., likely in our cache.  See fill_by_bucket().
+ */
+
+#define PREFETCH_AHEAD 8
+
+static inline void
+prefetch_clause(ClauseRef next)
+{
+#if defined(__GNUC__) || defined(__clang__)
+  for(int i=0; i<PREFETCH_AHEAD; i++)
+  { ClauseRef n2 = next->next;
+
+    if ( (uintptr_t)n2 - (uintptr_t)next > 128 )
+      return;				/* no more or not close */
+    next = n2;
+  }
+
+  const char *cl = (const char*)next->value.clause;
+  __builtin_prefetch(cl);
+  __builtin_prefetch(cl+offsetof(struct clause, codes));
+#endif
+}
+
 #define	next_clause_static(chp, def, crefp) \
 	LDFUNC(next_clause_static, chp, def, crefp)
 static inline bool
@@ -264,6 +290,8 @@ next_clause_static(DECL_LD const ClauseChoice chp, Definition def,
 
       *crefp = matching_clause(chp->cref, chp->key, &next);
       chp->cref = next;
+      if ( next )
+	prefetch_clause(next);
     }
     release_def(def);
     return true;

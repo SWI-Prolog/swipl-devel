@@ -1112,6 +1112,8 @@ next_clause_search(DECL_LD const ClauseChoice chp, const Word argv,
   { cref = next_clause_unindexed(&ctx);
   } else
   { cref = next_clause_primary_index(&ctx);
+    if ( chp->cref )
+      prefetch_clause(chp->cref);
   }
   release_def(def);
 
@@ -1369,6 +1371,20 @@ insertIntoSparseList(ClauseRef cref,
 
 
 
+/* Add a clause reference to a bucket of a plain (not `is_list`) index */
+
+static inline void
+addClauseRefToBucket(ClauseBucket ch, ClauseRef cref, ClauseRef where)
+{ word key = cref->d.key;
+
+  if ( !ch->head )
+    ch->key = key;
+  else if ( ch->key != key )
+    ch->key = 0;			/* collision */
+  insertIntoSparseList(cref, &ch->head, &ch->tail, where);
+}
+
+
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 Add a clause to a bucket.  There are some special cases:
 
@@ -1438,16 +1454,12 @@ addClauseBucket(ClauseBucket ch, Clause cl,
     }
     addToClauseList(cr, cl, arg1key, where);
   } else
-  { cr = newClauseRef(cl, key);
-    if ( !ch->head )
-      ch->key = key;
-    else if ( ch->key != key )
-      ch->key = 0;		/* collision */
+  { addClauseRefToBucket(ch, newClauseRef(cl, key), where);
+    return key ? 1 : 0;
   }
 
-  if ( is_list )
-    where = CL_START;		/* doesn't matter where we insert */
-  insertIntoSparseList(cr, &ch->head, &ch->tail, where);
+				/* doesn't matter where we insert */
+  insertIntoSparseList(cr, &ch->head, &ch->tail, CL_START);
 
   return key ? 1 : 0;
 }
@@ -2431,13 +2443,93 @@ fill_erased_clause(ClauseIndex ci, Clause cl, bool keep, erased_fill *ef)
   }
 }
 
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+fill_by_bucket() fills a plain index bucket by bucket.  Adding the
+clauses in the order of the clause list scatters the clause references of
+a bucket over the memory.  If there are many clauses with the same key,
+enumerating them is dominated by cache misses that we cannot avoid by
+prefetching because we must follow the list.  Here we allocate the clause
+references for a bucket one after the other.
+
+Returns false without changing the index if this is not worthwhile, there
+is no memory or not all clauses are simply added to one bucket: erased
+clauses and clauses without a key.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+#define FILL_BY_BUCKET_MIN 1024		/* min #clauses */
+
+typedef struct fill_clause
+{ Clause	clause;
+  word		key;
+} fill_clause;
+
+static bool
+fill_by_bucket(ClauseIndex ci, ClauseList clist)
+{ size_t count = clist->number_of_clauses;
+  size_t buckets = ci->buckets;
+  size_t n = 0;
+
+  if ( ci->is_list || count < FILL_BY_BUCKET_MIN || count < buckets*2 )
+    return false;
+
+  fill_clause *todo = malloc(count*2*sizeof(*todo));
+  size_t *offset = calloc(buckets+1, sizeof(*offset));
+  if ( !todo || !offset )
+    goto failed;
+
+  for(ClauseRef cref = clist->first_clause; cref; cref = cref->next)
+  { Clause cl = cref->value.clause;
+    word key;
+
+    if ( n == count || ison(cl, CL_ERASED) ||
+	 !(key=indexKeyFromClause(ci, cl, NULL)) )
+      goto failed;
+    acquire_clause(cl);			/* it is in our cache now */
+    todo[n].clause = cl;
+    todo[n].key    = key;
+    n++;
+    offset[hashIndex(key, ci->buckets)+1]++;
+  }
+
+  for(size_t i=1; i<=buckets; i++)
+    offset[i] += offset[i-1];
+
+  fill_clause *sorted = todo+count;
+  for(size_t i=0; i<n; i++)
+    sorted[offset[hashIndex(todo[i].key, ci->buckets)]++] = todo[i];
+
+  for(size_t i=0; i<n; i++)
+  { word key = sorted[i].key;
+    ClauseBucket ch = &ci->entries[hashIndex(key, ci->buckets)];
+    ClauseRef cref = allocHeapOrHalt(SIZEOF_CREF_CLAUSE);
+
+    cref->next         = NULL;
+    cref->d.key        = key;
+    cref->value.clause = sorted[i].clause;
+    addClauseRefToBucket(ch, cref, CL_END);
+  }
+  ci->size += (unsigned int)n;
+
+  free(offset);
+  free(todo);
+  return true;
+
+failed:
+  while( n > 0 )			/* still referenced from clist */
+    release_clause(todo[--n].clause);
+  free(offset);
+  free(todo);
+  return false;
+}
+
 static ClauseIndex
 fill_clause_index(ClauseIndex ci, ClauseList clist, IndexContext ctx)
 { GET_LD
   erased_fill erased = {0};
   bool keep_erased = ( !ci->is_list && index_keeps_erased(ctx) );
+  ClauseRef cref = fill_by_bucket(ci, clist) ? NULL : clist->first_clause;
 
-  for(ClauseRef cref = clist->first_clause; cref; cref = cref->next)
+  for(; cref; cref = cref->next)
   { Clause cl = cref->value.clause;
 
     if ( isoff(cl, CL_ERASED) )

@@ -46,7 +46,8 @@ test_jit :-
     run_tests([ jit,
                 jit_static,
                 jit_sel,
-                jit_mixed
+                jit_mixed,
+                jit_many
               ]).
 
 /** <module> Test unit for Just-In-Time indexing
@@ -479,3 +480,63 @@ test(reload, [ setup(tmp_file_stream(text, File, Out)),
     findall(X, sel_reload:r(a, X), L2).
 
 :- end_tests(jit_sel).
+
+/* Many clauses per key.  This fills the index bucket by bucket and
+   prefetches clauses while enumerating them.
+*/
+
+:- begin_tests(jit_many).
+
+:- dynamic
+    many/2.
+
+fill_many :-
+    retractall(many(_,_)),
+    forall(between(1, 5000, X),
+           ( K is X mod 10,
+             assertz(many(K, X))
+           )).
+
+expected(K, L) :-
+    findall(X, (between(1, 5000, X), K =:= X mod 10), L).
+
+test(order, [setup(fill_many), all(K-L == [])]) :-
+    between(0, 9, K),
+    expected(K, L0),
+    findall(X, many(K,X), L),
+    L \== L0.
+test(add, [setup(fill_many), L == Expected]) :-
+    expected(3, L0),
+    append([first|L0], [last], Expected),
+    aggregate_all(count, many(3,_), 500),
+    asserta(many(3, first)),
+    assertz(many(3, last)),
+    assertz(many(4, other)),
+    findall(X, many(3,X), L).
+test(var, [setup(fill_many), L == Expected]) :-
+    asserta(many(_, first)),
+    assertz(many(_, last)),
+    expected(3, L0),
+    append([first|L0], [last], Expected),
+    findall(X, many(3,X), L).
+test(erased, [setup(fill_many), L == Expected]) :-
+    expected(3, L0),
+    exclude([X]>>(0 =:= X mod 3), L0, Expected),
+    forall(( clause(many(_,X), true, Ref),
+             0 =:= X mod 3
+           ),
+           erase(Ref)),
+    findall(X, many(3,X), L).
+test(logical_update, [setup(fill_many), L-After == L0-[]]) :-
+    expected(3, L0),
+    findall(X, retract(many(3,X)), L),
+    findall(X, many(3,X), After).
+test(retract_ahead, [setup(fill_many), L == L0]) :-
+    expected(3, L0),
+    findall(X,
+            ( many(3,X),
+              retractall(many(3,_)),
+              garbage_collect_clauses
+            ), L).
+
+:- end_tests(jit_many).
