@@ -1029,8 +1029,8 @@ completion_(SCC) :-
 %       reserved trie node produced by '$tbl_trienode'/1.
 %
 %   If the same suspension gets more answers, More is bound and Answer is
-%   not.  In that case we must call '$tbl_wkl_answer'/3 to enumerate the
-%   answers.  Backtracking into this predicate preserves Continuation.
+%   not.  In that case we must resume using '$tbl_resume'/4, which calls
+%   '$tbl_wkl_answer'/3 to enumerate the answers.
 %
 %   @arg Answer is the answer term from the answer cluster (node in
 %   the answer trie).  For answer subsumption it is a term Ret/ModeArgs
@@ -1045,8 +1045,8 @@ completion_step(SourceWL) :-
                     Answer, Continuation, TargetSkeleton, TargetWL, Delays,
                     More),
     (   var(More)
-    ->  true
-    ;   '$tbl_wkl_answer'(SourceWL, Answer, TargetWL)
+    ->  Resume = Continuation
+    ;   Resume = '$tbl_resume'(SourceWL, Answer, TargetWL, Continuation)
     ),
     tdebug(wl_goal(SourceWL, SourceGoal, _)),
     tdebug(wl_goal(TargetWL, TargetGoal, _Skeleton)),
@@ -1054,7 +1054,7 @@ completion_step(SourceWL) :-
     tdebug(delay_goals(AllDelays, Cond)),
     tdebug(schedule, 'Resuming ~p, calling ~p with ~p (delays = ~p)',
            [TargetGoal, SourceGoal, Answer, Cond]),
-    '$tbl_reset'(Continuation, SourceCall, Cont,
+    '$tbl_reset'(Resume, SourceCall, Cont,
                  TargetWL, TargetSkeleton, Delays),
     delim_suspended(SourceCall, Cont, TargetSkeleton, TargetWL, Delays),
     fail.
@@ -1064,10 +1064,10 @@ completion_step(SourceWL) :-                    % inlines delim/4
                     Answer, Continuation, TargetSkeleton, TargetWL, Delays,
                     More),
     (   var(More)
-    ->  true
-    ;   '$tbl_wkl_answer'(SourceWL, Answer, TargetWL)
+    ->  Resume = Continuation
+    ;   Resume = '$tbl_resume'(SourceWL, Answer, TargetWL, Continuation)
     ),
-    '$tbl_reset'(Continuation, SourceCall, Cont,
+    '$tbl_reset'(Resume, SourceCall, Cont,
                  TargetWL, TargetSkeleton, Delays),
     delim_suspended(SourceCall, Cont, TargetSkeleton, TargetWL, Delays),
     fail.

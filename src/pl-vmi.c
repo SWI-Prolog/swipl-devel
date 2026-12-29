@@ -7066,7 +7066,10 @@ in boot/tabling.pl.  If its goal is
 call_continuation(List), which is the case when tabling resumes a
 suspended goal, I_RESET pushes the environments of List directly (see
 push_continuation_list()) rather than meta-calling
-call_continuation/1.
+call_continuation/1.  If its goal is '$tbl_resume'(SourceWL, Answer,
+TargetWL, call_continuation(List)) it calls '$tbl_wkl_answer'/3 from the
+pushed environments as if this is the goal that suspended.  This way we
+push the environments only once to process multiple answers.
 
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
@@ -7084,7 +7087,35 @@ VMI(I_RESET, 0, 0, ())
     deRef2(p, g);
     if ( hasFunctor(*g, FUNCTOR_colon2) )
       deRef2(argTermP(*g, 1), g);
-    if ( hasFunctor(*g, FUNCTOR_call_continuation1) )
+    if ( hasFunctor(*g, FUNCTOR_dtbl_resume4) )
+    { term_t resume = pushWordAsTermRef(g);
+      term_t list;
+      Functor f;
+      Word c;
+      Code pc;
+
+      deRef2(argTermP(*g, 3), c);
+      assert(hasFunctor(*c, FUNCTOR_call_continuation1));
+      list = pushWordAsTermRef(argTermP(*c, 0));
+      SAVE_REGISTERS(QID);
+      pc = push_continuation_list(list, FR, PC);
+      LOAD_REGISTERS(QID);
+      f = valueTerm(*valTermRef(resume)); /* may have been shifted */
+      popTermRef();
+      popTermRef();
+      if ( pc )
+      { NFR = lTop;
+	for(int i=0; i<3; i++)
+	  *argFrameP(NFR, i) = linkValI(&f->arguments[i]);
+	PC  = pc;
+	FR  = environment_frame;
+	DEF = PROCEDURE_dtbl_wkl_answer3->definition;
+	VMH_GOTO(mcall_cont, MODULE_system);
+      }
+      if ( exception_term )
+	THROW_EXCEPTION;
+      p = argFrameP(FR, 0);		/* nested reset: call $tbl_resume/4 */
+    } else if ( hasFunctor(*g, FUNCTOR_call_continuation1) )
     { term_t list = pushWordAsTermRef(argTermP(*g, 0));
       Code pc;
 

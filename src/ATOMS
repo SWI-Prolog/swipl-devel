@@ -214,6 +214,8 @@ A dcall_cleanup		"$call_cleanup"
 A dtbl_dl		"$tbl_dl"
 A dtbl_leader		"$tbl_leader"
 A dtbl_reset		"$tbl_reset"
+A dtbl_resume		"$tbl_resume"
+A dtbl_wkl_answer	"$tbl_wkl_answer"
 A dtbl_tnot		"$tbl_tnot"
 A dcall_continuation	"$call_continuation"
 A dcatch		"$catch"
@@ -1237,6 +1239,8 @@ F dstream		1
 F dtabled		2
 F dtbl_leader		5
 F dtbl_reset		6
+F dtbl_resume		4
+F dtbl_wkl_answer	3
 F dthread_init		0
 F dthrow		1
 F dtime			2

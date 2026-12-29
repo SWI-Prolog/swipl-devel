@@ -593,7 +593,7 @@ retry:
     { fr->context      = fr->predicate->module;
     } else
     { fr->context      = lookupModule(mname);
-      set(fr, FR_CONTEXT);
+      setLocal(fr, FR_CONTEXT);
     }
 #ifdef O_PROFILE
     fr->prof_node      = NULL;
@@ -681,7 +681,7 @@ push_continuation_list(DECL_LD term_t list, LocalFrame pfr, Code pcret)
     if ( !pcret )
       break;
     if ( isoff(environment_frame->predicate, P_LOCKED) )
-      set(environment_frame, FR_TBL_RESUMED);
+      setLocal(environment_frame, FR_TBL_RESUMED);
     pref = consTermRef(environment_frame);
   }
   discardBuffer(&b);

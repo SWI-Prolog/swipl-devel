@@ -615,6 +615,18 @@ reset(_Goal, _Ball, _Cont) :-
 '$tbl_reset'(_Goal, _Ball, _Cont, _WorkList, _Skeleton, _Delays) :-
     '$reset'.
 
+%!  '$tbl_resume'(+SourceWL, -Answer, +TargetWL, +Continuation)
+%
+%   Goal for '$tbl_reset'/6 to resume Continuation for all answers from
+%   '$tbl_wkl_answer'/3.  Normally, '$tbl_reset'/6 does not call this
+%   predicate.  Instead, it pushes the environments of Continuation and
+%   enumerates the answers from there.   This is only called if
+%   Continuation contains a nested reset/3.
+
+'$tbl_resume'(SourceWL, Answer, TargetWL, Continuation) :-
+    '$tbl_wkl_answer'(SourceWL, Answer, TargetWL),
+    call(Continuation).
+
 %!  shift(+Ball).
 %!  shift_for_copy(+Ball).
 %
