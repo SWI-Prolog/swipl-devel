@@ -450,6 +450,14 @@ typedef struct tbl_commit_update
 		 *	     PROTOTYPES		*
 		 *******************************/
 
+/* Result of I_TBL_COMPLETE.  See tbl_run_complete() */
+typedef enum tbl_run_status
+{ TBL_RUN_ERROR,			/* there is an exception */
+  TBL_RUN_FAIL,				/* fail '$tbl_run'/9 */
+  TBL_RUN_EXIT,				/* succeed deterministically */
+  TBL_RUN_CONTINUE			/* continue in Prolog */
+} tbl_run_status;
+
 #if USE_LD_MACROS
 #define		transaction_commit_tables(_)		LDFUNC(transaction_commit_tables, _)
 #define		transaction_rollback_tables(_)		LDFUNC(transaction_rollback_tables, _)
@@ -461,6 +469,9 @@ typedef struct tbl_commit_update
 #define		put_supervisor_goal(t, def, abstract)	LDFUNC(put_supervisor_goal, t, def, abstract)
 #define		tbl_leader_finished(old, catcher, scc, wrapper) \
 		LDFUNC(tbl_leader_finished, old, catcher, scc, wrapper)
+#define		tbl_run_start(fr)			LDFUNC(tbl_run_start, fr)
+#define		tbl_run_complete(fr)			LDFUNC(tbl_run_complete, fr)
+#define		tbl_run_discard(scc)			LDFUNC(tbl_run_discard, scc)
 #define		tbl_discard_fresh_component(_)		LDFUNC(tbl_discard_fresh_component, _)
 #define		tbl_reset_add_answer(fr)		LDFUNC(tbl_reset_add_answer, fr)
 #define		tbl_illegal_cut(fr)			LDFUNC(tbl_illegal_cut, fr)
@@ -501,6 +512,9 @@ trie_node *tbl_single_answer(trie *atrie);
 void	tbl_release_node(trie *trie, trie_node *n);
 bool	tbl_leader_finished(term_t old, term_t catcher,
 			    term_t scc, term_t wrapper);
+bool	tbl_run_start(LocalFrame fr);
+tbl_run_status tbl_run_complete(LocalFrame fr);
+bool	tbl_run_discard(term_t scc);
 void	tbl_discard_fresh_component(void);
 bool	tbl_reset_add_answer(LocalFrame fr);
 bool	tbl_illegal_cut(LocalFrame fr);

@@ -3159,6 +3159,7 @@ typedef struct
 #define PROCEDURE_catch3		(GD->procedures.catch3)
 #define PROCEDURE_reset3		(GD->procedures.reset3)
 #define PROCEDURE_dtbl_reset6		(GD->procedures.dtbl_reset6)
+#define PROCEDURE_dtbl_run9		(GD->procedures.dtbl_run9)
 #define PROCEDURE_dtbl_wkl_answer3	(GD->procedures.dtbl_wkl_answer3)
 #define PROCEDURE_call_continuation1	(GD->procedures.call_continuation1)
 #define PROCEDURE_true0			(GD->procedures.true0)

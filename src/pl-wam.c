@@ -905,9 +905,11 @@ predicate is determined by the arity:
     setup_call_cleanup(Setup, Goal, Cleanup)
     setup_call_catcher_cleanup(Setup, Goal, Catcher, Cleanup)
     '$tbl_leader'(SCC, Goal, Wrapper, OldCurrent, Trie)
+    '$tbl_run'(Worker, Ball, Cont, WorkList, Skeleton, Delays, SCC, ...)
 
 The cleanup of '$tbl_leader'/5, which runs the leader of a new table, is
-the C function tbl_leader_finished().
+the C function tbl_leader_finished().  For '$tbl_run'/9 it is
+tbl_run_discard().
 
 Note that the cleanup handler is called while protected against signals.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
@@ -925,6 +927,7 @@ callCleanupHandler(DECL_LD LocalFrame fr, enum finished reason)
     term_t clean;
     term_t catcher = 0;
     wakeup_state wstate;
+    bool tbl_run = false;
 
     if ( !(cid=PL_open_foreign_frame()) )
       return;				/* exception is in the environment */
@@ -944,6 +947,10 @@ callCleanupHandler(DECL_LD LocalFrame fr, enum finished reason)
       case 5:		/* '$tbl_leader'(SCC, Goal, Wrapper, Old, Trie) */
 	assert(fr->predicate->functor->functor == FUNCTOR_dtbl_leader5);
 	break;
+      case 9:		/* '$tbl_run'/9 */
+	assert(fr->predicate == PROCEDURE_dtbl_run9->definition);
+	tbl_run = true;
+	break;
       default:
 	assert(0);
     }
@@ -956,7 +963,7 @@ callCleanupHandler(DECL_LD LocalFrame fr, enum finished reason)
 
       if ( !unify_finished(catcher, reason) )
 	goto out;
-    } else if ( !arg_cleanup )
+    } else if ( !arg_cleanup && !tbl_run )
     { if ( !(catcher = PL_new_term_ref()) ||
 	   !unify_finished(catcher, reason) )
 	goto out;
@@ -971,6 +978,8 @@ callCleanupHandler(DECL_LD LocalFrame fr, enum finished reason)
       if ( arg_cleanup )
       { clean = consTermRef(argFrameP(fr, arg_cleanup-1));
 	rval = call_term(contextModule(fr), clean);
+      } else if ( tbl_run )
+      { rval = tbl_run_discard(consTermRef(argFrameP(fr, 6)));
       } else
       { rval = tbl_leader_finished(consTermRef(argFrameP(fr, 3)), catcher,
 				   consTermRef(argFrameP(fr, 0)),

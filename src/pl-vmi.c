@@ -7143,13 +7143,7 @@ VMI(I_RESET, 0, 0, ())
       ARGP = argFrameP(lTop, 0);
       NEXT_INSTRUCTION;
     }
-    if ( hasFunctor(*g, FUNCTOR_call1) )
-    { Word c;
-
-      deRef2(argTermP(*g, 0), c);
-      if ( is_closure_goal(*c) )
-	p = c;				/* avoid the frame for call/1 */
-    }
+    VMH_GOTO(call_worker, p);
   }
 			  /* = B_VAR0 */
   *argFrameP(lTop, 0) = linkValI(p);
@@ -7189,6 +7183,108 @@ VMI(I_EXITRESET, 0, 0, ())
     popTermRef();
     THROW_EXCEPTION;
   }
+}
+END_VMI
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+'$tbl_run'(+Worker, -Ball, -Cont, +WorkList, +Skeleton, +Delays,
+	   +SCC, +Trie, ?Return)
+
+Run the leader of a new table and complete the table using one frame.
+See init.pl.  The clause uses
+
+    '$tbl_run'			I_TBL_RUN, I_TBL_ANSWER
+    '$tbl_complete'		I_TBL_COMPLETE
+
+I_TBL_RUN calls Worker.  The first six arguments are the same as for
+'$tbl_reset'/6 and the frame acts as reset/3 for shift/1.  However, if
+the worker suspends, shift() continues after I_TBL_ANSWER in this frame
+instead of leaving it.  FR_CLEANUP makes that the tables are discarded if
+this frame is discarded due to an exception.
+
+I_TBL_ANSWER is reached if Worker succeeds.  It adds the answer and
+fails.  If the answer completes the table it first prunes the choice
+points of the worker, keeping the choice point of this clause.
+
+I_TBL_COMPLETE is reached if Worker fails.  See tbl_run_complete().
+
+See doc/tabling/leader-frame.md.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+VMI(I_TBL_RUN, 0, 0, ())
+{ Word p;
+  bool rc;
+
+  SAVE_REGISTERS(QID);
+  rc = tbl_run_start(FR);
+  LOAD_REGISTERS(QID);
+  if ( !rc )
+    THROW_EXCEPTION;
+
+  setLocal(FR, FR_CLEANUP|FR_INRESET);
+  LD->tabling.fresh_component = NULL;	/* now protected by FR_CLEANUP */
+
+  p = argFrameP(FR, 0);
+  VMH_GOTO(call_worker, p);
+}
+END_VMI
+
+VMH(call_worker, 1, (Word), (p))
+{ Word g;
+
+  deRef2(p, g);
+  if ( hasFunctor(*g, FUNCTOR_colon2) )
+    deRef2(argTermP(*g, 1), g);
+  if ( hasFunctor(*g, FUNCTOR_call1) )
+  { Word c;
+
+    deRef2(argTermP(*g, 0), c);
+    if ( is_closure_goal(*c) )
+      p = c;				/* avoid the frame for call/1 */
+  }
+  *argFrameP(lTop, 0) = linkValI(p);
+  VMI_GOTO(I_CALL1);
+}
+END_VMH
+
+VMI(I_TBL_ANSWER, 0, 0, ())
+{ bool rc;
+
+  SAVE_REGISTERS(QID);
+  rc = tbl_reset_add_answer(FR);
+  if ( rc )				/* answer completes the table */
+  { Choice ch = LD->choicepoints;
+    LocalFrame fr = environment_frame;
+
+    while ( !(ch->frame == fr && ch->type == CHP_JUMP) )
+      ch = ch->parent;			/* the choice of our clause */
+    discardChoicesAfter((LocalFrame)ch, FINISH_CUT);
+  }
+  LOAD_REGISTERS(QID);
+  if ( exception_term )
+    THROW_EXCEPTION;
+  BODY_FAILED;
+}
+END_VMI
+
+VMI(I_TBL_COMPLETE, 0, 0, ())
+{ tbl_run_status rc;
+
+  SAVE_REGISTERS(QID);
+  rc = tbl_run_complete(FR);
+  LOAD_REGISTERS(QID);
+
+  switch(rc)
+  { case TBL_RUN_CONTINUE:
+      NEXT_INSTRUCTION;
+    case TBL_RUN_EXIT:
+      VMI_GOTO(I_EXIT);
+    case TBL_RUN_FAIL:
+      BODY_FAILED;
+    case TBL_RUN_ERROR:
+      break;
+  }
+  THROW_EXCEPTION;
 }
 END_VMI
 

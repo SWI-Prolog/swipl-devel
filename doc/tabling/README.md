@@ -20,6 +20,7 @@ Running `SWIPL=<build>/src/swipl ./test.sh` there stores the results as
 | [Tables as a cache](cache.md) | Proposal |
 | [Comparison with XSB: 1000naiveReverse](xsb-comparison.md) | Analysis |
 | [Overhead of creating a table](table-overhead.md) | Implemented, candidates open |
+| [Running the leader of a new table in one frame](leader-frame.md) | Implemented |
 | [Where the time goes: cost breakdown of the suite](cost-breakdown.md) | Analysis, candidates open |
 | [Reinstalling a continuation as a whole](continuations.md) | Analysis; implemented for tabling |
 | [Load stalls, cache misses and the frontend](cpu-stalls.md) | Analysis |

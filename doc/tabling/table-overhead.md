@@ -1,6 +1,8 @@
 # Overhead of creating a table
 
-Status: implemented (d4dfa7403), candidates open.
+Status: implemented (d4dfa7403), candidates open.  The chain of
+predicates described here was later merged into a single frame.  See
+[Running the leader of a new table in one frame](leader-frame.md).
 
 ## Measurement
 

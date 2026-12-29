@@ -370,6 +370,7 @@ struct PL_global_data
     Procedure	catch3;
     Procedure	reset3;
     Procedure	dtbl_reset6;		/* $tbl_reset/6 */
+    Procedure	dtbl_run9;		/* $tbl_run/9 */
     Procedure	dtbl_wkl_answer3;	/* $tbl_wkl_answer/3 */
     Procedure	call_continuation1;	/* call_continuation/1 */
     Procedure	dmeta_call1;		/* $meta_call/1 */

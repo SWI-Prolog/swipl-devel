@@ -615,6 +615,46 @@ reset(_Goal, _Ball, _Cont) :-
 '$tbl_reset'(_Goal, _Ball, _Cont, _WorkList, _Skeleton, _Delays) :-
     '$reset'.
 
+%!  '$tbl_run'(+Worker, -Ball, -Cont, +WorkList, +Skeleton, +Delays,
+%!             +SCC, +Trie, ?Return)
+%
+%   Run Worker, the leader of the new component  SCC  for  the  fresh
+%   table  Trie  and  complete the table.  This merges the frames for
+%   protecting the component, '$tbl_reset'/6 and running  completion.
+%   If  Return  is `answers`, return the answers from the table. Else
+%   unify Return with the status (see tbl_run_complete() in C).
+%   Trie  is  unbound  for  a  private table that is not incremental.
+%
+%   I_TBL_RUN and I_TBL_ANSWER (`$tbl_run`)  call  Worker,  add  each
+%   answer  and  fail.   We  only  continue  if  Worker suspends.  Then,
+%   '$tbl_suspend'/5 fails after adding the suspension, except for
+%   monotonic tabling.  If
+%   Worker  fails,  I_TBL_COMPLETE  (`$tbl_complete`)  completes  the
+%   component  and  leaves  the  predicate  if  it  has  zero  or one
+%   answer.  Otherwise it unifies Ball with
+%
+%     - work
+%     Cont is a worklist with work to do.  Run the completion loop.
+%     - merged
+%     The component was merged into its parent.
+%     - Any other atom
+%     The status, where Cont is the answer trie or its clause.
+
+'$tbl_run'(_Worker, Ball, Cont, WorkList, Skeleton, Delays,
+           SCC, Trie, Return) :-
+    (   '$tbl_run',
+        '$tbl_suspend'(Ball, Cont, Skeleton, WorkList, Delays),
+        '$tabling':delim_monotonic(Ball, Cont, Skeleton, WorkList, Delays),
+        fail
+    ;   '$tbl_complete',
+        (   Ball == work
+        ->  '$tabling':run_completion(SCC, Cont, Trie),
+            '$tbl_complete'
+        ;   true
+        ),
+        '$tabling':run_completed(Ball, Cont, Skeleton, WorkList, Return)
+    ).
+
 %!  '$tbl_resume'(+SourceWL, -Answer, +TargetWL, +Continuation)
 %
 %   Goal for '$tbl_reset'/6 to resume Continuation for all answers from

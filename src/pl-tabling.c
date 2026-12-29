@@ -2660,20 +2660,20 @@ tbl_push_delay(DECL_LD atom_t atrie, Word wrapper, trie_node *answer)
  *
  *  Delays is the result of appending the  global delay list to Delays0.
  *  This is a highly time  critical   operation  and might eventually be
- *  merged into '$tbl_wkl_add_answer'/4 and '$tbl_wkl_add_suspension'/2.
+ *  merged into '$tbl_wkl_add_answer'/4 and '$tbl_suspend'/5.
  */
 
-static
-PRED_IMPL("$tbl_add_global_delays", 2, tbl_add_global_delays, 0)
-{ PRED_LD
-  term_t dl = PL_new_term_ref();
+#define add_global_delays(delays, all) LDFUNC(add_global_delays, delays, all)
+static bool
+add_global_delays(DECL_LD term_t delays, term_t all)
+{ term_t dl = PL_new_term_ref();
 
   _PL_get_arg(1, LD->tabling.delay_list, dl);
 
   if ( PL_get_nil(dl) )
-  { return PL_unify(A1, A2);
-  } else if ( PL_get_nil(A1) )
-  { return PL_unify(A2, dl);
+  { return PL_unify(delays, all);
+  } else if ( PL_get_nil(delays) )
+  { return PL_unify(all, dl);
   } else
   { intptr_t len;
     Word tailp;
@@ -2696,13 +2696,20 @@ PRED_IMPL("$tbl_add_global_delays", 2, tbl_add_global_delays, 0)
       dlp = TailList(dlp);
       deRef(dlp);
       if ( isNil(*dlp) )
-      { *p = linkValI(valTermRef(A1));
-	return PL_unify_atomic(A2, l);
+      { *p = linkValI(valTermRef(delays));
+	return PL_unify_atomic(all, l);
       }
       *p   = consCompound(&p[1]);
       p++;
     }
   }
+}
+
+static
+PRED_IMPL("$tbl_add_global_delays", 2, tbl_add_global_delays, 0)
+{ PRED_LD
+
+  return add_global_delays(A1, A2);
 }
 
 		 /*******************************
@@ -6885,41 +6892,54 @@ wkl_mode_add_answer(DECL_LD worklist *wl, trie *atrie,
 }
 
 
-/** '$tbl_wkl_add_suspension'(+Worklist, +Suspension) is det.
+/** '$tbl_suspend'(+Ball, +Continuation, +Skeleton, +Worklist, +Delays)
+ *  is semidet.
  *
- * Add a suspension to the worklist.
+ * Handle a goal that suspended while running for Worklist.  If Ball is
+ * one of the terms below, add the suspension to the worklist SourceWL
+ * and _fail_, which is what must happen next.
+ *
+ *   - call_info(SrcSkeleton, SourceWL)
+ *   - call_info(SrcSkeleton, InstSkeleton, SourceWL)
+ *
+ * Succeeds if Ball is something else.  See delim_monotonic/5 in tabling.pl.
  */
 
 static
-PRED_IMPL("$tbl_wkl_add_suspension", 2, tbl_wkl_add_suspension, 0)
+PRED_IMPL("$tbl_suspend", 5, tbl_suspend, 0)
 { PRED_LD
+  term_t av, swl, inst;
   worklist *wl;
   int is_tnot;
 
-  if ( tnot_get_worklist(A1, &wl, &is_tnot) )
-    return wkl_add_suspension(wl, A2, is_tnot, 0);
+  if ( PL_is_functor(A1, FUNCTOR_call_info2) )
+    inst = 0;
+  else if ( PL_is_functor(A1, FUNCTOR_call_info3) )
+    inst = PL_new_term_ref();
+  else
+    return true;
 
-  return false;
+  if ( !(av=PL_new_term_refs(5)) ||
+       !(swl=PL_new_term_ref()) )
+    return false;
+  _PL_get_arg(1, A1, av+0);
+  if ( inst )
+  { _PL_get_arg(2, A1, inst);
+    _PL_get_arg(3, A1, swl);
+  } else
+  { _PL_get_arg(2, A1, swl);
+  }
+
+  if ( PL_put_term(av+1, A2) &&
+       PL_put_term(av+2, A3) &&
+       PL_put_term(av+3, A4) &&
+       add_global_delays(A5, av+4) &&
+       PL_cons_functor_v(av, FUNCTOR_dependency5, av) &&
+       tnot_get_worklist(swl, &wl, &is_tnot) )
+    (void)wkl_add_suspension(wl, av, is_tnot, inst);
+
+  return false;				/* handled or exception */
 }
-
-/** '$tbl_wkl_add_suspension'(+Worklist, +Instance, +Suspension) is det.
- *
- * Add a suspension to the worklist for	call subsumtive tabling.  Only
- * answers that unify with Instance must be passed down to Suspension.
- */
-
-static
-PRED_IMPL("$tbl_wkl_add_suspension", 3, tbl_wkl_add_suspension, 0)
-{ PRED_LD
-  worklist *wl;
-  int is_tnot;
-
-  if ( tnot_get_worklist(A1, &wl, &is_tnot) )
-    return wkl_add_suspension(wl, A3, is_tnot, A2);
-
-  return false;
-}
-
 
 
 /** '$tbl_wkl_make_follower'(+Worklist) is det.
@@ -9260,35 +9280,6 @@ PRED_IMPL("$tbl_table_complete_all", 3, tbl_table_complete_all, 0)
   return table_complete_all(A1, A2, A3, 0);
 }
 
-/** '$tbl_leader_complete'(+SCC, ?Skeleton, -Status, -Clause)
- *
- * As '$tbl_table_complete_all'/3 for the leader of SCC, where Status
- * tells how to return the answers:
- *
- *   - `true` if the table has a single answer, which is unified
- *     with Skeleton.  See also (*).
- *   - `false` if the table has no answers.
- *   - `trie` if Clause is the answer trie.
- *   - `clause` if Clause is the compiled clause of the answer trie.
- *   - `merged` if SCC was merged into another component.
- *
- * Most leaders, e.g., all leaders of naive reverse, have zero or one
- * answer.
- *
- * (*) If the call has attributed variables we return a single answer as
- * `trie`.  Otherwise the wakeup would run inside '$tbl_leader'/5, i.e.,
- * before its cleanup destroys the component, and the cleanup would see
- * the non-determinism and exceptions of the wakeup.
- */
-
-static
-PRED_IMPL("$tbl_leader_complete", 4, tbl_leader_complete, 0)
-{ PRED_LD
-
-  return table_complete_all(A1, A3, A4, A2);
-}
-
-
 /** '$tbl_free_component'(+SCC)
  *
  * Destroy a component and all subcomponents
@@ -9396,6 +9387,166 @@ tbl_leader_finished(DECL_LD term_t old, term_t catcher,
 			PL_FUNCTOR_CHARS, "unexpected_result", 2,
 			  PL_TERM, wrapper,
 			  PL_TERM, catcher);
+}
+
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Support for '$tbl_run'/9 (init.pl), which runs the leader of a new table
+in a single frame.  See I_TBL_RUN in pl-vmi.c.
+
+tbl_run_start() sets the current IDG node and clears the delay list.
+Both are backtrackable assignments made after creating the choice point
+for the branch that completes the table.  So, they are restored before
+completion and there is no need to restore them explicitly.
+
+tbl_run_complete() is called if the worker has no more answers.  The
+first time, the Ball argument is unbound.  If there is work to do, this
+binds Ball to `work` and Cont to the worklist.  Prolog runs the
+completion loop and calls us again.  Otherwise it completes the tables.
+Ball becomes the status and Cont the trie or its clause:
+
+  - `true` if the table has a single answer, which is unified with
+    Skeleton.  See also (*).
+  - `false` if the table has no answers.
+  - `trie` if Cont is the answer trie.
+  - `clause` if Cont is the compiled clause of the answer trie.
+  - `merged` if SCC was merged into another component.
+
+Most leaders, e.g., all leaders of naive reverse, have zero or one
+answer.  '$tbl_run'/9 has no choice points at this moment, so we can
+simply assign the arguments.
+
+(*) If the call has attributed variables we return a single answer as
+`trie`, such that the wakeup runs after we are done with this frame.
+
+  After completion there is nothing to clean
+up, so we clear FR_CLEANUP.
+
+tbl_run_discard() is the cleanup (see callCleanupHandler()).  It is only
+called if the frame is discarded before the component is completed.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+/* Arguments of '$tbl_run'/9.  The first six are those of '$tbl_reset'/6 */
+#define TBL_RUN_BALL	 1
+#define TBL_RUN_CONT	 2
+#define TBL_RUN_SKELETON 4
+#define TBL_RUN_SCC	 6
+#define TBL_RUN_TRIE	 7
+#define TBL_RUN_RETURN	 8
+
+/* Frame from the term reference to its first argument */
+#define runFrame(av) \
+	((LocalFrame)addPointer(valTermRef(av), -(intptr_t)sizeof(struct localFrame)))
+
+bool
+tbl_run_start(DECL_LD LocalFrame fr)
+{ term_t av = consTermRef(argFrameP(fr, 0));
+  trie *atrie = NULL;
+  Word p;
+
+  get_trie_noex(av+TBL_RUN_TRIE, &atrie);
+  if ( !set_idg_current(atrie) )
+    return false;
+
+  p = valTermRef(LD->tabling.delay_list);
+  if ( isTerm(*p) && !isNil(*argTermP(*p, 0)) )
+  { if ( !ensureGlobalSpace(0, ALLOW_GC) )
+      return false;
+    p = argTermP(*valTermRef(LD->tabling.delay_list), 0);
+    TrailAssignment(p);
+    *p = ATOM_nil;
+  }
+
+  return true;
+}
+
+
+#define run_complete(av) LDFUNC(run_complete, av)
+static tbl_run_status
+run_complete(DECL_LD term_t av)
+{ term_t status = av+TBL_RUN_BALL;
+  term_t clause = av+TBL_RUN_CONT;
+  tbl_component *c;
+  word st;
+
+  if ( !get_scc(av+TBL_RUN_SCC, &c) )
+    return TBL_RUN_ERROR;
+
+  if ( *valTermRef(status) != ATOM_work && c->status == SCC_ACTIVE )
+  { worklist *wl = pop_worklist(c);
+
+    if ( !wl && (
+#ifndef O_AC_EAGER
+	   c->simplifications ||
+#endif
+	   c->neg_status != SCC_NEG_NONE) )
+      wl = negative_worklist(c);
+
+    if ( wl )
+    { *valTermRef(status) = ATOM_work;
+      setVar(*valTermRef(clause));
+      return unify_worklist(clause, wl) ? TBL_RUN_CONTINUE : TBL_RUN_ERROR;
+    }
+  }
+
+  setVar(*valTermRef(status));
+  setVar(*valTermRef(clause));
+  if ( !table_complete_all(av+TBL_RUN_SCC, status, clause,
+			   av+TBL_RUN_SKELETON) )
+  { if ( PL_exception(0) )
+      return TBL_RUN_ERROR;
+    clearLocal(runFrame(av), FR_CLEANUP);
+    return TBL_RUN_FAIL;
+  }
+  st = *valTermRef(status);
+
+  if ( LD->tabling.component == c &&
+       c->status == SCC_COMPLETED && !c->parent )
+  { free_component(c, FC_DESTROY);
+    assert(LD->tabling.component == NULL);
+  }
+  clearLocal(runFrame(av), FR_CLEANUP);
+
+  if ( st == ATOM_merged )
+    return TBL_RUN_CONTINUE;
+#ifdef O_PLMT
+  if ( LD->tabling.mono_pending )
+    return TBL_RUN_CONTINUE;
+#endif
+
+  if ( *valTermRef(av+TBL_RUN_RETURN) != ATOM_answers )
+    return PL_unify(av+TBL_RUN_RETURN, status) ? TBL_RUN_EXIT : TBL_RUN_FAIL;
+  if ( st == ATOM_true )
+    return TBL_RUN_EXIT;
+  if ( st == ATOM_false )
+    return TBL_RUN_FAIL;
+
+  return TBL_RUN_CONTINUE;
+}
+
+tbl_run_status
+tbl_run_complete(DECL_LD LocalFrame fr)
+{ term_t av = consTermRef(argFrameP(fr, 0));
+  tbl_run_status rc = TBL_RUN_ERROR;
+  fid_t fid;
+
+  if ( (fid=PL_open_foreign_frame()) )
+  { rc = run_complete(av);
+    PL_close_foreign_frame(fid);
+  }
+
+  return rc;
+}
+
+
+bool
+tbl_run_discard(DECL_LD term_t scc)
+{ tbl_component *c;
+
+  if ( get_scc(scc, &c) )
+    table_discard_all(c);
+
+  return true;
 }
 
 
@@ -16896,8 +17047,7 @@ BeginPredDefs(tabling)
   PRED_DEF("$tbl_pop_worklist",		2, tbl_pop_worklist,	     0)
   PRED_DEF("$tbl_wkl_add_answer",	4, tbl_wkl_add_answer,	     0)
   PRED_DEF("$tbl_wkl_make_follower",    1, tbl_wkl_make_follower,    0)
-  PRED_DEF("$tbl_wkl_add_suspension",	2, tbl_wkl_add_suspension,   0)
-  PRED_DEF("$tbl_wkl_add_suspension",	3, tbl_wkl_add_suspension,   0)
+  PRED_DEF("$tbl_suspend",		5, tbl_suspend,		     0)
   PRED_DEF("$tbl_wkl_done",		1, tbl_wkl_done,	     0)
   PRED_DEF("$tbl_wkl_negative",		1, tbl_wkl_negative,	     0)
   PRED_DEF("$tbl_wkl_is_false",		1, tbl_wkl_is_false,	     0)
@@ -16925,7 +17075,6 @@ BeginPredDefs(tabling)
   PRED_DEF("$tbl_table_status",		4, tbl_table_status,	     0)
   PRED_DEF("$tbl_table_pi",             2, tbl_table_pi,	     0)
   PRED_DEF("$tbl_table_complete_all",	3, tbl_table_complete_all,   0)
-  PRED_DEF("$tbl_leader_complete",	4, tbl_leader_complete,	     0)
   PRED_DEF("$tbl_free_component",       1, tbl_free_component,       0)
   PRED_DEF("$tbl_table_discard_all",    1, tbl_table_discard_all,    0)
   PRED_DEF("$tbl_abolish_local_tables", 0, tbl_abolish_local_tables, 0)

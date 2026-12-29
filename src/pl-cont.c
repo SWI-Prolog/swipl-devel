@@ -89,6 +89,7 @@ findReset(DECL_LD LocalFrame fr, term_t ball, term_t *rframe,
 	  Definition *barrier)
 { Definition reset3  = PROCEDURE_reset3->definition;
   Definition reset6  = PROCEDURE_dtbl_reset6->definition;
+  Definition run9    = PROCEDURE_dtbl_run9->definition;
 
   for(; fr; fr = fr->parent)
   { int rc;
@@ -107,7 +108,8 @@ findReset(DECL_LD LocalFrame fr, term_t ball, term_t *rframe,
       }
     }
 
-    if ( fr->predicate != reset3 && fr->predicate != reset6 )
+    if ( fr->predicate != reset3 && fr->predicate != reset6 &&
+	 fr->predicate != run9 )	/* see I_TBL_RUN */
       continue;
 
     tref = consTermRef(fr);
@@ -453,6 +455,13 @@ shift(DECL_LD term_t ball, bool for_copy)
         break;
       }
       assert(fr > resetfr);
+    }
+					/* continue after I_TBL_ANSWER */
+    if ( resetfr->predicate == PROCEDURE_dtbl_run9->definition )
+    { for( fr = environment_frame; fr->parent != resetfr; fr = fr->parent )
+	;
+      environment_frame = resetfr;
+      return stepPC(fr->programPointer);
     }
 					/* return as from reset/3 */
     environment_frame = resetfr->parent;

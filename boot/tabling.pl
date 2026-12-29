@@ -424,7 +424,8 @@ start_tabling(Closure, Wrapper, Worker) :-
     ;   Status == complete                      % common cases of
     ->  trie_gen_compiled(Trie, Skeleton)       % start_tabling_2/6
     ;   Status = fresh(SCC, WorkList)
-    ->  create_table(Trie, SCC, WorkList, Skeleton, Wrapper, Worker)
+    ->  tdebug(schedule, 'Created component ~d for ~p', [SCC, Wrapper]),
+        '$tbl_run'(Worker, _, _, WorkList, Skeleton, [], SCC, Trie, answers)
     ;   start_tabling_2(Closure, Wrapper, Worker, Trie, Status, Skeleton)
     ).
 
@@ -433,33 +434,66 @@ start_tabling_2(Closure, Wrapper, Worker, Trie, Status, Skeleton) :-
     (   Status == complete
     ->  trie_gen_compiled(Trie, Skeleton)
     ;   Status = fresh(SCC, WorkList)
-    ->  create_table(Trie, SCC, WorkList, Skeleton, Wrapper, Worker)
+    ->  create_table(Trie, SCC, WorkList, Skeleton, Worker)
     ;   Status == invalid
     ->  reeval(Trie, Wrapper, Skeleton)
     ;   Status = fresh_shared(SCC, WorkList)
-    ->  catch(create_table(Trie, SCC, WorkList, Skeleton, Wrapper, Worker),
+    ->  catch(create_table(Trie, SCC, WorkList, Skeleton, Worker),
               deadlock,
               restart_tabling(Closure, Wrapper, Worker))
     ;   % = run_follower, but never fresh and Status is a worklist
         shift_for_copy(call_info(Skeleton, Status))
     ).
 
-%!  create_table(+Trie, +SCC, +WorkList, ?Skeleton, +Wrapper, +Worker)
+%!  create_table(+Trie, +SCC, +WorkList, ?Skeleton, +Worker)
 %
 %   Run the leader for the fresh table Trie.  Only a shared table is
 %   run inside catch/3 for a `deadlock` exception, which is raised
 %   when claiming a shared table.  The tables we own are shared tables
 %   and restarting a private table cannot release them.
 
-create_table(Trie, SCC, WorkList, Skeleton, Wrapper, Worker) :-
+create_table(Trie, SCC, WorkList, Skeleton, Worker) :-
     tdebug(wl_goal(WorkList, Goal, _)),
     tdebug(schedule, 'Created component ~d for ~p', [SCC, Goal]),
-    '$tbl_leader'(SCC,
-                  run_leader(Skeleton, Worker, SCC, WorkList, LStatus, Clause,
-                             true),
-                  Wrapper, _OldCurrent, Trie),
-    tdebug(schedule, 'Leader ~p done, status = ~p', [Goal, LStatus]),
-    done_leader(LStatus, Skeleton, Clause).
+    '$tbl_run'(Worker, _, _, WorkList, Skeleton, [], SCC, Trie, answers).
+
+%!  run_completion(+SCC, +WorkList, +Trie) is det.
+%
+%   Run the completion loop for SCC, where WorkList is the first
+%   worklist that has work.
+
+run_completion(SCC, WorkList, Trie) :-
+    (   '$idg_set_current'(_, Trie),
+        '$tbl_set_delay_list'([]),
+        (   completion_step(WorkList)
+        ;   completion_(SCC)
+        ),
+        fail
+    ;   true
+    ).
+
+%!  run_completed(+Status, +Clause, +Skeleton, +WorkList, ?Return)
+%
+%   Called by '$tbl_run'/9 after completion if this could not be handled
+%   by I_TBL_COMPLETE.  If the SCC is merged, the answers it already
+%   gathered are added to the worklist and we shift (suspend), turning
+%   our leader into an internal node for the upper SCC.  If Return is
+%   unbound the caller does not need the answers and we do not suspend.
+
+run_completed(merged, _, Skeleton, WorkList, Return) :-
+    !,
+    tdebug(merge, 'Turning leader ~p into follower', [Skeleton]),
+    '$tbl_wkl_make_follower'(WorkList),
+    (   Return == answers
+    ->  shift_for_copy(call_info(Skeleton, WorkList))
+    ;   Return = merged
+    ).
+run_completed(Status, Clause, Skeleton, _, Return) :-
+    mono_pending,
+    (   Return == answers
+    ->  done_leader(Status, Skeleton, Clause)
+    ;   Return = Status
+    ).
 
 %!  '$tbl_leader'(+SCC, :Goal, +Wrapper, -OldCurrent, +Trie)
 %
@@ -649,7 +683,7 @@ start_abstract_tabling_2(Closure, Wrapper, Worker, Trie, Status, Skeleton) :-
     ->  '$tbl_table_status'(Trie, _, GenWrapper, GenSkeleton),
         abstract_worker(Worker, GenWrapper, GenWorker),
         catch(create_abstract_table(Trie, SCC, WorkList, Skeleton, GenSkeleton,
-                                    GenWrapper, GenWorker),
+                                    GenWorker),
               deadlock,
               restart_abstract_tabling(Closure, Wrapper, Worker))
     ;   Status == invalid
@@ -659,17 +693,16 @@ start_abstract_tabling_2(Closure, Wrapper, Worker, Trie, Status, Skeleton) :-
     ;   subsumed_consumer(Skeleton, Status)
     ).
 
-create_abstract_table(Trie, SCC, WorkList, Skeleton, GenSkeleton, Wrapper,
-                      Worker) :-
+create_abstract_table(Trie, SCC, WorkList, Skeleton, GenSkeleton, Worker) :-
     tdebug(wl_goal(WorkList, Goal, _)),
     tdebug(schedule, 'Created component ~d for ~p', [SCC, Goal]),
-    '$tbl_leader'(SCC,
-                  run_leader(GenSkeleton, Worker, SCC, WorkList, LStatus,
-                             _Clause, true),
-                  Wrapper, _OldCurrent, Trie),
-    tdebug(schedule, 'Leader ~p done, status = ~p', [Goal, LStatus]),
-    Skeleton = GenSkeleton,
-    done_abstract_leader(LStatus, GenSkeleton, Trie).
+    '$tbl_run'(Worker, _, _, WorkList, GenSkeleton, [], SCC, Trie, Status),
+    tdebug(schedule, 'Leader ~p done, status = ~p', [Goal, Status]),
+    (   Status == merged
+    ->  subsumed_consumer(Skeleton, WorkList)
+    ;   Skeleton = GenSkeleton,
+        '$tbl_answer_update_dl'(Trie, GenSkeleton)
+    ).
 
 abstract_worker(_:call(Term), _M:GenWrapper, call(GenTerm)) :-
     functor(Term, Closure, _),
@@ -684,13 +717,6 @@ abstract_worker(_:call(Term), _M:GenWrapper, call(GenTerm)) :-
 fresh_status(fresh(SCC, WorkList), SCC, WorkList).
 fresh_status(fresh_shared(SCC, WorkList), SCC, WorkList).
 
-:- '$hide'((done_abstract_leader/3)).
-
-done_abstract_leader(merged, _, _) :-
-    !.
-done_abstract_leader(_, Skeleton, Trie) :-
-    '$tbl_answer_update_dl'(Trie, Skeleton).
-
 %!  done_leader(+Status, +Skeleton, +Clause)
 %
 %   Called on completion of a table. Generates the answers from the
@@ -704,7 +730,8 @@ done_abstract_leader(_, Skeleton, Trie) :-
 %   trie_gen_compiled/2 compiles it.  Many tables are never called
 %   again after their leader completes.
 
-:- '$hide'((done_leader/3, '$tbl_leader'/5)).
+:- '$hide'((done_leader/3, '$tbl_leader'/5, run_completed/5,
+            run_completion/3)).
 
 done_leader(true, _, _).                        % single answer, unified
 done_leader(false, _, _) :-                     % no answers
@@ -714,56 +741,6 @@ done_leader(trie, Skeleton, Trie) :-
 done_leader(clause, Skeleton, Clause) :-
     trie_gen_compiled(Clause, Skeleton).
 done_leader(merged, _, _).
-
-%!  run_leader(+Skeleton, +Worker, +SCC, +WorkList, -Status, -Clause,
-%!             +Suspend) is det.
-%
-%   Run the leader of  a  (new)   SCC,  storing  instantiated  copies of
-%   Wrapper into Trie. Status  is  the  status   of  the  SCC  when this
-%   predicate terminates. It is `true`, `false`, `trie` or `clause` if
-%   local completion finished (see '$tbl_leader_complete'/4 and
-%   done_leader/3), or `merged` if running the
-%   completion finds an open (not completed) active goal that resides
-%   in a parent component.  In this case, this SCC has been merged with
-%   this parent.
-%
-%   This inlines the activation of the leader and completion/3.
-%
-%   If the SCC is merged, the answers   it already gathered are added to
-%   the worklist and we shift  (suspend),   turning  our  leader into an
-%   internal node for the upper SCC.  If Suspend is `false`, the caller
-%   does not need the answers and we do not suspend.
-
-run_leader(Skeleton, Worker, SCC, Worklist, Status, Clause, Suspend) :-
-    tdebug(wl_goal(Worklist, Goal, Skeleton)),
-    tdebug(schedule, '-> Activate component ~p for ~p', [SCC, Goal]),
-    tdebug(activate, '~p: created wl=~p', [Skeleton, Worklist]),
-    (   '$tbl_set_delay_list'([]),              % activate, inlines delim/4
-        '$tbl_reset'(Worker, SourceCall, Continuation, Worklist, Skeleton, []),
-        delim_suspended(SourceCall, Continuation, Skeleton, Worklist, []),
-        fail
-    ;   tdebug(schedule, '-> Complete component ~p for ~p', [SCC, Goal]),
-        '$tbl_pop_worklist'(SCC, WorkList1)     % completion
-    ->  (   '$tbl_set_delay_list'([]),
-            (   completion_step(WorkList1)
-            ;   completion_(SCC)
-            ),
-            fail
-        ;   true
-        )
-    ;   true
-    ),
-    '$tbl_leader_complete'(SCC, Skeleton, Status, Clause),
-    tdebug(schedule, '-> Completed component ~p for ~p: ~p', [SCC, Goal, Status]),
-    (   Status == merged
-    ->  tdebug(merge, 'Turning leader ~p into follower', [Goal]),
-        '$tbl_wkl_make_follower'(Worklist),
-        (   Suspend == true
-        ->  shift_for_copy(call_info(Skeleton, Worklist))
-        ;   true
-        )
-    ;   mono_pending                            % completed
-    ).
 
 %!  delim(+Skeleton, +Worker, +WorkList, +Delays)
 %
@@ -790,30 +767,22 @@ run_leader(Skeleton, Worker, SCC, Worklist, Status, Clause, Suspend) :-
 
 delim(Skeleton, Worker, WorkList, Delays) :-
     '$tbl_reset'(Worker, SourceCall, Continuation, WorkList, Skeleton, Delays),
-    delim_suspended(SourceCall, Continuation, Skeleton, WorkList, Delays).
+    '$tbl_suspend'(SourceCall, Continuation, Skeleton, WorkList, Delays),
+    delim_monotonic(SourceCall, Continuation, Skeleton, WorkList, Delays).
 
-delim_suspended(SourceCall, Continuation, Skeleton, WorkList, Delays) :-
-    (   SourceCall = call_info(SrcSkeleton, SourceWL)
-    ->  '$tbl_add_global_delays'(Delays, AllDelays),
-        tdebug(wl_goal(SourceWL, SrcGoal, _)),
-        tdebug(wl_goal(WorkList, DstGoal, _)),
-        tdebug(schedule, 'Suspended ~p, for solving ~p', [SrcGoal, DstGoal]),
-        '$tbl_wkl_add_suspension'(
-            SourceWL,
-            dependency(SrcSkeleton, Continuation, Skeleton, WorkList, AllDelays))
-    ;   SourceCall = call_info(SrcSkeleton, InstSkeleton, SourceWL)
-    ->  '$tbl_add_global_delays'(Delays, AllDelays),
-        tdebug(wl_goal(SourceWL, SrcGoal, _)),
-        tdebug(wl_goal(WorkList, DstGoal, _)),
-        tdebug(schedule, 'Suspended ~p, for solving ~p', [SrcGoal, DstGoal]),
-        '$tbl_wkl_add_suspension'(
-            SourceWL,
-            InstSkeleton,
-            dependency(SrcSkeleton, Continuation, Skeleton, WorkList, AllDelays))
-    ;   '$tbl_wkl_table'(WorkList, ATrie),
-        mon_assert_dep(SourceCall, Continuation, Skeleton, ATrie)
-    ->  delim(Skeleton, Continuation, WorkList, Delays)
-    ).
+%!  delim_monotonic(+Ball, +Continuation, +Skeleton, +WorkList, +Delays)
+%
+%   The worker for WorkList suspended.  If this is due to calling an
+%   incomplete table, '$tbl_suspend'/5 adds the suspension to  the
+%   worklist of that table and _fails_.  Otherwise it succeeds and we
+%   get here.  Ball is a monotonic dependency, which we add before we
+%   continue the worker.
+
+delim_monotonic(Ball, Continuation, Skeleton, WorkList, Delays) :-
+    '$tbl_wkl_table'(WorkList, ATrie),
+    mon_assert_dep(Ball, Continuation, Skeleton, ATrie),
+    !,
+    delim(Skeleton, Continuation, WorkList, Delays).
 
 %!  start_moded_tabling(+Closure, :Wrapper, :Implementation, +Variant, +ModeArgs)
 %
@@ -1016,7 +985,7 @@ completion_(SCC) :-
 %   need to be added to  TargetWorklist.   The  remaining  arguments are
 %   there to restore variable bindings and restore the delay list.
 %
-%   The  suspension  added  by  '$tbl_wkl_add_suspension'/2  is  a  term
+%   The  suspension  added  by  '$tbl_suspend'/5  is  a  term
 %   dependency(SrcWrapper,  Continuation,  Wrapper,  WorkList,  Delays).
 %   Note that:
 %
@@ -1057,7 +1026,8 @@ completion_step(SourceWL) :-
            [TargetGoal, SourceGoal, Answer, Cond]),
     '$tbl_reset'(Resume, SourceCall, Cont,
                  TargetWL, TargetSkeleton, Delays),
-    delim_suspended(SourceCall, Cont, TargetSkeleton, TargetWL, Delays),
+    '$tbl_suspend'(SourceCall, Cont, TargetSkeleton, TargetWL, Delays),
+    delim_monotonic(SourceCall, Cont, TargetSkeleton, TargetWL, Delays),
     fail.
 :- else.
 completion_step(SourceWL) :-                    % inlines delim/4
@@ -1070,7 +1040,8 @@ completion_step(SourceWL) :-                    % inlines delim/4
     ),
     '$tbl_reset'(Resume, SourceCall, Cont,
                  TargetWL, TargetSkeleton, Delays),
-    delim_suspended(SourceCall, Cont, TargetSkeleton, TargetWL, Delays),
+    '$tbl_suspend'(SourceCall, Cont, TargetSkeleton, TargetWL, Delays),
+    delim_monotonic(SourceCall, Cont, TargetSkeleton, TargetWL, Delays),
     fail.
 :- endif.
 
@@ -1089,10 +1060,7 @@ tnot(Goal) :-
     '$tbl_tnot'(Goal, Status, Trie, Skeleton, Worker),
     (   Status = fresh(SCC, WorkList)
     ->  tdebug(tnot, 'tnot: ~p: fresh', [Goal]),
-        '$tbl_leader'(SCC,
-                      run_leader(Skeleton, Worker, SCC, WorkList, LStatus, _,
-                                 false),
-                      Goal, _OldCurrent, Trie),
+        '$tbl_run'(Worker, _, _, WorkList, Skeleton, [], SCC, Trie, LStatus),
         tnot_done_leader(LStatus, Goal, WorkList, Skeleton)
     ;   Status == true
     ->  true
@@ -1107,7 +1075,7 @@ tnot(Goal) :-
 %!  tnot_done_leader(+Status, :Goal, +WorkList, +Skeleton)
 %
 %   Decide on tnot(Goal) after completing  a   new  table  for Goal. See
-%   '$tbl_leader_complete'/4 for Status. If   the component was `merged`
+%   '$tbl_run'/9 for Status.  If the component was `merged`
 %   or there may be conditional answers we must inspect the table.
 
 tnot_done_leader(true, _, _, _) :-              % has an answer
@@ -1180,9 +1148,7 @@ tnot_start_tabling(Closure, Wrapper, Worker) :-
         ;   start_tabling_2(Closure, Wrapper, Worker, Trie, Status, Skeleton)
         )
     ;   Status = fresh(SCC, WorkList)
-    ->  '$tbl_leader'(SCC,
-                      run_leader(Skeleton, Worker, SCC, WorkList, _, _, false),
-                      Wrapper, _OldCurrent, Trie)
+    ->  '$tbl_run'(Worker, _, _, WorkList, Skeleton, [], SCC, Trie, _)
     ;   start_tabling_2(Closure, Wrapper, Worker, Trie, Status, Skeleton)
     ).
 

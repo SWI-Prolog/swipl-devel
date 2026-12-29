@@ -45,6 +45,7 @@ A android		"android"
 A android_api		"android_api"
 A answer		"answer"
 A answer_abstract	"answer_abstract"
+A answers		"answers"
 A anonvar		"_"
 A append		"append"
 A arbitrary		"arbitrary"
@@ -117,6 +118,7 @@ A byte			"byte"
 A c_stack		"c_stack"
 A call			"call"
 A call_continuation	"call_continuation"
+A call_info		"call_info"
 A call_site		"call_site"
 A callable		"callable"
 A callpred		"$callpred"
@@ -215,6 +217,8 @@ A dtbl_dl		"$tbl_dl"
 A dtbl_leader		"$tbl_leader"
 A dtbl_reset		"$tbl_reset"
 A dtbl_resume		"$tbl_resume"
+A dtbl_run		"$tbl_run"
+A dtbl_complete	"$tbl_complete"
 A dtbl_wkl_answer	"$tbl_wkl_answer"
 A dtbl_tnot		"$tbl_tnot"
 A dcall_continuation	"$call_continuation"
@@ -1103,6 +1107,7 @@ A wildcard_option	"wildcard_option"
 A win_file_access_check "win_file_access_check"
 A when_condition	"when_condition"
 A white			"white"
+A work			"work"
 A worklist		"worklist"
 A write			"write"
 A write_attributes	"write_attributes"
@@ -1161,6 +1166,8 @@ F buffer_size		1
 F busy			2
 F call			1
 F call_continuation	1
+F call_info		2
+F call_info		3
 F call_site		2
 F callable		1
 F callpred		2
@@ -1210,6 +1217,7 @@ F detached		1
 F determinism_error	4
 F dependency		1
 F dependency		2
+F dependency		5
 F dexit			2
 F dforeign_registered   2
 F dgarbage_collect	1
@@ -1242,6 +1250,7 @@ F dtabled		2
 F dtbl_leader		5
 F dtbl_reset		6
 F dtbl_resume		4
+F dtbl_run		9
 F dtbl_wkl_answer	3
 F dthread_init		0
 F dthrow		1

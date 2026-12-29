@@ -4666,6 +4666,13 @@ A non-void variable. Create a I_CALL1 instruction for it.
     { Output_0(ci, I_RESET);
       Output_0(ci, I_EXITRESET);
       succeed;
+    } else if ( *arg == ATOM_dtbl_run )		/* $tbl_run */
+    { Output_0(ci, I_TBL_RUN);
+      Output_0(ci, I_TBL_ANSWER);
+      succeed;
+    } else if ( *arg == ATOM_dtbl_complete )	/* $tbl_complete */
+    { Output_0(ci, I_TBL_COMPLETE);
+      succeed;
     } else if ( *arg == ATOM_dcall_cleanup )	/* $call_cleanup */
     { Output_0(ci, I_CALLCLEANUP);
       Output_0(ci, I_EXITCLEANUP);
@@ -8313,6 +8320,14 @@ level_start:
 			    pushed++;
 			    continue;
       case I_RESET:	    *ARGP++ = ATOM_dreset;
+			    pushed++;
+			    continue;
+      case I_TBL_RUN:	    *ARGP++ = ATOM_dtbl_run;
+			    pushed++;
+			    if ( *PC == encode(I_TBL_ANSWER) )
+			      PC++;
+			    continue;
+      case I_TBL_COMPLETE:  *ARGP++ = ATOM_dtbl_complete;
 			    pushed++;
 			    continue;
       case I_YIELD:	    *ARGP++ = ATOM_dyield;
