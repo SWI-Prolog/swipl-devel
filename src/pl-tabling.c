@@ -201,6 +201,9 @@ static bool	delayed_destroy_table(trie *atrie);
 static void	free_worklist(worklist *wl);
 static void	clean_worklist(worklist *wl);
 static void	destroy_depending_worklists(worklist *wl0);
+#ifdef O_PLMT
+static void	abolish_shared_table(trie *atrie);
+#endif
 static void	free_worklist_set(worklist_set *wls, int freewl);
 static void	add_global_worklist(worklist *wl);
 static tbl_component *tbl_create_subcomponent(trie *leader);
@@ -1424,6 +1427,9 @@ using.  abolish_table() obeys the same restriction for the table it is
 asked to abolish; it applies to the tables the abolish cascades into as
 well.  delayed_destroy_table() schedules these for destruction as their
 evaluation completes.
+
+(**) The lock for shared tables is not recursive.  If wl0 belongs to a
+shared table our caller holds it.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 static void
@@ -1437,6 +1443,18 @@ destroy_depending_worklists(worklist *wl0)
   { worklist *wl = popBuffer(&wlset, worklist *);
 
     delete_depending_answers(wl, &wlset);
+#ifdef O_PLMT
+    if ( ison(wl->table, TRIE_ISSHARED) )
+    { bool locked = ison(wl0->table, TRIE_ISSHARED);  /* (**) */
+
+      if ( !locked )
+	LOCK_SHARED_TABLE(wl->table);
+      abolish_shared_table(wl->table);
+      if ( !locked )
+	UNLOCK_SHARED_TABLE(wl->table);
+      continue;
+    }
+#endif
     if ( !delayed_destroy_table(wl->table) )   /* (*) */
       destroy_answer_trie(wl->table);
   }
@@ -5287,6 +5305,34 @@ sweep_orphan_dynamic_tables(DECL_LD)
   }
 }
 
+#ifdef O_PLMT
+/* Abolish a shared table.  Called with the shared table lock held.  If the
+ * table is being evaluated, it is abolished when this completes.
+ */
+
+static void
+abolish_shared_table(trie *atrie)
+{ int mytid = PL_thread_self();
+
+  if ( !atrie->tid )			/* no owner */
+  { take_trie(atrie, mytid);
+    assert(!table_is_incomplete(atrie));
+    reset_answer_table(atrie, false);
+    drop_trie(atrie);
+  } else if ( atrie->tid == mytid )	/* I am the owner */
+  { if ( !delayed_destroy_table(atrie) )
+    { reset_answer_table(atrie, false);
+      drop_trie(atrie);
+      cv_broadcast(&GD->tabling.cvar);
+    }
+  } else
+  { set(atrie, TRIE_ABOLISH_ON_COMPLETE);
+    DEBUG(MSG_TABLING_ABOLISH,
+	  print_answer_table(atrie, "Scheduling for delayed abolish"));
+  }
+}
+#endif
+
 static bool
 abolish_table(trie *atrie)
 { if ( atrie->data.worklist == WL_DYNAMIC )
@@ -5301,26 +5347,9 @@ abolish_table(trie *atrie)
     if ( is_variant_trie(vtrie) )
     {
 #ifdef O_PLMT
-      int mytid = PL_thread_self();
-
       if ( ison(atrie, TRIE_ISSHARED) )
       { LOCK_SHARED_TABLE(atrie);
-	if ( !atrie->tid )			/* no owner */
-	{ take_trie(atrie, mytid);
-	  assert(!table_is_incomplete(atrie));
-	  reset_answer_table(atrie, false);
-	  drop_trie(atrie);
-	} else if ( atrie->tid == mytid )	/* I am the owner */
-	{ if ( !delayed_destroy_table(atrie) )
-	  { reset_answer_table(atrie, false);
-	    drop_trie(atrie);
-	    cv_broadcast(&GD->tabling.cvar);
-	  }
-	} else
-	{ set(atrie, TRIE_ABOLISH_ON_COMPLETE);
-	  DEBUG(MSG_TABLING_ABOLISH,
-		print_answer_table(atrie, "Scheduling for delayed abolish"));
-	}
+	abolish_shared_table(atrie);
 	UNLOCK_SHARED_TABLE(atrie);
       } else
 #endif
