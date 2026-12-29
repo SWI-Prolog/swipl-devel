@@ -562,7 +562,7 @@ as much memory as the current blocks.
 
 static inline trie_children
 load_children(const trie_node *n)
-{ trie_children c = n->children;
+{ trie_children c = node_children(n);
 
   MEMORY_ACQUIRE();
   return c;
@@ -905,8 +905,11 @@ block_copy(trie_children_block *to, const trie_children_block *from,
 
 static bool
 add_child(trie *trie, trie_node *n, trie_node *child)
-{ trie_children c = n->children;
+{ trie_children c = node_children(n);
   word key = child->key;
+
+  if ( unlikely(n->children&TRIE_NODE_DATA) )
+    tbl_move_delayinfo(n);
 
   if ( !c )
   { publish_children(n, (trie_children)child|TRIE_SINGLE_CHILD);
@@ -980,7 +983,7 @@ replace_block(trie *trie, trie_node *n, trie_children_block *b)
 static void
 compact_children(trie *trie, trie_node *n)
 { simpleMutex *m = lock_children(trie, n);
-  trie_children c = n->children;
+  trie_children c = node_children(n);
 
   if ( c && !is_single_child(c) )
   { trie_children_block *b = children_block(c);
@@ -1000,7 +1003,7 @@ compact_children(trie *trie, trie_node *n)
 static bool
 delete_child(trie *trie, trie_node *p, trie_node *child, bool compact)
 { simpleMutex *m = lock_children(trie, p);
-  trie_children c = p->children;
+  trie_children c = node_children(p);
   bool empty = true;
 
   if ( c )
@@ -1476,7 +1479,7 @@ clear_node(trie *trie, trie_node *n, int flags, const value_taker *vt)
   initBuffer(&stack);
 
 next:
-  children = n->children;
+  children = node_children(n);
 
   if ( vt )
   { if ( n->value )
@@ -1613,7 +1616,7 @@ prune_trie(trie *trie, trie_node *root,
       bool choice;
 
       p = n->parent;
-      pc = p->children;
+      pc = node_children(p);
       choice = (pc && !is_single_child(pc));	/* we are enumerating p */
       delete_child(trie, p, n, false);
       destroy_node(trie, n);
@@ -2392,7 +2395,7 @@ typedef struct trie_stats
 static void *
 stat_node(trie_node *n, void *ctx)
 { trie_stats *stats = ctx;
-  trie_children children = n->children;
+  trie_children children = node_children(n);
 
   stats->nodes++;
   if ( isoff(n, TN_CHUNKED) )		/* chunks are added by stat_trie() */
@@ -5076,7 +5079,7 @@ compile_trie_node(DECL_LD trie_node *n, trie_compile_state *state)
   initBuffer(&stack);
 
 next:
-  children = n->children;
+  children = node_children(n);
   if ( n == &state->trie->root )
     goto children;
   key = n->key;

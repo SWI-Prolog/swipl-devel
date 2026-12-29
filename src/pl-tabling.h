@@ -510,6 +510,7 @@ void	tbl_set_incremental_predicate(Definition def, int val);
 atom_t	tbl_complete_answer_clause(Definition def);
 trie_node *tbl_single_answer(trie *atrie);
 void	tbl_release_node(trie *trie, trie_node *n);
+void	tbl_move_delayinfo(trie_node *n);
 bool	tbl_leader_finished(term_t old, term_t catcher,
 			    term_t scc, term_t wrapper);
 bool	tbl_run_start(LocalFrame fr);

@@ -413,10 +413,14 @@ static idg_mdep *idg_mdeps(idg_node *child, idg_node *parent);
 
 #define DL_IS_DELAY_LIST(dl)	((dl) && (dl) != DL_UNDEFINED)
 
-/* The delay info of an answer node is in a table, as few answers have
-   one and adding it to each node would add 8 bytes to every trie node.
-   TN_DELAYINFO tells the node has an entry.  release_answer_node()
-   removes the entry when the node goes.
+/* As few answers have delay info, we do not want to add a field for it to
+   each trie node.  Answer nodes are leaves, so we use the field for the
+   children, tagged with TRIE_NODE_DATA.  Should the node have children,
+   the delay info is in a table.  TN_DELAYINFO tells the node has delay
+   info.  release_answer_node() removes it when the node goes.
+
+   The table used to hold all delay info.  A lookup is typically a cache
+   miss if there are many conditional answers.
 */
 
 static TablePP answer_delay_infos;	/* trie_node -> delay_info */
@@ -424,7 +428,12 @@ static TablePP answer_delay_infos;	/* trie_node -> delay_info */
 static inline delay_info *
 node_delayinfo(const trie_node *n)
 { if ( ison(n, TN_DELAYINFO) )
-  { GET_LD
+  { trie_children c = n->children;
+
+    if ( likely(c&TRIE_NODE_DATA) )
+      return (delay_info*)(c&~(trie_children)TRIE_NODE_DATA);
+
+    GET_LD
     return lookupHTablePP(answer_delay_infos, (void*)n);
   }
 
@@ -436,12 +445,37 @@ set_node_delayinfo(trie_node *n, delay_info *di)
 { GET_LD
 
   if ( di )
-  { updateHTablePP(answer_delay_infos, n, di);
+  { bool in_table = ( ison(n, TN_DELAYINFO) &&
+		      !(n->children&TRIE_NODE_DATA) );
+
+    if ( likely(!in_table && !node_children(n)) )
+    { n->children = (trie_children)di|TRIE_NODE_DATA;
+      MEMORY_RELEASE();
+    } else
+    { updateHTablePP(answer_delay_infos, n, di);
+    }
     set(n, TN_DELAYINFO);
   } else if ( ison(n, TN_DELAYINFO) )
   { clear(n, TN_DELAYINFO);
-    deleteHTablePP(answer_delay_infos, n);
+    if ( likely(n->children&TRIE_NODE_DATA) )
+      n->children = 0;
+    else
+      deleteHTablePP(answer_delay_infos, n);
   }
+}
+
+/* Called if we are about to add a child to `n`, which has delay info in
+   its `children` field.
+*/
+
+void
+tbl_move_delayinfo(trie_node *n)
+{ GET_LD
+  delay_info *di = node_delayinfo(n);
+
+  assert(di);
+  updateHTablePP(answer_delay_infos, n, di);
+  n->children = 0;
 }
 
 #define IDG_CHANGED_NODE	0x0001		/* Normal node change */
@@ -10380,26 +10414,6 @@ general:
 }
 
 
-static
-PRED_IMPL("$tbl_implementation", 2, tbl_implementation, PL_FA_TRANSPARENT)
-{ PRED_LD
-
-  return tbl_implementation(A1, A2, false);
-}
-
-/**
- * '$is_answer_trie'(@Trie, -Type) is semidet
- *
- * True if Trie is an answer trie, possible already destroyed.  Type
- * is one of
- *
- *   - dynamic
- *   - monotonic(How)
- *     How is one of `lazy` or `eager`
- *   - incremental
- *   - normal
- */
-
 /** '$tbl_tnot_merged'(+WorkList, -Status, -Trie) is semidet.
  *
  * Get the status for tnot/1 after running the leader of a new table that
@@ -10432,6 +10446,26 @@ PRED_IMPL("$tbl_tnot_merged", 3, tbl_tnot_merged, 0)
 	   PL_unify_atom(A2, ATOM_delay) );
 }
 
+
+static
+PRED_IMPL("$tbl_implementation", 2, tbl_implementation, PL_FA_TRANSPARENT)
+{ PRED_LD
+
+  return tbl_implementation(A1, A2, false);
+}
+
+/**
+ * '$is_answer_trie'(@Trie, -Type) is semidet
+ *
+ * True if Trie is an answer trie, possible already destroyed.  Type
+ * is one of
+ *
+ *   - dynamic
+ *   - monotonic(How)
+ *     How is one of `lazy` or `eager`
+ *   - incremental
+ *   - normal
+ */
 
 static
 PRED_IMPL("$is_answer_trie", 2, is_answer_trie, 0)

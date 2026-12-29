@@ -59,6 +59,11 @@ The children of a trie node are represented by a tagged word:
     set to NULL and keep their key.  If `index_bits` is non-zero the block
     is followed by an open addressing index of 1<<index_bits uint32_t
     slots holding the entry position+1 (0: empty slot).
+  - data|TRIE_NODE_DATA
+    No children.  An answer node, which is a leaf, uses the field for its
+    delay info.  See set_node_delayinfo() in pl-tabling.c.
+
+Use node_children() to get the children, which is 0 in the last case.
 
 Readers are lock-free.  Writers are serialized by the trie code: either
 the trie has a single writer or the trie is TRIE_CONCURRENT and writers
@@ -68,6 +73,7 @@ lock a stripe that is selected on the parent node.
 typedef uintptr_t trie_children;
 
 #define TRIE_SINGLE_CHILD	0x1
+#define TRIE_NODE_DATA		0x2
 
 typedef struct trie_child
 { word			key;		/* key of the child */
@@ -84,8 +90,6 @@ typedef struct trie_children_block
   struct trie_children_block *older;	/* Next lingering block */
   trie_child		entries[];	/* [capacity], followed by the index */
 } trie_children_block;
-
-#define trie_has_children(n) ((n)->children != 0)
 
 
 #define TN_PRIMARY			0x0001	/* Primary value node */
@@ -110,6 +114,15 @@ typedef struct trie_node
   trie_children		children;
   unsigned		flags;		/* TN_* */
 } trie_node;
+
+static inline trie_children
+node_children(const trie_node *n)
+{ trie_children c = n->children;
+
+  return unlikely(c&TRIE_NODE_DATA) ? 0 : c;
+}
+
+#define trie_has_children(n) (node_children(n) != 0)
 
 #define TRIE_ISSET	0x0001		/* Trie nodes have no value */
 #define TRIE_ISMAP	0x0002		/* Trie nodes have a value */
