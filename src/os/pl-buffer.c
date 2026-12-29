@@ -37,6 +37,15 @@
 #include "pl-incl.h"
 #include "os/pl-cstack.h"
 
+/* First size to allocate if the static buffer is too small.  A `buffer`
+   is typically part of an object and often holds only a few pointers.
+   There may be many of these, e.g., for tables with delays, so we start
+   small.  The other buffers are temporary: we avoid reallocation.  With
+   the word added by tmp_malloc(), this makes 64 bytes.
+*/
+
+#define SMALL_BUFFER_MIN (64-sizeof(word))
+
 int
 growBuffer(Buffer b, size_t minfree)
 { size_t osz = b->max - b->base, sz = osz;
@@ -46,8 +55,8 @@ growBuffer(Buffer b, size_t minfree)
   if ( b->max - b->top >= minfree )
     return true;
 
-  if ( sz < 512 )
-    sz = 512;				/* minimum reasonable size */
+  if ( b->base == b->static_buffer && sz < 512 )
+    sz = osz < STATIC_BUFFER_SIZE ? SMALL_BUFFER_MIN : 512;
   while( top + minfree > sz )
     sz *= 2;
 
