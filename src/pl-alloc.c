@@ -36,6 +36,7 @@
 */
 
 #define EMIT_ALLOC_INLINES 1
+#define _GNU_SOURCE 1			/* get mremap() */
 #include "pl-incl.h"
 #include "os/pl-cstack.h"
 #include "pl-dict.h"
@@ -1302,6 +1303,15 @@ typedef struct
 
 #define SA_OFFSET offsetof(map_region, data)
 
+/* Linux can extend a region by moving the pages, i.e., without copying
+   the data and without page faults for the new location.  The debug
+   version always moves the data and wipes the new memory.
+*/
+
+#if defined(HAVE_MREMAP) && defined(MREMAP_MAYMOVE) && !defined(O_DEBUG)
+#define USE_MREMAP 1
+#endif
+
 static size_t
 pgsize(void)
 { static size_t sz = 0;
@@ -1426,9 +1436,17 @@ tmp_realloc(void *mem, size_t req)
 
 	  return reg->data;
 	} else
-	{ void *ra = tmp_malloc(req);
+	{ void *ra;
 
-	  if ( ra )
+#ifdef USE_MREMAP
+	  if ( (ra=mremap(reg, reg->size, req, MREMAP_MAYMOVE)) != MAP_FAILED )
+	  { reg = ra;
+	    reg->size = req;
+
+	    return reg->data;
+	  }
+#endif
+	  if ( (ra=tmp_malloc(req)) )
 	  { memcpy(ra, mem, reg->size-SA_OFFSET);
 #ifdef O_DEBUG
 	    memset((char*)ra+reg->size-SA_OFFSET, 0xFB,
