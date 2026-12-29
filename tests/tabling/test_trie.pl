@@ -187,6 +187,17 @@ test(gen_compiled3_cycle, error(type_error(acyclic_term,_))) :-
 	X = f(X),
 	trie_insert(T, x, X),
 	forall(trie_gen_compiled(T, K, V), writeln(K-V)).
+% T_FUNCTOR ensures space for trailing its own state.  If it uses all of
+% it, T_VAR trails the first binding of a trie variable beyond the end
+% of the trail.  This only happens if there is space for exactly that
+% many cells, so try any small amount.  The two choice points (f/2 or z,
+% g/1 or h/1) are needed to have the state trailed twice.
+test(gen_compiled2_trail_space) :-
+	trie_new(T),
+	maplist(trie_insert(T), [k(f(_,g(_))), k(f(_,h(_))), k(z)]),
+	forall(between(0, 40, Free),
+	       ( trim_stacks,
+		 gen_with_free_trail(Free, T, k(f(1,g(2)))))).
 test(update_compound_value, A1-B1 == 0-1) :-
 	fresh_atoms(A, B),
 	trie_new(T),
@@ -268,6 +279,27 @@ test_var(X, Y) :-
 fresh_atoms(A, B) :-
 	gensym(trie_value_a_, A),
 	gensym(trie_value_b_, B).
+
+%   gen_with_free_trail(+Free, +Trie, +Key)
+%
+%   Look up Key when the trail has space for about Free more cells.
+
+gen_with_free_trail(Free, Trie, Key) :-
+	length(Older, 100 000),
+	(   fill_trail(Older, Free),	% trails as there is a choice point
+	    assertion(trie_gen_compiled(Trie, Key)),
+	    fail
+	;   true
+	).
+
+fill_trail(Older, Free) :-
+	statistics(trail, Size),
+	statistics(trailused, Used),
+	(   Size-Used =< Free*8
+	->  true
+	;   Older = [x|Older1],
+	    fill_trail(Older1, Free)
+	).
 
 :- end_tests(trie).
 
