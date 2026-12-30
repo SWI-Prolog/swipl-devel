@@ -5091,6 +5091,79 @@ gcEnsureSpace(DECL_LD vm_state *state)
 }
 
 
+#if O_DEBUG
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Validate the chain of foreign frames and that term references that hold
+a local reference point into the local stack.  On failure we print the
+damaged memory and abort.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+#define onLocalUsed(p) \
+	((void*)(p) >= (void*)lBase && (void*)(p) < (void*)lTop && \
+	 (uintptr_t)(p)%sizeof(word) == 0)
+
+#define bad_fli_frame(where, msg, fr, child, at) \
+	LDFUNC(bad_fli_frame, where, msg, fr, child, at)
+static void
+bad_fli_frame(DECL_LD const char *where, const char *msg,
+	      FliFrame fr, FliFrame child, Word at)
+{ int n = 0;
+
+  Sdprintf("\nFLI frame check (%s): %s\n", where, msg);
+  Sdprintf("  frame=%p, child=%p, at=%p\n", fr, child, at);
+  Sdprintf("  lBase=%p, lTop=%p, lMax=%p, gBase=%p, gTop=%p\n",
+	   lBase, lTop, lMax, gBase, gTop);
+  Sdprintf("  fli_context=%p, environment_frame=%p\n",
+	   fli_context, environment_frame);
+
+  for(FliFrame f=fli_context; onLocalUsed(f) && n < 20; f=f->parent, n++)
+  { Sdprintf("  [%d] %p: size=%zd, parent=%p\n", n, f, f->size, f->parent);
+    if ( f == fr || f->parent >= f )
+      break;
+  }
+
+  if ( onLocalUsed(at) )		/* dump around the damage */
+  { Word s = at-(Word)lBase > 16 ? at-16 : (Word)lBase;
+    Word e = (Word)lTop-at > 32 ? at+32 : (Word)lTop;
+
+    for( ; s<e; s++ )
+      Sdprintf("  %s %p: 0x%016llx\n", s == at ? "->" : "  ",
+	       s, (unsigned long long)*s);
+  }
+
+  sysError("Damaged foreign frame (%s): %s", where, msg);
+}
+
+#define check_fli_frames(where) LDFUNC(check_fli_frames, where)
+static void
+check_fli_frames(DECL_LD const char *where)
+{ FliFrame child = NULL;
+
+  for(FliFrame fr = fli_context; fr; child = fr, fr = fr->parent)
+  { Word end = child ? (Word)child : (Word)lTop;
+
+    if ( unlikely(!onLocalUsed(fr) || (Word)(fr+1) > end) )
+    { bad_fli_frame(where, child ? "bad parent" : "bad fli_context",
+		    fr, child, (Word)child);
+      return;
+    }
+    if ( unlikely(fr->size > (size_t)(end-(Word)(fr+1))) )
+    { bad_fli_frame(where, "bad size", fr, child, (Word)fr);
+      return;
+    }
+
+    Word sp = refFliP(fr, 0);
+    for(size_t n = fr->size; n-- > 0; sp++)
+    { if ( unlikely(isLocalRef(*sp)) && !onLocalUsed(unRef(*sp)) )
+      { bad_fli_frame(where, "bad local reference", fr, child, sp);
+	return;
+      }
+    }
+  }
+}
+#endif /*O_DEBUG*/
+
+
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 garbageCollect() returns one of true (ok),   false (blocked or exception
 in printMessage()) or *_OVERFLOW if the   local  stack cannot accomodate
@@ -5144,6 +5217,7 @@ garbageCollect(gc_reason_t reason)
 
   get_vmi_state(LD->query, &state);
   safeLTop = lTop;
+  DEBUG(CHK_SECURE, check_fli_frames("GC entry"));
   minor = gen_minor_gc(reason);
   if ( minor )
     gen_compact_remembered();
@@ -5215,6 +5289,7 @@ garbageCollect(gc_reason_t reason)
   gvars = gvars_to_term_refs(&saved_bar_at);
   genroots = gen_roots_to_term_refs();
   save_grefs();
+  DEBUG(CHK_SECURE, check_fli_frames("before mark"));
   DEBUG(CHK_SECURE, check_foreign());
   tag_trail();
   mark_phase(&state);
