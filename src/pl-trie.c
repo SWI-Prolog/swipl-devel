@@ -621,7 +621,7 @@ child_hash(word key)
 	(((trie_slot)(child) & (((trie_slot)1<<SLOT_TAG_SHIFT)-1)) | (t))
 #else
 #define hash_tag(hash)      ((trie_slot)0)
-#define slot_has_tag(s, t)  true
+#define slot_has_tag(s, t)  ((void)(t), true)
 #define slot_child(s)       ((trie_node*)(s))
 #define make_slot(child, t) ((trie_slot)(child))
 #endif
