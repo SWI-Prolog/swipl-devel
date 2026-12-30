@@ -39,7 +39,8 @@
           [ test_qlf/0
           ]).
 :- use_module(library(plunit)).
-:- use_module(library(filesex), [directory_file_path/3]).
+:- use_module(library(filesex),
+              [directory_file_path/3, delete_directory_and_contents/1]).
 :- use_module(library(debug), [assertion/1, debug/3]).
 :- use_module(library(apply), [maplist/3, maplist/2]).
 :- use_module(library(prolog_code), [pi_head/2]).
@@ -47,9 +48,30 @@
 :- use_module(library(prolog_qlfmake), []).
 
 test_qlf :-
-    run_tests([ qlf,
-                qlf_staleness
-              ]).
+    call_cleanup(
+        run_tests([ qlf,
+                    qlf_staleness
+                  ]),
+        delete_private_dir).
+
+%!  private_dir(-Dir) is det.
+%
+%   Directory for our files.  This must be private to this process as
+%   tests of different builds may run concurrently.
+
+:- dynamic
+    private_dir_store/1.
+
+private_dir(Dir) :-
+    private_dir_store(Dir),
+    !.
+private_dir(Dir) :-
+    tmp_directory(test_qlf, Dir),
+    asserta(private_dir_store(Dir)).
+
+delete_private_dir :-
+    forall(retract(private_dir_store(Dir)),
+           delete_directory_and_contents(Dir)).
 
 find_me.
 file_path(File, Path) :-
@@ -164,7 +186,7 @@ test(expansion_aux,
 %   auxiliary clause.
 
 expansion_aux_file(Pl, Qlf) :-
-    current_prolog_flag(tmp_dir, Tmp),
+    private_dir(Tmp),
     directory_file_path(Tmp, 'test_qlf_expansion_aux.pl', Pl),
     file_name_extension(Base, pl, Pl),
     file_name_extension(Base, qlf, Qlf),
@@ -186,7 +208,7 @@ expansion_aux_file(Pl, Qlf) :-
 %   A source with a clause that has more than 65535 variables.
 
 many_vars_file(Pl, Qlf) :-
-    current_prolog_flag(tmp_dir, Tmp),
+    private_dir(Tmp),
     directory_file_path(Tmp, 'test_qlf_many_vars.pl', Pl),
     file_name_extension(Base, pl, Pl),
     file_name_extension(Base, qlf, Qlf),
@@ -406,7 +428,7 @@ test(but_loaded_from_source_in_system_mode,
 %   compiled from it, so that the times of both are ours to set.
 
 compiled_file(Pl, Qlf) :-
-    current_prolog_flag(tmp_dir, Tmp),
+    private_dir(Tmp),
     directory_file_path(Tmp, 'test_qlf_staleness.pl', Pl),
     file_name_extension(Base, pl, Pl),
     file_name_extension(Base, qlf, Qlf),
@@ -430,7 +452,7 @@ prolog:qlf_dependency(File, Dependency) :-
     hook_dependency(File, Dependency).
 
 compiled_with_dependency(Pl, Qlf, Dep) :-
-    current_prolog_flag(tmp_dir, Tmp),
+    private_dir(Tmp),
     directory_file_path(Tmp, 'test_qlf_dependency.pl', Dep),
     write_source(Dep, "% what the compiled file copied\n"),
     retractall(hook_dependency(_, _)),
@@ -445,7 +467,7 @@ compiled_with_dependency(Pl, Qlf, Dep) :-
 %   of `consult` or `include`.  Either way Part is compiled into QlfFile.
 
 compiled_with_part(How, Pl, Qlf, Part) :-
-    current_prolog_flag(tmp_dir, Tmp),
+    private_dir(Tmp),
     directory_file_path(Tmp, 'test_qlf_part.pl', Part),
     directory_file_path(Tmp, 'test_qlf_whole.pl', Pl),
     file_name_extension(Base, pl, Pl),
@@ -513,7 +535,7 @@ test_files(Spec, Prolog, Qlf) :-
     file_path(RelFile, Prolog),
     file_base_name(Prolog, Base),
     file_name_extension(Base, qlf, QlfFile),
-    current_prolog_flag(tmp_dir, Tmp),
+    private_dir(Tmp),
     directory_file_path(Tmp, QlfFile, Qlf).
 
 %!  qlf_trip(+Prolog, +Qlf, :Goals, -Expected, -Found) is det.
