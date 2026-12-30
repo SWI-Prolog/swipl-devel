@@ -7049,6 +7049,7 @@ read_clause(DECL_LD IOSTREAM *s, term_t term, term_t options)
     return false;
 
 retry:
+  tpos = comments = opt_comments = varprefix = 0; /* rewind invalidates them */
   init_read_data(&rd, s);
 
   if ( options &&
