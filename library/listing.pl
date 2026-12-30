@@ -418,6 +418,7 @@ write_declarations([H|T], Module) :-
 %       If specified and Head is a thread_local predicate, list the
 %       clauses of the given thread rather than the calling thread.
 
+:- if(current_prolog_flag(threads, true)).
 list_clauses(Pred, Source, Options) :-
     predicate_property(Pred, thread_local),
     option(thread(Thread), Options),
@@ -436,6 +437,7 @@ list_clauses(Pred, Source, Options) :-
     forall(member(Ref, Refs),
            ( rule(Module:GenHead, Rule, Ref),
              list_clause(Module:Rule, Ref, Source, Options))).
+:- endif.
 :- if(current_predicate('$local_definitions'/2)).
 list_clauses(Pred, Source, _Options) :-
     predicate_property(Pred, thread_local),
