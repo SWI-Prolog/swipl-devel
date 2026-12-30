@@ -5811,6 +5811,9 @@ del_attr_(Attr, Var) :- del_attr(Var, Attr).
 
 with_local_attributes(Vars, Attrs, Goal, Result) :-
         catch((maplist(del_vars_attr(Vars), Attrs),
+               % Goal may post constraints.  Do not let these run the
+               % propagators that are pending outside this scope.
+               b_setval('$clpfd_queue', fast_slow([],[])),
                Goal,
                maplist(del_attrs, Vars),
                % reset all attributes, only the result matters
