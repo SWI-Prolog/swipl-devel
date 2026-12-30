@@ -66,6 +66,15 @@ test(warn_singletons, Messages =@= [singletons(a(_,_,_,_,_), ['_a','A'])]) :-
                                [ singletons(warning)
                                ]),
                    Messages).
+test(clause_after_error,                % with a comment hook
+     [ Terms == [p(1),p(3),p(4),end_of_file],
+       setup(asserta((prolog:comment_hook(_,_,_,_) :- fail), Ref)),
+       cleanup(erase(Ref))
+     ]) :-
+    catch_messages(error,
+                   read_clauses("p(1).\np(2) x.\np(3).\np(4).\n", Terms),
+                   Messages),
+    assertion(length(Messages, 1)).
 test(position,
      [Query,TermPos,Comments] ==
      [true,7-11,['$stream_position'(0,0,0,0)-"%hello"]]) :-
@@ -398,6 +407,22 @@ term_position_check(TermString, ExpectedTerm, ExpectedTermPos, Options) :-
     assertion(Term =@= ExpectedTerm),
     assertion(TermPos == ExpectedTermPos),
     assertion(valid_term_position(Term, TermPos)).
+
+:- multifile prolog:comment_hook/4.
+:- dynamic prolog:comment_hook/4.
+
+read_clauses(String, Terms) :-
+    setup_call_cleanup(
+        open_string(String, In),
+        read_clauses_from(In, Terms),
+        close(In)).
+
+read_clauses_from(In, [H|T]) :-
+    read_clause(In, H, []),
+    (   H == end_of_file
+    ->  T = []
+    ;   read_clauses_from(In, T)
+    ).
 
 %%	catch_messages(+Kind, :Goal, -Messages) is semidet.
 
