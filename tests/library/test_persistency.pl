@@ -46,12 +46,14 @@
 
 Tests recovery from a database file of which the last term was only
 partially written, e.g., because the disk was full or the process was
-killed while writing, and that db_sync/1 does not lose modifications
-made by other threads.
+killed while writing, that reloading a modified file does not leak
+streams and that db_sync/1 does not lose modifications made by other
+threads.
 */
 
 test_persistency :-
     run_tests([ persistency_recover,
+		persistency_reload,
 		persistency_threads
 	      ]).
 
@@ -183,6 +185,24 @@ write_truncated_db(File, Size) :-
     db_bytes(File, Truncated).
 
 
+%!  reload_db(+File, +Bytes, -Loaded, -Streams) is det.
+%
+%   Attach File, replace its content with Bytes and reload it.  Loaded
+%   are the facts after reloading and Streams are the streams that are
+%   still open on File.
+
+reload_db(File, Bytes, Loaded, Streams) :-
+    db_attach(File, []),
+    time_file(File, Time0),
+    db_bytes(File, Bytes),
+    Time is Time0+10,			% ensure it is considered modified
+    set_time_file(File, _, [modified(Time)]),
+    db_sync(reload),
+    findall(Name-Value, fact(Name, Value), Loaded),
+    findall(S, stream_property(S, file_name(File)), Streams),
+    forall(member(S, Streams), close(S)),
+    db_detach.
+
 %!  gc_concurrent_assert(+File, -InMemory, -OnDisk) is det.
 %
 %   Attach File, add 5000 facts and run db_sync(gc(always)) a few times
@@ -299,6 +319,24 @@ test(no_db, [ setup(( tmp_db(File),
     load_db(File, _).
 
 :- end_tests(persistency_recover).
+
+:- begin_tests(persistency_reload).
+
+% Reload a file that was modified by another process.  Old files have no
+% leading created(Stamp) term.  These cannot be loaded incrementally.
+% The attempt to do so must close the file.
+
+test(close, [ forall(member(Header, ["", "created(1.0).\n"])),
+	      setup(tmp_db(File)),
+	      cleanup(delete_file(File)),
+	      Loaded-Streams == [a-1,b-2]-[]
+	    ]) :-
+    string_concat(Header, "assert(fact(a,1)).\n", Content1),
+    string_concat(Content1, "assert(fact(b,2)).\n", Content2),
+    db_bytes(File, Content1),
+    reload_db(File, Content2, Loaded, Streams).
+
+:- end_tests(persistency_reload).
 
 :- begin_tests(persistency_threads, [condition(current_prolog_flag(threads, true))]).
 

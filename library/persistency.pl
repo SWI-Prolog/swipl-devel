@@ -360,13 +360,12 @@ db_load(Module, File) :-
 db_load_incremental(Module, File) :-
     db_file(Module, File, Created, _, EndPos0),
     setup_call_cleanup(
-        ( open(File, read, In, [ encoding(utf8), newline(posix),
-                                 encoding_errors(error)
-                               ]),
-          read_action(In, created(Created0)),
-          set_stream_position(In, EndPos0)
-        ),
-        ( Created0 == Created,
+        open(File, read, In, [ encoding(utf8), newline(posix),
+                               encoding_errors(error)
+                             ]),
+        ( read_action(In, created(Created0)),
+          Created0 == Created,
+          set_stream_position(In, EndPos0),
           debug(db, 'Incremental load from ~p', [EndPos0]),
           load_db_end(In, Module, File, _Created, EndPos)
         ),
