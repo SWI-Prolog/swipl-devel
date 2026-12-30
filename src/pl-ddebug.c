@@ -49,8 +49,6 @@
 #undef LD
 #define LD LOCAL_LD
 
-#ifdef O_PROFILE
-
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 Record the proof tree of a goal for declarative debugging.  The design is
 in doc/ddebug/data-collection.md.  The hooks are at the same places as
@@ -1061,8 +1059,14 @@ PRED_IMPL("$proof_start", 1, proof_start, PL_FA_NONDETERMINISTIC)
       Word p, st;
       term_t tmp = PL_new_term_ref();
 
-      if ( LD->profile.active || LD->ddebug.active )
-      { PL_put_atom(tmp, LD->profile.active ? ATOM_profile : ATOM_proof);
+#ifdef O_PROFILE
+      bool profiling = LD->profile.active;
+#else
+      bool profiling = false;
+#endif
+
+      if ( profiling || LD->ddebug.active )
+      { PL_put_atom(tmp, profiling ? ATOM_profile : ATOM_proof);
 	return PL_permission_error("record", "proof", tmp);
       }
       session = ++LD->ddebug.last_session;
@@ -1169,11 +1173,7 @@ PRED_IMPL("$proof_stop", 4, proof_stop, PL_FA_NONDETERMINISTIC)
   }
 }
 
-#endif /*O_PROFILE*/
-
 BeginPredDefs(ddebug)
-#ifdef O_PROFILE
   PRED_DEF("$proof_start", 1, proof_start, PL_FA_NONDETERMINISTIC)
   PRED_DEF("$proof_stop",  4, proof_stop,  PL_FA_NONDETERMINISTIC)
-#endif
 EndPredDefs

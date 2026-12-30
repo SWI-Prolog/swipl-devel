@@ -42,8 +42,6 @@
 #undef LD
 #define LD LOCAL_LD
 
-#ifdef O_PROFILE
-
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 Storage for the search recorder of pl-ddebug.c: all calls with all their
 answers.  They must survive backtracking and are thus stored outside the
@@ -468,14 +466,10 @@ PRED_IMPL("$search_goal", 4, search_goal, 0)
   return r && unify_record(A4, r);
 }
 
-#endif /*O_PROFILE*/
-
 BeginPredDefs(ddsearch)
-#ifdef O_PROFILE
   PRED_DEF("$search_new",    2, search_new,    0)
   PRED_DEF("$search_call",   3, search_call,   0)
   PRED_DEF("$search_calls",  3, search_calls,  0)
   PRED_DEF("$search_answer", 3, search_answer, 0)
   PRED_DEF("$search_goal",   4, search_goal,   0)
-#endif
 EndPredDefs

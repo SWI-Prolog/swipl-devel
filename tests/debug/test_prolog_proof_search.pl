@@ -126,11 +126,16 @@ test(usable_after_error, Count == 3) :-
     record_search(q(_), S),
     find(S, q(_), Q),
     search_property(Q, answer_count(Count)).
-test(time_limit, Status-Ex == raised-time_limit_exceeded(proof_search)) :-
+test(time_limit, [ condition(exists_source(library(time))),
+                   Status-Ex == raised-time_limit_exceeded(proof_search) ]) :-
     record_search(loop, S, [time_limit(0.05), exception(Ex)]),
     find(S, loop, L),
     search_status(L, Status).
-test(outer_time_limit, Ex == time_limit_exceeded) :- % pass to its owner
+test(no_time_limit, [ condition(\+ exists_source(library(time))),
+                      error(existence_error(source_sink, library(time))) ]) :-
+    record_search(loop, _, [time_limit(0.05)]).
+test(outer_time_limit, [ condition(exists_source(library(time))),
+                         Ex == time_limit_exceeded ]) :- % pass to its owner
     catch(call_with_time_limit(0.05,
                                record_search(loop, _, [time_limit(10)])),
           Ex, true).

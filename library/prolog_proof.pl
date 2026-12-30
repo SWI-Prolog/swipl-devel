@@ -69,7 +69,7 @@ This library records how a goal was proved.  This is the basis for
 explaining answers and for finding the clause that is responsible for a
 wrong answer (_declarative debugging_).
 
-The recorder uses the hooks of the profiler.  It does not run the program
+The recorder is part of the virtual machine.  It does not run the program
 in debug mode, so last call optimization is preserved.  Recording and
 profiling cannot be combined.  The proof is created on the stacks.
 Failed branches are discarded by backtracking.

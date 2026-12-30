@@ -36,8 +36,6 @@
 #ifndef PL_DDEBUG_H_INCLUDED
 #define PL_DDEBUG_H_INCLUDED
 
-#ifdef O_PROFILE			/* shares frame field with profiler */
-
 /* fr->proof_info holds the depth of the open call of the frame and
    whether this call is the one of the frame itself:
 
@@ -94,12 +92,4 @@ COLD void	dd_hazard(uint64_t flag);
 
 #undef LDFUNC_DECLARATIONS
 
-#else /*O_PROFILE*/
-
-#define Recording(g)			/* used without ; after a block */
-#define RecordOrThrow(goal)
-#define SUSPEND_RECORDING() (void)0
-#define RESUME_RECORDING()  (void)0
-
-#endif /*O_PROFILE*/
 #endif /*PL_DDEBUG_H_INCLUDED*/

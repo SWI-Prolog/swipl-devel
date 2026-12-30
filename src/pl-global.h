@@ -1053,7 +1053,6 @@ struct PL_local_data
     } local;
   } clauses;
 
-#ifdef O_PROFILE
   struct				/* See pl-ddebug.c */
   { term_t	root;			/* State of the recorder */
     bool	active;			/* We are recording */
@@ -1070,7 +1069,6 @@ struct PL_local_data
     term_t	tmp;			/* Term to be recorded */
     struct dd_clause_cache *clauses;	/* Clause --> clause reference */
   } ddebug;
-#endif
 
 #ifdef O_COVERAGE
   struct

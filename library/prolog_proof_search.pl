@@ -78,7 +78,8 @@ slower, notably for goals with large arguments.  The calls that are
 recorded and the limit on the size are the same as for record_proof/3.
 */
 
-:- autoload(library(error), [must_be/2, permission_error/3]).
+:- autoload(library(error),
+            [must_be/2, permission_error/3, existence_error/2]).
 :- autoload(library(lists), [member/2, nth1/3]).
 :- autoload(library(option), [option/2, option/3, merge_options/3]).
 :- autoload(library(prolog_proof),
@@ -113,7 +114,8 @@ recorded and the limit on the size are the same as for record_proof/3.
 %       Stop after Count answers of Goal.  Default is `infinite`.
 %     - time_limit(+Seconds)
 %       End the search with the exception
-%       time_limit_exceeded(proof_search).
+%       time_limit_exceeded(proof_search).  This requires library(time),
+%       which is not available in the single threaded version.
 %     - exception(-Exception)
 %       Unify Exception with the exception that ended the search or `[]`.
 %       If this option is not provided, exceptions are only visible from
@@ -132,6 +134,7 @@ record_search(Goal, Call, Options) :-
     option(max_answers(MaxAnswers), Options, 1 000),
     must_be(positive_integer, MaxAnswers),
     option(max_solutions(Max), Options, infinite),
+    check_time_limit(Options),
     '$search_new'(Search, MaxAnswers),
     proof_root(MaxNodes, Search, Root),
     catch(\+ \+ run_limited(Options, Root, Goal, Max), Ex, true),
@@ -149,6 +152,16 @@ pass_exception(time_limit_exceeded).
 pass_exception(time_limit_exceeded(Context)) :-
     Context \== proof_search.
 pass_exception(error(permission_error(record, proof, _), _)).
+
+%   Raise an error rather than reporting the missing library as an
+%   exception of the goal.
+
+check_time_limit(Options) :-
+    option(time_limit(_), Options),
+    \+ exists_source(library(time)),
+    !,
+    existence_error(source_sink, library(time)).
+check_time_limit(_).
 
 run_limited(Options, Root, Goal, Max) :-
     option(time_limit(Time), Options),

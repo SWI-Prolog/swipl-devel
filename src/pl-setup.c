@@ -1670,10 +1670,8 @@ emptyStacks(void)
     LD->tabling.delay_list  = init_delay_list();
     LD->tabling.idg_current = PL_new_term_ref();
     LD->tabling.link_current = PL_new_term_ref();
-#ifdef O_PROFILE
     LD->ddebug.root         = PL_new_term_ref();
     LD->ddebug.tmp          = PL_new_term_ref();
-#endif
 #ifdef O_GVAR
     destroyGlobalVars();
 #endif

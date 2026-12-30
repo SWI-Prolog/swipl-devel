@@ -1461,6 +1461,7 @@ typedef uint64_t lgen_t;
 	     clearLocal(fr, FR_PROOF); \
 	     setLocal(fr, FR_PROF_NODE); \
 	   } while(0)
+#endif
 
 /* The proof recorder (pl-ddebug.c) uses the same field if FR_PROOF is
    set.  The value holds the depth of the open call of the frame.  As it
@@ -1473,7 +1474,6 @@ typedef uint64_t lgen_t;
 	     clearLocal(fr, FR_PROF_NODE); \
 	     setLocal(fr, FR_PROOF); \
 	   } while(0)
-#endif
 #define FR_CLEAR_NEXT	(FR_LCO_CLEAR|FR_DET|FR_DETGUARD)
 #define FR_CLEAR_ALWAYS (FR_CONTEXT|FR_DETGUARD_SET)
 #define FR_CLEAR_FLAGS	(FR_CLEAR_NEXT|FR_CLEAR_ALWAYS|FR_LEVEL|FR_LCO)
@@ -2099,12 +2099,12 @@ struct localFrame
 #endif
   unsigned int	level;			/* recursion level */
   unsigned int	flags;			/* packed long holding: */
-#ifdef O_PROFILE
   union
-  { struct call_node *prof_node;	/* Profiling node (FR_PROF_NODE) */
-    uintptr_t	proof_info;		/* Proof recorder (FR_PROOF) */
-  };
+  { uintptr_t	proof_info;		/* Proof recorder (FR_PROOF) */
+#ifdef O_PROFILE
+    struct call_node *prof_node;	/* Profiling node (FR_PROF_NODE) */
 #endif
+  };
 } WORD_ALIGNED;
 
 

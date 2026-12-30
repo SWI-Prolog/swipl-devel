@@ -2357,10 +2357,7 @@ END_VMH
 	} while(0)
 
 VMH(depart_alerted, 0, (), ())
-{
-#ifdef O_PROFILE
-  Code callpc = PC;			/* return address of the call */
-#endif
+{ Code callpc = PC;			/* return address of the call */
 					/* play safe */
   lTop = (LocalFrame) argFrameP(FR, DEF->functor->arity);
   setGenerationFrame(FR);
@@ -2678,9 +2675,11 @@ END_VMH
 VMH(exit_continue_alerted, 0, (), ())
 { EXIT_CONTINUE_LEAVE();
 #ifdef O_PROFILE
-  if ( unlikely(LD->profile.active || LD->ddebug.active) )
+  if ( unlikely(LD->profile.active) )
     VMH_GOTO(exit_profile);
 #endif
+  if ( unlikely(LD->ddebug.active) )
+    VMH_GOTO(exit_profile);
   NEXT_INSTRUCTION;
 }
 END_VMH
@@ -2852,8 +2851,8 @@ VMI(I_EXITQUERY, 0, 0, ())
     else
       profResumeParent(NULL);
   }
-  RecordOrThrow(dd_exit(parentFrame(FR)))
 #endif
+  RecordOrThrow(dd_exit(parentFrame(FR)))
 
   QF->foreign_frame = PL_open_foreign_frame();
 
@@ -6887,9 +6886,9 @@ VMH(i_metacall_common, 3, (Word, int, bool), (a, callargs, is_call0))
 #ifdef O_PROFILE
 	if ( ison(FR, FR_PROF_NODE) )
 	  setProfNodeFrame(NFR, FR->prof_node);
-	else if ( ison(FR, FR_PROOF) )
-	  setProofFrame(NFR, FR->proof_info);
 #endif
+	if ( ison(FR, FR_PROOF) )
+	  setProofFrame(NFR, FR->proof_info);
 #ifdef O_LOGICAL_UPDATE
 	cl->generation.erased = GEN_INFINITE;
 	cl->generation.created = global_generation();

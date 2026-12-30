@@ -142,7 +142,8 @@ test(backtrace, E-Text =@= error(type_error(evaluable, a/0),
     has(Out, "Arithmetic: `a/0' is not a function"),
     has(Out, "type_err2(1) at "),
     has(Out, "Recording all calls").
-test(abort, Status-Msgs == exception(unwind(abort))-[]) :- % do not search
+test(abort, [ condition(current_prolog_flag(threads, true)),
+              Status-Msgs == exception(unwind(abort))-[] ]) :- % do not search
     thread_self(Me),
     thread_create(dd_messages(ddebug(abort), Me), Id),
     thread_join(Id, Status),

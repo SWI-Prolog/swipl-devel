@@ -36,8 +36,6 @@
 #ifndef PL_DDSEARCH_H_INCLUDED
 #define PL_DDSEARCH_H_INCLUDED
 
-#ifdef O_PROFILE
-
 /* Index of a call or answer.  Zero means none.  Call 0 is the root */
 typedef uint32_t sr_index;
 
@@ -114,5 +112,4 @@ void		search_drop_deep(dd_search *s, size_t limit);
 #define validCall(s, i, cid) \
 	((size_t)(i) < (s)->call_top && (s)->calls[i].id == (cid))
 
-#endif /*O_PROFILE*/
 #endif /*PL_DDSEARCH_H_INCLUDED*/

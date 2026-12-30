@@ -198,10 +198,10 @@ if(MULTI_THREADED)
   list(APPEND SWIPL_DATA_library threadutil.pl thread.pl thread_pool.pl
        rwlocks.pl)
 endif()
+list(APPEND SWIPL_DATA_library prolog_proof.pl prolog_proof_search.pl
+     prolog_diagnose.pl prolog_ddebug_session.pl prolog_ddebug.pl)
 if(O_PROFILE)
-  list(APPEND SWIPL_DATA_library prolog_profile.pl prolog_proof.pl
-       prolog_proof_search.pl prolog_diagnose.pl prolog_ddebug_session.pl
-       prolog_ddebug.pl)
+  list(APPEND SWIPL_DATA_library prolog_profile.pl)
 endif()
 
 set(SWIPL_DATA_library_lynx format.pl html_style.pl html_text.pl

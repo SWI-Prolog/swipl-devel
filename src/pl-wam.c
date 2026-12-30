@@ -222,8 +222,8 @@ updateAlerted(PL_local_data_t *ld)
     }
 #ifdef O_PROFILE
     if ( ld->profile.active )			mask |= ALERT_PROFILE;
-    if ( ld->ddebug.active )			mask |= ALERT_PROOF;
 #endif
+    if ( ld->ddebug.active )			mask |= ALERT_PROOF;
 #ifdef O_ENGINES
     if ( ld->thread.exit_requested )		mask |= ALERT_EXITREQ;
 #endif
@@ -3242,9 +3242,9 @@ PL_open_query(Module ctx, int flags, Procedure proc, term_t args)
 #ifdef O_PROFILE
   if ( LD->profile.active )
     setProfNodeFrame(top, profCall(top->predicate));
+#endif
   if ( LD->ddebug.active )
     dd_open_query(top);
-#endif
   fr                 = &qf->frame;
   IS_WORD_ALIGNED(fr);
   fr->parent         = top;
