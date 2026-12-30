@@ -591,12 +591,15 @@ A common basis for C keywords.
 #define ASSUME(expr) assert(expr)
 #endif
 
+/* Use !!(x) because __builtin_expect() takes a `long`, which drops the
+   high bits of 64 bit flags if `long` is 32 bits (Windows, WASM).
+*/
 #ifdef HAVE___BUILTIN_EXPECT
 #define likely(x)       (__builtin_expect(!!(x), true)  != 0)
-#define unlikely(x)     (__builtin_expect(  (x), false) != 0)
+#define unlikely(x)     (__builtin_expect(!!(x), false) != 0)
 #else
 #define likely(x)	(!!(x))
-#define unlikely(x)	(x)
+#define unlikely(x)	(!!(x))
 #endif
 
 /* COLD marks functions that are only called on slow paths: errors,
