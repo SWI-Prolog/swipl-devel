@@ -37,7 +37,8 @@
           [ test_load_context/0
           ]).
 :- use_module(library(plunit)).
-:- use_module(library(filesex), [directory_file_path/3]).
+:- use_module(library(filesex),
+              [directory_file_path/3, delete_directory_and_contents/1]).
 :- use_module(library(lists), [member/2]).
 
 /** <module> Loading a file records the module it was loaded from
@@ -55,9 +56,30 @@ Run with:
 */
 
 test_load_context :-
-    run_tests([ load_context,
-                non_module
-              ]).
+    call_cleanup(
+        run_tests([ load_context,
+                    non_module
+                  ]),
+        delete_private_dir).
+
+%!  private_dir(-Dir) is det.
+%
+%   Directory for our files.  This must be private to this process as
+%   tests of different builds may run concurrently.
+
+:- dynamic
+    private_dir_store/1.
+
+private_dir(Dir) :-
+    private_dir_store(Dir),
+    !.
+private_dir(Dir) :-
+    tmp_directory(test_load_context, Dir),
+    asserta(private_dir_store(Dir)).
+
+delete_private_dir :-
+    forall(retract(private_dir_store(Dir)),
+           delete_directory_and_contents(Dir)).
 
 :- begin_tests(load_context).
 
@@ -177,7 +199,7 @@ write_files(Parent, Part) :-
     write_file(Parent, ParentText).
 
 tmp_file_name(Base, Path) :-
-    current_prolog_flag(tmp_dir, Tmp),
+    private_dir(Tmp),
     directory_file_path(Tmp, Base, Path).
 
 write_file(File, Text) :-
