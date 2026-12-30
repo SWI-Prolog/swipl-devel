@@ -57,8 +57,9 @@ The children of a trie node are represented by a tagged word:
     adding children, so enumerating the entries by position is (weakly)
     consistent with concurrent insertion.  Deleted entries have `child`
     set to NULL and keep their key.  If `index_bits` is non-zero the block
-    is followed by an open addressing index of 1<<index_bits uint32_t
-    slots holding the entry position+1 (0: empty slot).
+    is followed by an open addressing index of 1<<index_bits trie_slot
+    slots holding the child and some bits of the hash of its key (0: empty
+    slot, 1: deleted).
   - data|TRIE_NODE_DATA
     No children.  An answer node, which is a leaf, uses the field for its
     delay info.  See set_node_delayinfo() in pl-tabling.c.
@@ -79,6 +80,8 @@ typedef struct trie_child
 { word			key;		/* key of the child */
   struct trie_node     *child;		/* the child or NULL if deleted */
 } trie_child;
+
+typedef uintptr_t trie_slot;		/* Slot of the index */
 
 typedef struct trie_children_block
 { unsigned		count;		/* entries in use (live and dead) */
@@ -108,11 +111,12 @@ typedef struct trie_children_block
 	 TN_IDG_UNCONDITIONAL|TN_IDG_AS_LAST)
 
 typedef struct trie_node
-{ word			value;
-  word			key;
-  struct trie_node     *parent;
-  trie_children		children;
+{ word			value;		/* First: used to add an answer. */
+  word			key;		/* Keep together: a cache miss */
   unsigned		flags;		/* TN_* */
+  unsigned		pos;		/* Position in the parent's block */
+  trie_children		children;
+  struct trie_node     *parent;
 } trie_node;
 
 static inline trie_children

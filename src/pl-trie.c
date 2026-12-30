@@ -532,7 +532,10 @@ trie_clean(trie *trie)
 The children of a node are represented as  described with `trie_children`
 in pl-trie.h: none, a single child  or   a  trie_children_block.  Blocks
 upto TRIE_LINEAR_MAX entries are searched  linearly. Larger blocks have
-an open addressing index with at least two slots per entry.
+an open addressing index with at least two  slots per entry. A slot holds
+the child, so a lookup does not access  the entry. This matters: for big
+tables each step is a cache miss and adding  an answer needs the node of
+the answer anyway.
 
 Readers are lock-free. A writer stores  an   entry  before publishing it
 through the index and `count` and stores a  new block before publishing
@@ -574,9 +577,9 @@ publish_children(trie_node *n, trie_children c)
   n->children = c;
 }
 
-static inline uint32_t *
+static inline trie_slot *
 block_index(trie_children_block *b)
-{ return (uint32_t*)&b->entries[b->capacity];
+{ return (trie_slot*)&b->entries[b->capacity];
 }
 
 static inline size_t
@@ -584,7 +587,7 @@ block_size(unsigned capacity, unsigned index_bits)
 { size_t size = sizeof(trie_children_block) + capacity*sizeof(trie_child);
 
   if ( index_bits )
-    size += ((size_t)1<<index_bits)*sizeof(uint32_t);
+    size += ((size_t)1<<index_bits)*sizeof(trie_slot);
 
   return size;
 }
@@ -594,37 +597,72 @@ sizeof_block(const trie_children_block *b)
 { return block_size(b->capacity, b->index_bits);
 }
 
-static inline unsigned
-child_hash(word key, unsigned bits)
-{ return (unsigned)(((uint64_t)(key>>CELL_VAL_SHIFT) * 0x9e3779b97f4a7c15ULL)
-		    >> (64-bits));
+/* The hash of a key.  The upper bits select the slot.  Where pointers are
+ * 64 bits we use 8 other bits as tag, such that we rarely need to access
+ * a node with a different key.  As consAddr(), this assumes the upper 8
+ * bits of an address are a sign extension.
+ */
+
+static inline uint64_t
+child_hash(word key)
+{ return (uint64_t)(key>>CELL_VAL_SHIFT) * 0x9e3779b97f4a7c15ULL;
 }
 
-/* Position of the entry for `key` in `b` or -1 */
+#define hash_slot(hash, bits) ((unsigned)((hash) >> (64-(bits))))
+
+#define SLOT_DELETED ((trie_slot)1)
+
+#if SIZEOF_VOIDP == 8
+#define SLOT_TAG_SHIFT 56
+#define hash_tag(hash)      ((trie_slot)((hash)>>24)<<SLOT_TAG_SHIFT)
+#define slot_has_tag(s, t)  ((((s)^(t))>>SLOT_TAG_SHIFT) == 0)
+#define slot_child(s)       ((trie_node*)((intptr_t)((s)<<8)>>8))
+#define make_slot(child, t) \
+	(((trie_slot)(child) & (((trie_slot)1<<SLOT_TAG_SHIFT)-1)) | (t))
+#else
+#define hash_tag(hash)      ((trie_slot)0)
+#define slot_has_tag(s, t)  true
+#define slot_child(s)       ((trie_node*)(s))
+#define make_slot(child, t) ((trie_slot)(child))
+#endif
+
+/* Find the live child for `key` in a block that has an index.  This does
+ * not access the entries, avoiding a cache miss for large tables.
+ */
+
+static inline trie_node *
+index_find(trie_children_block *b, word key)
+{ trie_slot *index = block_index(b);
+  unsigned mask = (1U<<b->index_bits)-1;
+  uint64_t hash = child_hash(key);
+  trie_slot tag = hash_tag(hash);
+
+  for(unsigned h = hash_slot(hash, b->index_bits); ; h = (h+1)&mask)
+  { trie_slot s = index[h];
+
+    if ( !s )
+      return NULL;
+    if ( slot_has_tag(s, tag) && likely(s != SLOT_DELETED) )
+    { trie_node *child = slot_child(s);
+
+      MEMORY_ACQUIRE();
+      if ( likely(child->key == key) )
+	return child;
+    }
+  }
+}
+
+/* Position of the entry for `key` in `b` or -1.  The block has no index.
+   The entry may be deleted. */
 
 static inline int
 block_find(trie_children_block *b, word key)
-{ if ( !b->index_bits )
-  { unsigned count = b->count;
+{ unsigned count = b->count;
 
-    MEMORY_ACQUIRE();
-    for(unsigned i=0; i<count; i++)
-    { if ( b->entries[i].key == key )
-	return (int)i;
-    }
-  } else
-  { uint32_t *index = block_index(b);
-    unsigned mask = (1U<<b->index_bits)-1;
-
-    for(unsigned h = child_hash(key, b->index_bits); ; h = (h+1)&mask)
-    { uint32_t pos = index[h];
-
-      MEMORY_ACQUIRE();
-      if ( !pos )
-	break;
-      if ( b->entries[pos-1].key == key )
-	return (int)pos-1;
-    }
+  MEMORY_ACQUIRE();
+  for(unsigned i=0; i<count; i++)
+  { if ( b->entries[i].key == key )
+      return (int)i;
   }
 
   return -1;
@@ -642,8 +680,11 @@ get_child(DECL_LD trie_node *n, word key)
     return child->key == key ? child : NULL;
   } else
   { trie_children_block *b = children_block(c);
-    int pos = block_find(b, key);
+    int pos;
 
+    if ( b->index_bits )
+      return index_find(b, key);
+    pos = block_find(b, key);
     return pos >= 0 ? b->entries[pos].child : NULL;
   }
 }
@@ -822,7 +863,7 @@ new_block(trie *trie, unsigned capacity)
     b->capacity   = capacity;
     b->index_bits = bits;
     if ( bits )
-      memset(block_index(b), 0, ((size_t)1<<bits)*sizeof(uint32_t));
+      memset(block_index(b), 0, ((size_t)1<<bits)*sizeof(trie_slot));
   }
 
   return b;
@@ -844,15 +885,32 @@ update_var_mask(trie_children_block *b, word key)
 }
 
 static inline void
-index_entry(trie_children_block *b, unsigned pos)
-{ uint32_t *index = block_index(b);
+index_entry(trie_children_block *b, word key, trie_node *child)
+{ trie_slot *index = block_index(b);
   unsigned mask = (1U<<b->index_bits)-1;
-  unsigned h = child_hash(b->entries[pos].key, b->index_bits);
+  uint64_t hash = child_hash(key);
+  unsigned h = hash_slot(hash, b->index_bits);
 
   while( index[h] )
     h = (h+1)&mask;
   MEMORY_RELEASE();
-  index[h] = pos+1;
+  index[h] = make_slot(child, hash_tag(hash));
+}
+
+static void
+unindex_entry(trie_children_block *b, const trie_node *child)
+{ trie_slot *index = block_index(b);
+  unsigned mask = (1U<<b->index_bits)-1;
+  uint64_t hash = child_hash(child->key);
+  trie_slot s = make_slot(child, hash_tag(hash));
+
+  for(unsigned h = hash_slot(hash, b->index_bits); index[h]; h = (h+1)&mask)
+  { if ( index[h] == s )
+    { index[h] = SLOT_DELETED;
+      return;
+    }
+  }
+  assert(0);
 }
 
 /* Append an entry.  The caller ensures there is space */
@@ -863,9 +921,10 @@ block_append(trie_children_block *b, word key, trie_node *child)
 
   b->entries[pos].key   = key;
   b->entries[pos].child = child;
+  child->pos = pos;
   update_var_mask(b, key);
   if ( b->index_bits )
-    index_entry(b, pos);
+    index_entry(b, key, child);
   MEMORY_RELEASE();
   b->count = pos+1;
 }
@@ -884,7 +943,11 @@ block_copy(trie_children_block *to, const trie_children_block *from,
     to->attvar_mask = from->attvar_mask;
     if ( to->index_bits )
     { for(unsigned i=0; i<to->count; i++)
-	index_entry(to, i);
+      { const trie_child *e = &to->entries[i];
+
+	if ( e->child )
+	  index_entry(to, e->key, e->child);
+      }
     }
   } else
   { for(unsigned i=0; i<from->count; i++)
@@ -926,8 +989,9 @@ add_child(trie *trie, trie_node *n, trie_node *child)
   { trie_children_block *b = children_block(c);
     int pos;
 
-    if ( b->dead && (pos=block_find(b, key)) >= 0 )
-    { MEMORY_RELEASE();			/* revive the entry */
+    if ( b->dead && !b->index_bits && (pos=block_find(b, key)) >= 0 )
+    { child->pos = pos;			/* revive the entry */
+      MEMORY_RELEASE();
       b->entries[pos].child = child;
       b->dead--;
     } else
@@ -1014,10 +1078,12 @@ delete_child(trie *trie, trie_node *p, trie_node *child, bool compact)
 	empty = false;
     } else
     { trie_children_block *b = children_block(c);
-      int pos = block_find(b, child->key);
+      unsigned pos = child->pos;
 
-      if ( pos >= 0 && b->entries[pos].child == child )
+      if ( pos < b->count && b->entries[pos].child == child )
       { b->entries[pos].child = NULL;
+	if ( b->index_bits )
+	  unindex_entry(b, child);
 	b->dead++;
       }
       empty = (b->dead == b->count);

@@ -37,6 +37,7 @@
 :- use_module(library(lists)).
 :- use_module(library(apply)).
 :- use_module(library(debug)).
+:- use_module(library(random)).
 :- if(current_prolog_flag(threads, true)).
 :- use_module(library(thread)).
 :- endif.
@@ -55,6 +56,7 @@ of such tries and re-evaluate large incremental tables.
 
 test_trie_children :-
     run_tests([ trie_children,
+                trie_children_random,
                 trie_node_chunks,
                 trie_children_threads
               ]).
@@ -205,6 +207,80 @@ test(property) :-
     assertion(Bytes > 0).
 
 :- end_tests(trie_children).
+
+%   Compare random insertion, deletion and re-insertion with a reference.
+%   This notably tests the index, which refers to the child nodes.
+
+:- begin_tests(trie_children_random).
+
+test(small) :-
+    churn(12, 5000, int).
+test(int) :-
+    churn(1000, 20000, int).
+test(mixed) :-
+    churn(300, 10000, mixed).
+test(pair) :-
+    churn(40, 20000, pair).
+
+%   Do N random operations on keys from 1..Max, comparing with a term.
+
+churn(Max, N, Type) :-
+    trie_new(T),
+    length(Args, Max),
+    maplist(=(none), Args),
+    compound_name_arguments(Ref, ref, Args),
+    forall(between(1, N, I),
+           ( random_between(1, Max, X),
+             key(Type, X, Key),
+             arg(X, Ref, Old),
+             operation(Old, T, Key, I, New),
+             nb_setarg(X, Ref, New)
+           )),
+    verify(T, Ref, Max, Type).
+
+operation(Old, T, Key, I, New) :-
+    (   Old == none
+    ->  assertion(\+ trie_lookup(T, Key, _)),
+        assertion(trie_insert(T, Key, I)),
+        New = I
+    ;   assertion(trie_lookup(T, Key, Old)),
+        assertion(\+ trie_insert(T, Key, Old)),
+        (   maybe(0.6)
+        ->  assertion(trie_delete(T, Key, Old)),
+            New = none
+        ;   New = Old
+        )
+    ).
+
+verify(T, Ref, Max, Type) :-
+    findall(K-V, ( between(1, Max, X), arg(X, Ref, V), V \== none,
+                   key(Type, X, K) ), Expected0),
+    findall(K-V, trie_gen(T, K, V), Found0),
+    msort(Expected0, Expected),
+    msort(Found0, Found),
+    assertion(Expected == Found),
+    forall(between(1, Max, X),
+           ( key(Type, X, K),
+             arg(X, Ref, V),
+             (   V == none
+             ->  assertion(\+ trie_lookup(T, K, _))
+             ;   assertion(trie_lookup(T, K, V))
+             )
+           )).
+
+key(int, X, f(X)).
+key(pair, X, f(A,B)) :-
+    A is X mod 3,
+    B is X.
+key(mixed, X, Key) :-
+    M is X mod 4,
+    (   M == 0 -> Key = f(X)
+    ;   M == 1 -> atom_concat(a, X, A), Key = f(A)
+    ;   M == 2 -> F is X/7, Key = f(F)
+    ;   Key = f(g(X))
+    ).
+
+:- end_tests(trie_children_random).
 
 :- dynamic d/1 as incremental.
 :- table q/1 as incremental.
