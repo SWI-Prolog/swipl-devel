@@ -139,20 +139,22 @@ DET code:  I_FOPEN,     I_FCALLDETVA|I_FCALLDET<N>,   I_FEXITDET
 NDET code: I_FOPENNDET, I_FCALLNDETVA|I_FCALLNDET<N>, I_FEXITNDET, I_FREDO
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-bool
-createForeignSupervisor(Definition def, Func f)
-{ assert(ison(def, P_FOREIGN));
+static Code
+foreignSupervisor(Definition def)
+{ Func f = def->impl.foreign.function;
+  Code codes;
+
+  if ( isoff(def, P_FOREIGN) || !f )
+    return NULL;
 
   if ( isoff(def, P_VARARG) )
   { if ( def->functor->arity > MAX_FLI_ARGS )
-      sysError("Too many arguments to foreign function %s (>%d)", \
-	       predicateName(def), MAX_FLI_ARGS); \
+      sysError("Too many arguments to foreign function %s (>%d)",
+	       predicateName(def), MAX_FLI_ARGS);
   }
 
   if ( isoff(def, P_NONDET) )
-  { Code codes;
-
-    if ( ison(def, P_VARARG) )
+  { if ( ison(def, P_VARARG) )
     { codes = allocCodes(2);
       codes[0] = encode(I_FCALLDETVA);
       codes[1] = ptr2code(f);
@@ -162,10 +164,8 @@ createForeignSupervisor(Definition def, Func f)
       codes[1] = ptr2code(f);
       codes[2] = encode(I_FEXITDET);
     }
-    def->codes = codes;
   } else
-  { Code codes = allocCodes(5);
-
+  { codes = allocCodes(5);
     codes[0] = encode(I_FOPENNDET);
     if ( ison(def, P_VARARG) )
       codes[1] = encode(I_FCALLNDETVA);
@@ -174,9 +174,19 @@ createForeignSupervisor(Definition def, Func f)
     codes[2] = ptr2code(f);
     codes[3] = encode(I_FEXITNDET);
     codes[4] = encode(I_FREDO);
-
-    def->codes = codes;
   }
+
+  return codes;
+}
+
+
+bool
+createForeignSupervisor(Definition def, Func f)
+{ assert(ison(def, P_FOREIGN));
+  assert(def->impl.foreign.function == f);
+  (void)f;
+
+  def->codes = foreignSupervisor(def);
 
   return true;
 }
@@ -451,6 +461,9 @@ createUndefSupervisor(Definition def)
  * supervisor of the local definition.  We get here if the supervisor
  * was reset (see freeCodesDefinition()) and S_VIRGIN did not localise
  * the definition, which it only does in the multi-threaded version.
+ *
+ * A foreign predicate gets here if its supervisor was reset, e.g., by
+ * det/1, meta_predicate/1 or reloading a file that declares it.
  */
 
 Code
@@ -464,6 +477,7 @@ createSupervisor(Definition def)
 #endif
 
   has_codes = ((codes = undefSupervisor(def)) ||
+	       (codes = foreignSupervisor(def)) ||
 	       (codes = dynamicSupervisor(def)) ||
 	       (codes = multifileSupervisor(def)) ||
 	       (codes = singleClauseSupervisor(def)) ||
