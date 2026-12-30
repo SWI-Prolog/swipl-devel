@@ -36,7 +36,9 @@
 :- use_module(library(clpfd)).
 
 test_clpfd :-
-    run_tests([clpfd_division]).
+    run_tests([ clpfd_division,
+                clpfd_propagation
+              ]).
 
 :- begin_tests(clpfd_division).
 
@@ -65,3 +67,23 @@ same_solutions(Op, M, Hole) :-
     Found == Expected.
 
 :- end_tests(clpfd_division).
+
+:- begin_tests(clpfd_propagation).
+
+% The number of steps used to grow exponentially with the size of the
+% domains if both factors can be negative and positive.
+test(product_mixed_signs, Result == false) :-
+    call_with_inference_limit(
+        (   product_exceeds_abs(20)
+        ->  Result = true
+        ;   Result = false
+        ),
+        1 000 000, _).
+
+product_exceeds_abs(N) :-
+    Min is -N,
+    [X,Y,Z] ins Min..N,
+    X*Y #= Z,
+    Z #> abs(Z).
+
+:- end_tests(clpfd_propagation).
