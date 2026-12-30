@@ -591,6 +591,7 @@ object_dependencies(Object, Libs) :-
 %   of
 %
 %       libname.so.N => /path/to/libname.so.N (0xaddress)
+%       /lib64/ld-linux-x86-64.so.2 => /usr/lib64/... (0xaddress)
 %       libname.so.N => not found
 
 dependency(Object, Line, lib(Name, File)) :-
@@ -613,8 +614,9 @@ dependency(Object, Line, lib(Name, File)) :-
 %   related to the kernel, dynamic linker, graphics driver or desktop.
 
 system_library(lib(Name, _File)) :-
+    file_base_name(Name, Base),
     system_library_prefix(Prefix),
-    sub_atom(Name, 0, _, _, Prefix),
+    sub_atom(Base, 0, _, _, Prefix),
     !.
 
 system_library_prefix('ld-').              % C library

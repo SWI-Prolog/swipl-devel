@@ -46,6 +46,7 @@ has_foreign_lib(Lib) :-
 
 :- if(has_foreign_lib(process)).
 
+:- use_module(library(qsave), []).
 :- use_module(library(plunit)).
 :- use_module(library(process)).
 :- use_module(library(filesex)).
@@ -307,6 +308,19 @@ test(application,
           run_application(Exe, [aap, 'noot mies'], Result)
         ),
         delete_directory_and_contents(Dir)).
+test(system_library, Libs == ['libgmp.so.10']) :- % name may be a path
+    findall(Name,
+            ( member(Line,
+                     [ "\tlinux-vdso.so.1 (0x00007f597ba8f000)",
+                       "\tlibgmp.so.10 => /lib64/libgmp.so.10 (0x00007f597b345000)",
+                       "\tlibc.so.6 => /lib64/libc.so.6 (0x00007f597b000000)",
+                       "\t/lib64/ld-linux-x86-64.so.2 => \c
+                        /usr/lib64/ld-linux-x86-64.so.2 (0x00007f597ba91000)"
+                     ]),
+              qsave:dependency(exe, Line, Lib),
+              \+ qsave:system_library(Lib),
+              Lib = lib(Name, _)
+            ), Libs).
 test(application_tool_error,                    % must not ignore failing tools
      [ condition(( can_create_application,
                    dependency_tool(_)
