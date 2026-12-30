@@ -2349,7 +2349,8 @@ do_automaton_minimal(DECL_LD term_t A, term_t Min, term_t Map)
 	} else
 	{ word m, mp;
 
-	  build_minimal_automaton(&g, &aut, sink, gTop, &m, &mp);
+	  build_minimal_automaton(&g, &aut, sink, gTop, &m,
+				  Map ? &mp : NULL);
 	  gTop += need;
 	  *valTermRef(rmin) = m;
 	  if ( Map )

@@ -743,6 +743,17 @@ test(many_sinks, true(M == automaton(f(2),1))) :-
 	A =.. [automaton, f(2)|L],
 	automaton_minimal(A, M).
 
+%	Without a map, no map may be written: there is no space reserved for
+%	it, so it ends up in the local stack if the global stack is nearly
+%	full.  Fill the global stack in small steps to get there.
+
+test(many_sinks_no_map) :-
+	numlist(1, 1000, L),
+	A =.. [automaton, f(2)|L],
+	fill_and_minimize(2000, A, Pad),
+	garbage_collect,
+	is_list(Pad).
+
 test(deep, true(Term2 == Term)) :-
 	chain(5000, Term),
 	term_automaton(Term, A),
@@ -774,6 +785,15 @@ test(no_automaton, [error(instantiation_error)]) :-
 	automaton_minimal(_, _).
 test(bad_state_in_term_automaton, [error(existence_error(state, 9))]) :-
 	term_automaton(_, automaton(f(9))).
+
+fill_and_minimize(0, _, []) :-
+	!.
+fill_and_minimize(N, A, [Pad|T]) :-
+	length(Pad, 50),
+	automaton_minimal(A, M),
+	M == automaton(f(2),1),
+	N1 is N-1,
+	fill_and_minimize(N1, A, T).
 
 :- end_tests(automaton).
 
