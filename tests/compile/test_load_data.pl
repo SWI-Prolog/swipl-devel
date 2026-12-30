@@ -46,11 +46,14 @@
 */
 
 test_load_data :-
-    run_tests([ load_data,
-                load_data_safe,
-                load_data_assert,
-                load_data_thread
-              ]).
+    findall(Unit, test_unit(Unit), Units),
+    run_tests(Units).
+
+test_unit(load_data).
+test_unit(load_data_safe).
+test_unit(load_data_assert).
+test_unit(load_data_thread) :-
+    current_prolog_flag(threads, true).
 
 %!  with_file(+Text, -File, :Goal)
 %

@@ -235,6 +235,6 @@ test(after_error) :-
     compare_graph(1).
 
 :- table err/1.
-err(X) :- Y is foo+X, Y > 0.
+err(X) :- Expr = foo+X, Y is Expr, Y > 0. % library(arithmetic) rejects foo+X
 
 :- end_tests(tnot).

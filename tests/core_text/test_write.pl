@@ -641,20 +641,25 @@ expand(What, String, Expanded) :-
 	string_codes(Expanded, Out).
 
 text(What, L, T) -->
-	"\e]8230;", \+ "\e\\", !, text(What, H, []), "\e\\", text(What, V, []),
+	{ choose(What, H, HT, V, VT, L, T1) },
+	"\e]8230;", \+ "\e\\", !, text(What, H, HT), "\e\\", text(What, V, VT),
 	"\e]8230;\e\\",
-	{ choose(What, H, V, L, T1) },
 	text(What, T1, T).
 text(What, L, T) -->
-	[0x0e], !, text(What, H, []), [0x1f], text(What, V, []), [0x0f],
-	{ choose(What, H, V, L, T1) },
+	{ choose(What, H, HT, V, VT, L, T1) },
+	[0x0e], !, text(What, H, HT), [0x1f], text(What, V, VT), [0x0f],
 	text(What, T1, T).
 text(What, [C|L], T) -->
 	[C], { C >= 0' }, !, text(What, L, T).
 text(_, T, T) --> [].
 
-choose(hidden, H, _, L, T) :- append(H, T, L).
-choose(visible, _, V, L, T) :- append(V, T, L).
+%	choose(+What, -Hidden, -HTail, -Visible, -VTail, ?List, ?Tail)
+%
+%	Use difference lists: `size` has 100 nested ellipses, so copying
+%	the hidden text at each level needs nearly 1Gb.
+
+choose(hidden, L, T, _, [], L, T).
+choose(visible, _, [], L, T, L, T).
 
 :- end_tests(soft_ellipsis).
 

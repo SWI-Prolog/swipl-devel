@@ -554,7 +554,7 @@ double(X, Y) :- X =\= 2, Y is X*2.
 double(2, 5).                           % bug
 
 type_err(X) :- type_err2(X), true.
-type_err2(X) :- Y is X+a, num(Y).
+type_err2(X) :- E = X+a, Y is E, num(Y). % library(arithmetic) rejects X+a
 
 located(S) :-
     isort([1], _),
