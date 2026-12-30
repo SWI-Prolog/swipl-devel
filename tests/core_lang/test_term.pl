@@ -309,6 +309,31 @@ test(backtrack, Term == foo(a, b)) :-
 	;   true
 	).
 
+% Assigning an unbound variable that is younger than the argument binds
+% the variable to the argument.  This must be undone on backtracking.
+
+test(older_var, X-Y == f(a)-Y) :-
+	X = f(a), Z = g(Y),
+	(   setarg(1, X, Y), fail ; true ),
+	assertion(var(Y)),
+	assertion(Z = g(_)).
+test(nb_older_var) :-
+	X = f(a), Z = g(Y),
+	(   nb_setarg(1, X, Y), fail ; true ),
+	Y = 1,
+	assertion(Z == g(1)),
+	assertion((X = f(V), var(V))).
+test(nb_link_older_var) :-
+	X = f(a), Z = g(Y),
+	(   nb_linkarg(1, X, Y), fail ; true ),
+	Y = 1,
+	assertion(Z == g(1)),
+	assertion((X = f(V), var(V))).
+test(var_alias, X-Z == f(1)-g(1)) :-
+	X = f(a), Z = g(Y),
+	setarg(1, X, Y),
+	Y = 1.
+
 :- end_tests(setarg).
 
 :- begin_tests(univ).

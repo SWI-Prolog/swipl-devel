@@ -3248,8 +3248,11 @@ PRED_IMPL("arg", 3, arg, PL_FA_NONDETERMINISTIC)
 
 
 /* unify_vp() assumes *vp is a variable and binds it to val.
-   The assignment is *not* trailed. As no allocation takes
-   place, there are no error conditions.
+   The assignment of *vp is *not* trailed.  If val is an unbound variable
+   that is younger than vp we must make val a reference to vp.  This is
+   a normal binding that must be undone on backtracking and thus *is*
+   trailed.  The caller must ensure space for one cell on the trail.
+   There are no error conditions.
 
    It is *not* allowed for *both* vp and val to be local stack
    pointers.
@@ -3266,7 +3269,7 @@ unify_vp(DECL_LD Word vp, Word val)
     } else if ( vp < val )
     { setVar(*vp);
       DEBUG(0, assert(vp < (Word)lBase));
-      *val = makeRefG(vp);
+      Trail(val, makeRefG(vp));
     } else
       setVar(*vp);
   } else if ( isAttVar(*val) )
@@ -3353,7 +3356,12 @@ setarg(DECL_LD size_t argn, term_t term, term_t value, unsigned int flags)
       freezeGlobal();
     }
 
-    a = valTermRef(term);		/* duplicate may shift stacks */
+    if ( !hasGlobalSpace(0) )		/* unify_vp() may trail */
+    { if ( !ensureGlobalSpace(0, ALLOW_GC) )
+	return false;
+    }
+
+    a = valTermRef(term);		/* above may shift stacks */
     deRef(a);
     a = argTermP(*a, argn-1);
   }
