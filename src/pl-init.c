@@ -2129,7 +2129,12 @@ emergency:
   }
 
 #ifdef HAVE_PTHREAD_WIN32_PROCESS_DETACH_NP
-  pthread_win32_process_detach_np();
+  /* Needed if we freed the thread data.  Otherwise there may be threads
+     that did not stop.  These still use the pthread library, which leads
+     to heap corruption.
+  */
+  if ( reclaim_memory )
+    pthread_win32_process_detach_np();
 #endif
 
 #if defined(__SANITIZE_ADDRESS__) && defined(HAVE_SANITIZER_LSAN_INTERFACE_H)
