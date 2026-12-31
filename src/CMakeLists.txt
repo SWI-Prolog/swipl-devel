@@ -578,6 +578,17 @@ if(VMI_FUNCTIONS AND
 	       COMPILE_OPTIONS -fomit-frame-pointer)
 endif()
 
+# MSVC as of version 19.50 (Visual Studio 2026) supports guaranteed tail
+# calls for x64 when using optimization.  The attribute syntax requires
+# C23, which we only use for the file that needs it.  VMI_TAILCALL affects
+# the representation of VM code and must be the same for all files.
+if(VMI_FUNCTIONS AND MSVC AND MSVC_VERSION GREATER_EQUAL 1950 AND
+   CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+  set(MSVC_TAILCALL $<NOT:$<CONFIG:Debug,Sanitize>>)
+  set_property(SOURCE pl-wam.c APPEND PROPERTY
+	       COMPILE_OPTIONS $<${MSVC_TAILCALL}:/std:clatest>)
+endif()
+
 if(SWIPL_SHARED_LIB AND NOT EMSCRIPTEN AND NOT STATIC_EXTENSIONS)
   set(LIBSWIPL_TYPE SHARED)
 else()
@@ -601,6 +612,10 @@ if(LIBSWIPL_TYPE STREQUAL "SHARED")
   set_property(TARGET swiplobjs${PGO_SUFFIX} PROPERTY POSITION_INDEPENDENT_CODE 1)
 endif()
 target_compile_definitions(swiplobjs${PGO_SUFFIX} PRIVATE BUILD_TYPE="$<CONFIG>")
+if(MSVC_TAILCALL)
+  target_compile_definitions(swiplobjs${PGO_SUFFIX} PRIVATE
+			     $<${MSVC_TAILCALL}:VMI_TAILCALL=1>)
+endif()
 add_dependencies(swiplobjs${PGO_SUFFIX} vmi-metadata core-constants git-version)
 target_include_directories(swiplobjs${PGO_SUFFIX} BEFORE PRIVATE
 			   ${CMAKE_CURRENT_BINARY_DIR}
@@ -655,6 +670,16 @@ function(libswipl_properties lib outname)
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/os>
     $<INSTALL_INTERFACE:${SWIPL_INSTALL_INCLUDE}>)
   target_link_libraries(${lib} PRIVATE ${LIBSWIPL_LIBRARIES})
+  if(MSVC_TAILCALL)
+    # Clauses hold the addresses of the VMI functions, which must be
+    # unique.  Do not merge functions that have the same code.
+    get_target_property(lib_type ${lib} TYPE)
+    if(lib_type STREQUAL "SHARED_LIBRARY")
+      target_link_options(${lib} PRIVATE $<${MSVC_TAILCALL}:/OPT:NOICF>)
+    else()
+      target_link_options(${lib} INTERFACE $<${MSVC_TAILCALL}:/OPT:NOICF>)
+    endif()
+  endif()
 endfunction()
 
 # Build the default library

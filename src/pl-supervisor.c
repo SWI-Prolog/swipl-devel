@@ -488,7 +488,7 @@ createSupervisor(Definition def, Word argv)
 
 #ifdef O_ENGINES
   if ( ison(def, P_THREAD_LOCAL) )	/* see (*) */
-    return SUPERVISOR(thread_local);
+    return SUPERVISOR(thread_local_pred);
 #endif
 
   has_codes = ((codes = undefSupervisor(def)) ||
@@ -637,7 +637,7 @@ initSupervisors(void)
   MAKE_SV1(undef,	 S_UNDEF);
   MAKE_SV1(dynamic,      S_DYNAMIC);
   MAKE_SV1(incr_dynamic, S_INCR_DYNAMIC);
-  MAKE_SV1(thread_local, S_THREAD_LOCAL);
+  MAKE_SV1(thread_local_pred, S_THREAD_LOCAL);
   MAKE_SV1(multifile,    S_MULTIFILE);
   MAKE_SV1(staticp,      S_STATIC);
   MAKE_SV1(wrapper,      S_WRAP);

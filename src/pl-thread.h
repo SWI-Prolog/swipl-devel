@@ -416,6 +416,9 @@ used to get separate versions for each thread.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #ifdef HAVE___THREAD
+#ifdef _MSC_VER
+#define __thread __declspec(thread)
+#endif
 extern __thread PL_local_data_t *GLOBAL_LD;
 #define TLD_set_LD(v) (GLOBAL_LD = (v))
 #else

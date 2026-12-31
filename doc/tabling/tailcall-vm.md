@@ -19,8 +19,8 @@ next PC to a dispatch loop in `PL_next_solution()`.  With
   - `NEXT_INSTRUCTION`, `VMI_GOTO()`, `VMH_GOTO()` and
     `VMI_GOTO_CODE()` are guaranteed tail calls
     (`__attribute__((musttail))`) of the next VMI/VMH.  The dispatch loop
-    only starts the chain; `SOLUTION_RETURN()` leaves it using
-    `longjmp()` (`O_THROW`) or by returning NULL.
+    only starts the chain; `SOLUTION_RETURN()` leaves it by returning
+    NULL.
   - Clang requires the same signature for caller and callee, so the
     arguments of VMH helpers are passed in a union in the register file
     (`REGISTERS.helper_args`) rather than as a struct argument.
@@ -52,7 +52,8 @@ Compilers:
 | GCC < 15 (current LTS releases) | no | no | dispatch loop (as before) |
 | Clang >= 19 | yes | yes | tail calls |
 | Clang 13-18, older Apple Clang | yes | no | tail calls, normal calling convention |
-| MSVC | no | no | dispatch loop (as before) |
+| MSVC >= 19.50 (Visual Studio 2026), x64 | yes | yes | tail calls |
+| MSVC, older or not optimizing | no | no | dispatch loop (as before) |
 
 CMake defaults to `VMI_FUNCTIONS=ON` for GCC if it passes a
 `__has_attribute(musttail)` test (`HAVE_C_MUSTTAIL`); older GCC keeps
@@ -62,6 +63,18 @@ the computed-goto VM.  Existing build directories keep their cached
 Clang 22 (`-O0` and `-O2`); a Clang `-O0` Debug build passes the tests.
 9bd4b8275 fixed the musttail test on ppc64le and s390x, and 484949ab7
 uses tail-calling VMI functions for WASM by default.
+
+MSVC spells these `[[msvc::musttail]]` and `__preserve_none`.  In C, the
+attribute requires `/std:clatest`, which CMake adds for pl-wam.c only.
+`__preserve_none` passes the first five arguments in r13, r14, r15, rbx
+and rsi, which are all preserved by normal C functions on Windows.  As
+clauses hold the function addresses, libswipl is linked using
+`/OPT:NOICF`: the linker otherwise merges VMI functions with the same
+code.
+
+A chain of tail calls only returns to `PL_next_solution_guarded()` if the
+query is done, so `SOLUTION_RETURN()` returns NULL rather than using
+`longjmp()`.
 
 ## Results
 
@@ -79,6 +92,16 @@ packages.
 | Clang 22, VMI functions with dispatch loop | 140% | 118-135% |
 | Clang 22, tail calls (all of the above) | 100% | 96-109% |
 | Clang 22, tail calls without `preserve_none` | 112% | 112-130% |
+
+MSVC on Windows 11 (VirtualBox, AMD Ryzen AI MAX+ 395), bench/, best of 3,
+relative to the MinGW GCC 16 PGO build on the same machine:
+
+| Variant | bench/ |
+|---------|-------:|
+| MSVC 19.36 (VS 2022), dispatch loop | 162% |
+| MSVC 19.52 (VS 2026), dispatch loop | 163% |
+| MSVC 19.52, tail calls | 103% |
+| MSVC 19.52, tail calls, PGO | 102% |
 
 The tabling suite with the default GCC build at that point: total 49%,
 avg 52% of owly/stable.csv (51%/53% with computed goto).
