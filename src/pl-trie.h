@@ -263,10 +263,14 @@ trie_clause_cref(struct clause *cl)
 #define TRIE_VAR_OFFSET (TRIE_ARGS+4)
 
 #ifdef O_TRIE_STATS
+#ifdef __GNUC__
 #define TRIE_STAT_INC(t, v) \
 	__atomic_store_n(&(t)->stats.v, \
 			 __atomic_load_n(&(t)->stats.v, __ATOMIC_RELAXED)+1, \
 			 __ATOMIC_RELAXED)
+#else
+#define TRIE_STAT_INC(t, v) ((void)((t)->stats.v++))
+#endif
 #else
 #define TRIE_STAT_INC(t, v) ((void)0)
 #endif
