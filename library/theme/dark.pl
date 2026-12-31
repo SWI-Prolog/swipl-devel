@@ -226,6 +226,7 @@ colour(debug_port_redo,                 '#5c5000').
 colour(debug_port_fail,                 '#6a2020').
 colour(debug_port_exception,            '#4a1e4a').
 colour(debug_port_unify,                '#1e3a5c').
+colour(debug_port_undefined,            '#7a4a00').
 colour(debug_port_choice,               '#5c5000').
 colour(debug_port_frame,                '#4a4a1e').
 colour(debug_inactive_background,       grey50).

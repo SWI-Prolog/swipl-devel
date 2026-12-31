@@ -223,7 +223,9 @@ the goals in a window that is similar to the graphical debugger:
 
 The window shows a tree of goals, the source of the clause that was used to
 prove the selected goal and the variables of this clause.  Click a goal to
-select it or use the arrow keys.  The buttons tell their key.  The key
+select it or use the arrow keys.  The icon tells whether the goal is true,
+false, undefined (see \secref{WFS}) or raised an exception.  The icon of
+goals for tabled predicates looks like a table.  The buttons tell their key.  The key
 \const{n} asks for the next answer and, if there are no more answers, shows
 all calls.  Closing the window or using \const{q} accepts the answer that is
 being shown.  This window only allows for browsing the goals.  Use ddebug/1
