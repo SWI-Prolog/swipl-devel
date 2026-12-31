@@ -39,6 +39,8 @@
           [ clause_info/4,              % +ClauseRef, -File, -TermPos, -VarNames
             clause_info/5,              % +ClauseRef, -File, -TermPos, -VarNames,
                                         % +Options
+            read_term_at_line/6,        % +File, +Line, +Module, -Clause,
+                                        % -TermPos, -VarNames
             initialization_layout/4,    % +SourceLoc, +Goal, -Term, -TermPos
             predicate_name/2,           % +Head, -Name
             clause_name/2               % +ClauseRef, -Name
@@ -212,7 +214,9 @@ unify_args(I, Arity, T1, T2) :-
 %!  read_term_at_line(+File, +Line, +Module,
 %!                    -Clause, -TermPos, -VarNames) is semidet.
 %
-%   Read a term from File at Line.
+%   Read a term from File at Line.  TermPos and VarNames are the options
+%   subterm_positions(TermPos) and variable_names(VarNames) of read_term/2.
+%   Fails if File cannot be opened.
 
 read_term_at_line(File, Line, Module, Clause, TermPos, VarNames) :-
     setup_call_cleanup(
