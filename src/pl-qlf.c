@@ -235,7 +235,7 @@ static char saveMagic[] = "SWI-Prolog state (www.swi-prolog.org)\n";
 static char qlfMagic[]  = "SWI-Prolog .qlf file\n";
 
 typedef struct source_mark
-{ long		file_index;
+{ int64_t	file_index;
   struct source_mark *next;
 } source_mark, *SourceMark;
 
@@ -701,16 +701,18 @@ qlfGetDouble(IOSTREAM *fd)
 }
 
 
-static int32_t
-qlfGet4BytesInt(IOSTREAM *s)
-{ int v;
+static bool
+qlfGet4BytesInt(IOSTREAM *s, uint32_t *vp)
+{ uint32_t v = 0;
 
-  v  = (Sgetc(s) & 0xff) << 24;
-  v |= (Sgetc(s) & 0xff) << 16;
-  v |= (Sgetc(s) & 0xff) << 8;
-  v |= (Sgetc(s) & 0xff);
-
-  return v;
+  for(int i=0; i<4; i++)
+  { int c = Sgetc(s);
+    if ( c == EOF )
+      return false;
+    v = (v<<8) | c;
+  }
+  *vp = v;
+  return true;
 }
 
 
@@ -2418,12 +2420,12 @@ qlfPutDouble(double f, IOSTREAM *fd)
 }
 
 
-static void
-qlfPut4BytesInt(int v, IOSTREAM *fd)
-{ Sputc((v>>24)&0xff, fd);
-  Sputc((v>>16)&0xff, fd);
-  Sputc((v>>8)&0xff, fd);
-  Sputc(v&0xff, fd);
+static bool
+qlfPut4BytesInt(uint32_t v, IOSTREAM *fd)
+{ return ( Sputc((v>>24)&0xff, fd) >= 0 &&
+	   Sputc((v>>16)&0xff, fd) >= 0 &&
+	   Sputc((v>>8)&0xff, fd) >= 0 &&
+	   Sputc(v&0xff, fd) >= 0 );
 }
 
 void
@@ -3360,7 +3362,7 @@ sourceMark(wic_state *state)
 { if ( state->has_source_marks )
   { SourceMark pm = allocHeapOrHalt(sizeof(struct source_mark));
 
-    pm->file_index = Stell(state->wicFd);
+    pm->file_index = Stell64(state->wicFd);
     pm->next = NULL;
     if ( state->source_mark_tail )
     { state->source_mark_tail->next = pm;
@@ -3373,25 +3375,31 @@ sourceMark(wic_state *state)
 }
 
 
-static void
+/* The QLF trailer stores unsigned four-byte offsets. A late source
+   mark must not silently wrap onto an earlier record. */
+static bool
 writeSourceMarks(wic_state *state)
 { size_t n = 0;
   SourceMark pn, pm = state->source_mark_head;
+  bool rc = !Sferror(state->wicFd);
 
   DEBUG(MSG_QLF_SECTION, Sdprintf("Writing source marks: "));
 
   for( ; pm; pm = pn )
   { pn = pm->next;
 
-    DEBUG(MSG_QLF_SECTION, Sdprintf(" %d", pm->file_index));
-    qlfPut4BytesInt((int32_t) pm->file_index, state->wicFd); /* dubious cast */
+    DEBUG(MSG_QLF_SECTION, Sdprintf(" %" PRId64, pm->file_index));
+    if ( rc && (pm->file_index < 0 || pm->file_index > UINT32_MAX || n == INT32_MAX) )
+      rc = PL_representation_error("qlf_source_mark");
+    if ( rc )
+      rc = qlfPut4BytesInt((uint32_t)pm->file_index, state->wicFd);
     freeHeap(pm, sizeof(*pm));
     n++;
   }
   state->source_mark_head = state->source_mark_tail = NULL;
 
-  DEBUG(MSG_QLF_SECTION, Sdprintf("\nWritten %d marks\n", n));
-  qlfPut4BytesInt((int32_t) n, state->wicFd); /* dubious cast */
+  DEBUG(MSG_QLF_SECTION, Sdprintf("\nWritten %zd marks\n", n));
+  return rc && qlfPut4BytesInt((uint32_t)n, state->wicFd);
 }
 
 /* Raise an error of the format
@@ -3431,21 +3439,21 @@ qlfError(wic_state *state, const char *error, ...)
 	LDFUNC(qlfSourceInfo, state, offset, list)
 
 static bool
-qlfSourceInfo(DECL_LD wic_state *state, size_t offset, term_t list)
+qlfSourceInfo(DECL_LD wic_state *state, int64_t offset, term_t list)
 { IOSTREAM *s = state->wicFd;
   term_t head = PL_new_term_ref();
   term_t tmp  = PL_new_term_ref();
   atom_t fname;
   functor_t type;
 
-  if ( Sseek(s, (long)offset, SIO_SEEK_SET) != 0 )
-    return qlfError(state, "seek to %zd failed: %s", offset, OsError());
+  if ( Sseek64(s, offset, SIO_SEEK_SET) != 0 )
+    return qlfError(state, "seek to %" PRId64 " failed: %s", offset, OsError());
   switch(Sgetc(s))
   { case 'F': type = FUNCTOR_source2;     break;
     case 'L': type = FUNCTOR_include2;    break;
     case 'D': type = FUNCTOR_dependency2; break;
     default:
-      return qlfError(state, "No file at offset %zd", offset);
+      return qlfError(state, "No file at offset %" PRId64, offset);
   }
   fname = loadFileName(state);		/* the hash follows the name in */
   uint64_t hash = qlfLoadFileHash(state); /* every one of the three */
@@ -3610,8 +3618,8 @@ qlfInfo(DECL_LD const char *file,
 	term_t files0, int flags)
 { IOSTREAM *s = NULL;
   int lversion;
-  int nqlf, i;
-  size_t *qlfstart = NULL;
+  uint32_t nqlf, i;
+  uint32_t *qlfstart = NULL;
   bool rval = false;
   wic_state state;
 
@@ -3659,27 +3667,33 @@ qlfInfo(DECL_LD const char *file,
   if ( files0 )
   { term_t files = PL_copy_term_ref(files0);
 
-    if ( Sseek(s, -4, SIO_SEEK_END) < 0 )	/* 4 bytes of PutInt32() */
+    if ( Sseek64(s, -4, SIO_SEEK_END) < 0 )
     { qlfError(&state, "seek to index failed: %s", OsError());
       goto out;
     }
-    if ( (nqlf = qlfGet4BytesInt(s)) < 0 )
-    { qlfError(&state, "invalid number of files (%d)", nqlf);
+    int64_t index = Stell64(s);
+    if ( !qlfGet4BytesInt(s, &nqlf) || nqlf > INT32_MAX ||
+	 (uint64_t)nqlf*sizeof(*qlfstart) > SIZE_MAX || index < 4*(int64_t)nqlf )
+    { qlfError(&state, "invalid source mark count");
       goto out;
     }
-    if ( Sseek(s, -4 * (nqlf+1), SIO_SEEK_END) < 0 )
+    index -= 4*(int64_t)nqlf;
+    if ( Sseek64(s, index, SIO_SEEK_SET) < 0 )
     { qlfError(&state, "seek to files failed: %s", OsError());
       goto out;
     }
 
-    DEBUG(MSG_QLF_SECTION, Sdprintf("Found %d sources at", nqlf));
-    if ( !(qlfstart = malloc(sizeof(size_t)*nqlf)) )
+    DEBUG(MSG_QLF_SECTION, Sdprintf("Found %u sources at", nqlf));
+    if ( nqlf && !(qlfstart = malloc(sizeof(*qlfstart)*nqlf)) )
     { PL_no_memory();
       goto out;
     }
     for(i=0; i<nqlf; i++)
-    { qlfstart[i] = (size_t)qlfGet4BytesInt(s);
-      DEBUG(MSG_QLF_SECTION, Sdprintf(" %ld", qlfstart[i]));
+    { if ( !qlfGet4BytesInt(s, &qlfstart[i]) || qlfstart[i] >= index )
+      { qlfError(&state, "invalid source mark");
+	goto out;
+      }
+      DEBUG(MSG_QLF_SECTION, Sdprintf(" %u", qlfstart[i]));
     }
     DEBUG(MSG_QLF_SECTION, Sdprintf("\n"));
 
@@ -3851,9 +3865,13 @@ qlfClose(DECL_LD wic_state *state)
 { int rc;
 
   closePredicateWic(state);
-  writeSourceMarks(state);
+  bool marks = writeSourceMarks(state);
+  if ( !marks && Sferror(state->wicFd) && !PL_exception(0) )
+    reportStreamError(state->wicFd);
   rc = Sclose(state->wicFd);
   state->wicFd = NULL;
+  if ( (!marks || rc != 0) && !PL_exception(0) )
+    qlfError(state, "Cannot write QLF file");
   if ( state->wicFile )
   { remove_string(state->wicFile);
     state->wicFile = NULL;
@@ -3868,7 +3886,7 @@ qlfClose(DECL_LD wic_state *state)
   free_part_modules(state);
   freeHeap(state, sizeof(*state));
 
-  return rc == 0;
+  return marks && rc == 0;
 }
 
 
