@@ -1459,7 +1459,10 @@ loadPredicate(DECL_LD wic_state *state, int skip)
   functor_t f = (functor_t) loadXR(state);
   SourceFile csf = NULL;
 
-  proc = lookupProcedureToDefine(f, LD->modules.source);
+  proc = skip ? lookupProcedure(f, LD->modules.source)
+	      : lookupProcedureToDefine(f, LD->modules.source);
+  if ( !proc )
+    return false;
   DEBUG(MSG_QLF_PREDICATE, Sdprintf("Loading %s%s",
 				    procedureName(proc),
 				    skip ? " (skip)" : ""));
@@ -1474,7 +1477,8 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 	skip = true;
       }
     }
-    addProcedureSourceFile(state->currentSource, proc);
+    if ( !skip )
+      addProcedureSourceFile(state->currentSource, proc);
   }
   loadPredicateFlags(state, def, skip);
 
@@ -1485,7 +1489,7 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 	succeed;
       }
       case 'L':
-	loadInclude(state, false);
+	loadInclude(state, skip);
 	continue;
       case 'C':			/* next clause */
       { int has_dicts = 0;
@@ -1513,7 +1517,9 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 	  }
 	  clause->owner_no = ono;
 	  clause->source_no = sno;
-	  if ( of && of != csf )
+	  /* Registering a skipped clause lets endConsult() delete the
+	     definition belonging to the module that was kept. */
+	  if ( !skip && of && of != csf )
 	  { addProcedureSourceFile(sf, proc);
 	    csf = of;
 	  }
@@ -1567,7 +1573,7 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 	  ats = VM_ARGTYPES(&codeTable[op]);
 	  DEBUG(MSG_QLF_VMI,
 		Sdprintf("\t%s from %ld\n", codeTable[op].name, Stell(fd)));
-	  if ( op == I_CONTEXT )
+	  if ( op == I_CONTEXT && !skip )
 	  { clause = baseBuffer(&buf, struct clause);
 	    set(clause, CL_BODY_CONTEXT);
 	    set(def, P_MFCONTEXT);
