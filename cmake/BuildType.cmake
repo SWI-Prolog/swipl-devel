@@ -15,11 +15,9 @@ find_program(APT apt)
 
 set(SWIPL_CORE_BUILD_TYPES
     "Debug" "Release" "MinSizeRel" "RelWithDebInfo" "Sanitize")
-if(MSVC)
-  list(APPEND SWIPL_CORE_BUILD_TYPES "PGO")
-endif()
 set(SWIPL_EXTRA_BUILD_TYPES)
-if(CMAKE_COMPILER_IS_GNUCC OR
+if(MSVC OR
+   CMAKE_COMPILER_IS_GNUCC OR
    CMAKE_C_COMPILER_ID STREQUAL Clang OR
    CMAKE_C_COMPILER_ID STREQUAL AppleClang)
   list(APPEND SWIPL_EXTRA_BUILD_TYPES "PGO")
@@ -190,9 +188,10 @@ elseif(CMAKE_C_COMPILER_ID STREQUAL Clang OR
       "${CC_DBGFLAGS} -fsanitize=${SANITIZE} -O1 -fno-omit-frame-pointer"
       CACHE STRING "CXXFLAGS for a Sanitize build" FORCE)
 elseif(MSVC)
-  # Common MSVC flags
-  set(_SWI_MSVC_C_COMMON   "/nologo")
-  set(_SWI_MSVC_CXX_COMMON "/nologo /EHsc")   # /EHsc for consistent C++ exception semantics
+  # Common MSVC flags.  Our sources are UTF-8.  Without /utf-8, MSVC
+  # reads them using the code page of the system.
+  set(_SWI_MSVC_C_COMMON   "/nologo /utf-8")
+  set(_SWI_MSVC_CXX_COMMON "/nologo /utf-8 /EHsc")   # /EHsc for consistent C++ exception semantics
 
   # Debug flags: no optimization + full symbols + SWI debug macros
   set(CMAKE_C_FLAGS_DEBUG

@@ -2233,7 +2233,9 @@ copyWordsScalarUp(void *to, const void *from, size_t n)
 
   for(size_t i=0; i<n; i++)
   { word w = f[i];
+#ifdef __GNUC__
     __asm__("" : "+r"(w));
+#endif
     t[i] = w;
   }
 }
@@ -2245,7 +2247,9 @@ copyWordsScalarDown(void *to, const void *from, size_t n)
 
   for(size_t i=n; i-- > 0; )
   { word w = f[i];
+#ifdef __GNUC__
     __asm__("" : "+r"(w));
+#endif
     t[i] = w;
   }
 }
