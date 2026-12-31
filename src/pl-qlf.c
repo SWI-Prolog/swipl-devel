@@ -1749,6 +1749,7 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 	  clause = (Clause)PL_malloc_atomic(csize);
 	  memcpy(clause, bcl, csize);
 	  register_clause_symbols(clause, false);
+	  ATOMIC_ADD(&def->module->code_size, csize + SIZEOF_CREF_CLAUSE);
 
 	  if ( has_dicts )
 	  { if ( !resortDictsInClause(clause) )
