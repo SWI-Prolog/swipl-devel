@@ -1,7 +1,7 @@
 # Browsing recorded runs in the GUI tracer
 
 Status: agreed as a start.  Step 1 is done: `library(prolog_ddebug_session)`
-and `dd_bindings/2`.
+and `dd_bindings/2`.  Step 2 is done: class `prolog_execution_view`.
 
 The terminal version, `ddebug/1`, shows goals.  The GUI adds what a
 programmer looks at: the source, with the clause, the goal and the values
@@ -191,7 +191,11 @@ Each step is useful by itself.
      **MCP tools** in the `mcp` pack.  *Done* for the model as oracle.
      Sharing a session with the GUI needs step 4.
   2. **Split `prolog_debugger`**.  No visible change.  Test: the existing
-     xpce tests, and using the tracer.
+     xpce tests, and using the tracer.  *Done*.  A subclass of
+     `prolog_execution_view` defines `<-create_buttons`,
+     `<-create_navigator`, `->quit`, `->refresh_bindings` and
+     `->copy_goal`.  A subclass of `prolog_button_dialog` defines
+     `<-button_specs`.
   3. **`prolog_recording_view`** with goals, source and bindings, started
      using `gddebug/1`.  Browsing only.
   4. **Diagnosis**: verdicts, question line, answers and going from proof
