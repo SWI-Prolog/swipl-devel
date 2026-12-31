@@ -157,6 +157,31 @@ test(cmp,
              [ optimise(true) ]),
     assertion((Expected = [List], maplist(==(0), List))),
     debug(qlf(result), '~q~n~q', [Expected, Found]).
+test(skipped_module_keeps_definition,
+     [ setup((tmp_file(qlf_original, A), file_name_extension(A, pl, Pl),
+              tmp_file(qlf_skipped, B), file_name_extension(B, pl, Other),
+              file_name_extension(B, qlf, Qlf))),
+       cleanup((unload_file(Pl), unload_file(Other), remove_files([Pl,Other,Qlf])))
+     ]) :-
+    write_source(Other, ":- module(qlf_skip, []).\np(other).\n"),
+    qcompile(Other),
+    unload_file(Other),
+    write_source(Pl, ":- module(qlf_skip, []).\np(original).\n"),
+    load_files(Pl, [imports([])]),
+    qlf_skip:p(original),
+    % The ordinary conflict diagnostic may close a string output stream.
+    current_output(Out),
+    current_prolog_flag(debug_on_error, Debug),
+    setup_call_cleanup(
+        ( open_null_stream(Null), set_output(Null),
+          set_prolog_flag(debug_on_error, false),
+          asserta(user:thread_message_hook(_,error,_), Ref)
+        ),
+        load_files(Qlf, [imports([])]),
+        ( erase(Ref), set_prolog_flag(debug_on_error, Debug),
+          set_output(Out), close(Null)
+        )),
+    findall(X, qlf_skip:p(X), [original]).
 test(add_fc,
      [ Found =@= Expected,
        setup(test_files(integers, Prolog, Qlf)),
