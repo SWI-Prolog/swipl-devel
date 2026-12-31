@@ -1173,14 +1173,17 @@ loadPredicateFlags(wic_state *state, Definition def, int skip)
 
   if ( !skip )
   { GET_LD
-    unsigned long lflags = 0L;
+    uint64_t lflags = 0;
 
     if ( flags & PRED_SYSTEM )	     lflags |= P_LOCKED;
     if ( flags & PRED_HIDE_CHILDS )  lflags |= HIDE_CHILDS;
     if ( flags & PRED_DET )          lflags |= P_DET;
     if ( flags & PRED_NON_TERMINAL ) lflags |= P_NON_TERMINAL;
     if ( !hasClausesDefinition(def) )
-    { if ( flags & PRED_DYNAMIC )    lflags |= P_DYNAMIC|P_TRANSACT;
+    { /* As for dynamic/1, do not undo an earlier '$notransact'/1
+	 declaration (in particular for the loader's own bookkeeping). */
+      if ( (flags & PRED_DYNAMIC) && isoff(def, P_DYNAMIC) )
+	lflags |= P_DYNAMIC|P_TRANSACT;
       if ( flags & PRED_MULTIFILE )  lflags |= P_MULTIFILE;
     }
 
