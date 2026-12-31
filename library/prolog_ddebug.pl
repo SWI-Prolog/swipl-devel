@@ -1313,8 +1313,8 @@ feedback(no_source) -->
 feedback(no_match(top)) -->
     [ 'No matching goals' ].
 feedback(no_match(proof)) -->
-    [ 'No matching goals in the proof of this answer (`n` asks for the ',
-      'next answer or shows all calls)'
+    [ 'No matching goals in the proof of this answer (`s` shows all calls ',
+      'made by the current goal)'
     ].
 feedback(no_match(below)) -->
     [ 'No matching goals below this one (`t` goes to the top)' ].

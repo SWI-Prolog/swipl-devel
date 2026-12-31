@@ -80,6 +80,12 @@ br(X, Y) :-
     ).
 
 % wrong: the last clause must insert H instead of X
+drv :- drv2(_).
+drv2(X) :- drvn(X), X > 2.
+drv2(_).
+drvn(1).
+drvn(2).
+
 srt([], []).
 srt([H|T], L) :- srt(T, L0), insb(H, L0, L).
 
@@ -226,6 +232,32 @@ test(filter_max, Counts-Goals == (3-2)-['1'-true,'1.1'-true]) :-
     session(srt([1,2,3],_), S),
     dd_filter(text("srt("), S, Dict, [max_goals(2)]),
     Counts = Dict.count-Dict.shown,
+    path_matches(Dict, Goals).
+%   Goals in calls we asked for using `s` and in opened tabled goals.
+
+test(filter_search, [N0,Goals,Same] ==
+                    [0,['1'-false,'1.s'-false,'1.s.1'-true],true]) :-
+    session(drv, S0),
+    dd_filter(text("drvn("), S0, Dict0, []),
+    N0 = Dict0.count,
+    dd_move(path('1.s'), S0, S1),
+    dd_current(S1, Call1),
+    dd_move(top, S1, S2),
+    dd_filter(text("drvn("), S2, Dict, []),
+    path_matches(Dict, Goals),
+    dd_find(text("drvn("), S2, [Steps-_]),
+    dd_path_below(S2, Steps, '1.s.1'),
+    dd_move(path('1.s.1'), S2, S3),     % must not run the goal again
+    dd_move(up, S3, S4),
+    dd_current(S4, Call2),
+    (   same_term(Call1, Call2)
+    ->  Same = true
+    ;   Same = false
+    ).
+test(filter_search_below, Goals == ['1.s.1'-true]) :-
+    session(drv, S0),
+    dd_move(path('1.s'), S0, S1),
+    dd_filter(text("drvn("), S1, Dict, []),
     path_matches(Dict, Goals).
 test(filter_none, Dict == #{count:0, shown:0, goals:[]}) :-
     session(srt([1,2,3],_), S),
@@ -489,6 +521,20 @@ test(describe_tabled, Tabled-Opened == []-true) :- % tnot(tb_win(2)) is not
                     Goal = C.goal
                   ), Tabled).
 
+test(filter_opened, [P1,P2] == [[],['2','2.1','2.1.1']]) :-
+    tb_proof(tb_no_win(1), Node),
+    dd_session(Node, [], S0),
+    dd_filter(text("tb_move("), S0, D1, []),
+    findall(P, (member(G,D1.goals),P=G.path), P1),
+    dd_children(Node, Children),
+    nth1(I, Children, TNot),
+    dd_goal(TNot, _:tnot(_)),
+    !,
+    dd_move(down(I), S0, S1),
+    dd_move(down(1), S1, S2),
+    dd_move(top, S2, S3),
+    dd_filter(text("tb_move("), S3, D2, []),
+    findall(P, (member(G,D2.goals),P=G.path), P2).
 test(residual, Clauses == [ (tb_win(1):-tnot(tb_win(2))),
                             (tb_win(2):-tnot(tb_win(1)))
                           ]) :-

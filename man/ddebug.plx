@@ -227,7 +227,9 @@ select it or use the arrow keys.  The icon tells whether the goal is true,
 false, undefined (see \secref{WFS}) or raised an exception.  The icon of
 goals for tabled predicates looks like a table.  The buttons tell their key.  The key
 \const{n} asks for the next answer and, if there are no more answers, shows
-all calls.  Closing the window or using \const{q} accepts the answer that is
+all calls.  As in ddebug/1, \const{s} shows all calls made by the selected goal,
+also if these are not part of the proof.  This adds a node \textsf{All calls} to the
+tree.  Closing the window or using \const{q} accepts the answer that is
 being shown.  This window only allows for browsing the goals.  Use ddebug/1
 to find a bug by judging goals.
 
@@ -236,11 +238,11 @@ shows the goals that match, in bold, and the goals that called them.  The text
 is compared as the command \const{/} of ddebug/1 does.  Return goes back to
 the goals, keeping the filter, and Escape removes it.  Use \textsf{Filter
 below this goal} from the popup menu of a goal to search only the goals below
-it.  The goals called by a tabled goal are only searched after going to this
-goal.
-Note that we first see the \emph{proof} of an answer, which only holds the
-goals that made it true.  Use \const{n} until all calls are shown to search goals
-that failed or were called by a failure driven loop.
+it.  Note that we first see the \emph{proof} of an answer, which only holds the
+goals that made it true.  After using \const{s} on a goal, the filter also searches
+the calls made by this goal, such as goals that failed or were called by a
+failure driven loop.  Likewise, the goals called by a tabled goal are searched
+after going to this goal.
 
 If a goal or one of its answers is undefined, \const{r} or \textsf{Residual
 program} from the popup menu of the goal shows its residual program, i.e.,

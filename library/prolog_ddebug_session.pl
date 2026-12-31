@@ -135,7 +135,7 @@ dd_session(Node, Options0, Session) :-
         Options = [tables(Tables)|Options0]
     ),
     go([at(top,Node,1,1)],
-       #{ path:[], children:[], judged:[], options:Options },
+       #{ path:[], children:[], judged:[], opened:[], options:Options },
        Session).
 
 %!  dd_current(+Session, -Node) is det.
@@ -272,7 +272,10 @@ dd_move(top, S0, S) =>
     go([Top], S0, S).
 dd_move(search, S0, S) =>
     dd_current(S0, Node),
-    dd_search(Node, Call, S0.options),
+    (   opened([at(s,-,1,1)|S0.path], S0, Call, _)
+    ->  true
+    ;   dd_search(Node, Call, S0.options)
+    ),
     push(s, Call, 1, 1, S0, S1),
     (   not_correct(S0, Node, _)
     ->  add_verdict(Call, wrong, "", S1, S)
@@ -336,6 +339,14 @@ step_move(Step, answer(I)) :-
 %   a tabled goal, replace it by a node that has the clause and children.
 
 go(Path, S0, S) :-
+    opened(Path, S0, Node, Children),
+    !,
+    Path = [at(Step,_,I,Count)|Up],
+    S = S0.put(#{ path:[at(Step,Node,I,Count)|Up],
+                  children:Children,
+                  no_children:[]
+                }).
+go(Path, S0, S) :-
     Path = [at(Step,Node0,I,Count)|Up],
     dd_open_tabled(Node0, Node, WhyNot, S0.options),
     catch(dd_children(Node, Children, S0.options),
@@ -345,9 +356,35 @@ go(Path, S0, S) :-
     (   WhyNot \== []
     ->  S = S0.put(#{path:Path1, children:[], no_children:table(WhyNot)})
     ;   var(Why)
-    ->  S = S0.put(#{path:Path1, children:Children, no_children:[]})
+    ->  S1 = S0.put(#{path:Path1, children:Children, no_children:[]}),
+        (   (   Step == s
+            ;   Children \== [],
+                dd_children(Node0, [], [expand(false)])
+            )
+        ->  add_opened(Path1, Node, Children, S1, S)
+        ;   S = S1
+        )
     ;   S = S0.put(#{path:Path1, children:[], no_children:Why})
     ).
+
+%   The key `opened` of the session is a list Steps-open(Node,Children),
+%   where Steps are the steps from the first node.  It holds the nodes whose
+%   children are not part of what was recorded for the first node: the calls
+%   we get using the step `s` and goals for which we had to run something to
+%   get the children, such as tabled goals and their negation.  We keep these
+%   to find goals in them and to avoid that we must run these goals again.
+
+opened(Path, S, Node, Children) :-
+    path_down(Path, Steps),
+    memberchk(Steps-open(Node,Children), S.opened).
+
+add_opened(Path, Node, Children, S0, S) :-
+    path_down(Path, Steps),
+    S = S0.put(opened, [Steps-open(Node,Children)|S0.opened]).
+
+path_down(Path, Steps) :-
+    maplist(arg(1), Path, Steps0),
+    reverse(Steps0, [top|Steps]).
 
 push(Step, Node, I, Count, S0, S) :-
     go([at(Step,Node,I,Count)|S0.path], S0, S).
@@ -460,7 +497,12 @@ down_steps(Steps, S0, S) :-
     last(Steps, step(_,_,_,Children)),
     (   ( var(Children) ; Children == [] ) % [] if we cannot open it
     ->  go(Path, S0, S)
-    ;   S = S0.put(#{path:Path, children:Children, no_children:[]})
+    ;   S1 = S0.put(#{path:Path, children:Children, no_children:[]}),
+        (   Path = [at(s,Call,_,_)|_],
+            \+ opened(Path, S0, _, _)
+        ->  add_opened(Path, Call, Children, S1, S)
+        ;   S = S1
+        )
     ).
 
 add_step(step(s,Node,_,_), Path, [at(s,Node,1,1)|Path]) :-
@@ -591,17 +633,36 @@ is_contribution(Node) :-
 %!  dd_find(+Term, +Session, -Hits) is det.
 %
 %   Find goals below the current node.  Hits is a list Steps-Node.  Use
-%   dd_path_below/3 to get the path from Steps.  Term is text(Text) to find goals whose
-%   printed text contains Text.  This ignores white space and, if Text has
-%   no upper case characters, case.  Otherwise Term unifies with the goal or
-%   is an atom that is the name of the predicate.  Does not run goals.
+%   dd_path_below/3 to get the path from Steps.  Term is text(Text) to find
+%   goals whose printed text contains Text.  This ignores white space and,
+%   if Text has no upper case characters, case.  Otherwise Term unifies with the goal or
+%   is an atom that is the name of the predicate.  Does not run goals.  This
+%   includes the goals below a node for which the user asked for all calls
+%   (move `search`) and below tabled goals that have been visited.
 
 dd_find(text(Text), Session, Hits) =>
     find_text(Text, Find),
     dd_find(Find, Session, Hits).
 dd_find(Term, Session, Hits) =>
-    hits(Session.children, 1, [], Term, Hits0, []),
+    session_hits(Term, Session, Hits0),
     maplist(hit_steps, Hits0, Hits).
+
+session_hits(Term, Session, Hits) :-
+    path_down(Session.path, Steps),
+    findall(Below, ( member(Opened-_, Session.opened),
+                     append(Steps, Below, Opened)
+                   ), Belows),
+    opened_below(Belows, Steps, Session.opened, Opened),
+    hits(Session.children, 1, [], Opened, Term, Hits, Hits1),
+    search_hits(Opened, [], Term, Hits1, []).
+
+%   Do not copy the nodes.
+
+opened_below([], _, _, []).
+opened_below([Below|T0], Steps, Opened, [Below-Node|T]) :-
+    append(Steps, Below, Key),
+    memberchk(Key-Node, Opened),
+    opened_below(T0, Steps, Opened, T).
 
 hit_steps(At, Steps-Node) :-
     At = [_-Node|_],
@@ -609,21 +670,49 @@ hit_steps(At, Steps-Node) :-
 
 %   Hits is a list of lists Step-Node, holding the hit and its callers.  Do
 %   not use findall/3: this copies the entire proof for each hit.   The hit
-%   is first, so the hits share their callers.
+%   is first, so the hits share their callers.  Opened is a list Steps-Node
+%   with the nodes that have been opened, relative to the caller.
 
-hits([], _, _, _, Hits0, Hits) =>
+hits([], _, _, _, _, Hits0, Hits) =>
     Hits = Hits0.
-hits([Node|T], I, Steps0, Term, Hits0, Hits) =>
+hits([Node0|T], I, Steps0, Opened0, Term, Hits0, Hits) =>
+    opened_step(Opened0, I, Opened),
+    (   memberchk([]-open(Node1,Children1), Opened)
+    ->  Node = Node1,
+        Children = Children1
+    ;   Node = Node0,
+        dd_children(Node, Children, [expand(false)])
+    ),
     Steps = [I-Node|Steps0],
     (   dd_goal(Node, Goal),
         goal_matches(Term, Goal)
     ->  Hits0 = [Steps|Hits1]
     ;   Hits1 = Hits0
     ),
-    dd_children(Node, Children, [expand(false)]),
-    hits(Children, 1, Steps, Term, Hits1, Hits2),
+    hits(Children, 1, Steps, Opened, Term, Hits1, Hits2),
+    search_hits(Opened, Steps, Term, Hits2, Hits3),
     I2 is I+1,
-    hits(T, I2, Steps0, Term, Hits2, Hits).
+    hits(T, I2, Steps0, Opened0, Term, Hits3, Hits).
+
+%   Find goals in the calls we got using the step `s`.  The goal of this node
+%   itself is the same as the goal of the node it is below.
+
+search_hits(Opened0, Steps0, Term, Hits0, Hits) :-
+    opened_step(Opened0, s, Opened),
+    (   memberchk([]-open(Call,Children), Opened)
+    ->  Steps = [s-Call|Steps0],
+        hits(Children, 1, Steps, Opened, Term, Hits0, Hits)
+    ;   Hits = Hits0
+    ).
+
+opened_step([], _, []).
+opened_step([Steps-Node|T0], Step, Opened) :-
+    (   Steps = [Step0|Below],
+        Step0 == Step
+    ->  Opened = [Below-Node|T]
+    ;   Opened = T
+    ),
+    opened_step(T0, Step, T).
 
 %!  dd_filter(+Term, +Session, -Dict, +Options) is det.
 %
@@ -649,7 +738,7 @@ dd_filter(text(Text), Session, Dict, Options) =>
     find_text(Text, Find),
     dd_filter(Find, Session, Dict, Options).
 dd_filter(Term, Session, Dict, Options) =>
-    hits(Session.children, 1, [], Term, Hits, []),
+    session_hits(Term, Session, Hits),
     length(Hits, Count),
     option(max_goals(Max), Options, 500),
     filtered(Hits, [], Max, 0, Shown, Session, Goals, Options),
