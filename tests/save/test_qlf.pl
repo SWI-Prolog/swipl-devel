@@ -178,6 +178,31 @@ test(expansion_aux,
     load_files(Qlf, []),
     test_qlf_expansion_aux:t(X).
 
+test(program_size,
+     [ setup((tmp_file(qlf_size, Base),
+              file_name_extension(Base, pl, Pl),
+              file_name_extension(Base, qlf, Qlf))),
+       cleanup((unload_file(Pl), remove_files([Pl,Qlf])))
+     ]) :-
+    setup_call_cleanup(
+        open(Pl, write, Out),
+        ( format(Out, ':- module(qlf_size, []).~n', []),
+          forall(between(1,128,I), format(Out,'p(~d).~n',[I]))
+        ), close(Out)),
+    qcompile(Pl),
+    module_property(qlf_size, program_size(Compiled)),
+    load_files(Pl, [if(true), imports([])]),
+    module_property(qlf_size, program_size(Compiled)),
+    unload_file(Pl),
+    module_property(qlf_size, program_size(Empty)),
+    Compiled > Empty,
+    load_files(Qlf, [imports([])]),
+    module_property(qlf_size, program_size(Compiled)),
+    load_files(Qlf, [if(true), imports([])]),
+    module_property(qlf_size, program_size(Compiled)),
+    unload_file(Pl),
+    module_property(qlf_size, program_size(Empty)).
+
 :- end_tests(qlf).
 
 %!  expansion_aux_file(-PlFile, -QlfFile) is det.
