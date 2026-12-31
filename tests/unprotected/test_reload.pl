@@ -86,6 +86,29 @@ file_version_source(File, Version, Src) :-
 
 :- begin_tests(reconsult).
 
+load_owner(Id, Text) :-
+    setup_call_cleanup(open_string(Text, In),
+                       load_files(test_source_owner:Id, [stream(In)]),
+                       close(In)).
+
+test(change_source, [forall(member(Remove, [unload, reconsult])),
+                     cleanup((unload_file('owner_a.pl'), unload_file('owner_b.pl')))]) :-
+    load_owner('owner_a.pl', "p(a)."),
+    source_file(test_source_owner:p(_), Old),
+    Old == 'owner_a.pl',
+    (   Remove == unload
+    ->  unload_file('owner_a.pl')
+    ;   load_owner('owner_a.pl', "q(a).")
+    ),
+    load_owner('owner_b.pl', "p(b)."),
+    test_source_owner:p(b),
+    source_file(test_source_owner:p(_), New),
+    New == 'owner_b.pl',
+    unload_file('owner_b.pl'),
+    \+ ( current_predicate(test_source_owner:p/1),      % user:p/1 may exist
+         \+ predicate_property(test_source_owner:p(_), imported_from(_))
+       ).
+
 test(simple, Clauses0 =@= Clauses1) :-  % no changes
     reload(simple, 1),
     clauses(simple, Clauses0),
