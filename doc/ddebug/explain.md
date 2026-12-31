@@ -1,7 +1,10 @@
 # Which part of the tree explains the result?
 
 Status: study.  `dd_tabled/4` and showing only tabled or undefined goals in
-`gddebug/1` are implemented.  The rules below are a prototype.
+`gddebug/1` are implemented.  This uses the rules below to decide which goals to
+_open_ (option `open(decisive)`).  It shows all tabled goals below a goal that is
+open, so nothing is hidden if the rules are wrong.  Hiding goals using these
+rules is a prototype.
 
 The tree of all goals is complete, but too large to read.  We want a small
 tree that tells the user why the result is what it is.
@@ -58,6 +61,9 @@ Known weaknesses:
   - For `hasGun(a)`, `overruled(r4,hasGun(a))` is a leaf.  The interesting
     part is below it: `pacifist(a)` is ambiguous.  Nothing below
     `overruled/2` is true, so the rule for failed goals stops too early.
+    `open(decisive)` also opens a failed goal if it is the only one, which
+    solves this case.  It leaves a failed goal closed if there are several
+    goals below it that all failed, e.g., the RDF rules.
   - `dd_tabled/4` does not tell which goals belong to the same clause.  We
     need this to say "this clause failed because of this goal" and to drop
     failed goals from clauses that do not matter.

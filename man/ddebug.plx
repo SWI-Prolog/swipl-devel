@@ -244,8 +244,10 @@ the calls made by this goal, such as goals that failed or were called by a
 failure driven loop.  Likewise, the goals called by a tabled goal are searched
 after going to this goal.
 
-For programs that use tabling, \const{T} shows only the tabled goals.  Goals
-between these are hidden.  If a goal depends on the negation of a tabled goal,
+For programs that use tabling, \const{T} or the button left of the filter shows
+only the tabled goals.  Goals between these are hidden.  The goals that decide
+the result are opened, such as the undefined goals below an undefined goal and
+the failed goals below a goal that failed.  If a goal depends on the negation of a tabled goal,
 this goal is shown as \textsf{not} \arg{Goal} and the icon tells whether the
 negation is true.  Each table is opened only once.  Other goals for the same
 table are marked \textsf{seen}; click them to go to the open one.  \const{U}

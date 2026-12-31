@@ -336,6 +336,20 @@ tb_no_win(X) :- member(X, [1,2]), tnot(tb_win(X)).
 tb_move(1, 2).
 tb_move(2, 1).
 
+:- table td_ok/1, td_bad/1, td_known/1, td_worse/1, td_x/1, td_y/1.
+
+:- table td_none/1, td_two/1.
+td_none(X) :- tnot(td_two(X)).
+td_two(X) :- td_x(X).
+td_two(X) :- td_bad(X), td_x(X).
+
+td_ok(X) :- tnot(td_bad(X)).
+td_bad(X) :- td_known(X), td_worse(X).
+td_known(X) :- td_y(X).
+td_y(a).
+td_worse(X) :- td_x(X).
+td_x(b).
+
 tn_reach(X, Y) :- tn_e(X, Y).
 tn_reach(X, Y) :- tn_reach(X, Z), tn_e(Z, Y).
 tn_e(1, 2).
@@ -426,6 +440,11 @@ tb_tree(Node, Options, Dict, Goals) :-
                          ; get_dict(seen, G, Seen), P = seen(Seen)
                          ), Properties)
             ), Goals).
+
+path_goal(S0, Path, Goal) :-
+    dd_move(path(Path), S0, S),
+    dd_current(S, Node),
+    dd_goal(Node, _:Goal).
 
 tb_first(S0, Goals0, Goals) :-
     dd_current(S0, Node),
@@ -572,6 +591,25 @@ test(tabled_once, true) :-              % no table is open twice
     assertion(Dict.more == false),
     forall(( member(G, Dict.goals), get_dict(seen, G, Seen) ),
            assertion(memberchk(Seen, Set))).
+test(tabled_decisive, L == [ td_ok(a)-[td_bad(a)],
+                             td_bad(a)-[td_known(a),td_worse(a)],
+                             td_worse(a)-[td_x(a)]
+                           ]) :-         % does not open td_known(a)
+    tb_proof(td_ok(a), Node),
+    dd_session(Node, [], S0),
+    dd_tabled(S0, _, Dict, [open(decisive)]),
+    findall(Goal-Below,
+            ( member(Path, Dict.opened),
+              path_goal(S0, Path, Goal),
+              findall(G, ( member(D, Dict.goals),
+                           D.parent == Path,
+                           path_goal(S0, D.path, G)
+                         ), Below),
+              Below \== []
+            ), L).
+test(tabled_no_support, L == [ '1.1'-top-[negated] ]) :-
+    tb_proof(td_none(a), Node),
+    tb_tree(Node, [open(decisive)], _, L).
 test(tabled_max, More-Count == true-1) :-
     tb_proof(tb_no_win(1), Node),
     tb_tree(Node, [open(all),max_goals(1)], Dict, L),
