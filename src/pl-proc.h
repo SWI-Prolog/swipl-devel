@@ -86,7 +86,7 @@ Procedure	lookupProcedureToDefine(functor_t def, Module m);
 ClauseRef	hasClausesDefinition(Definition def);
 Procedure	getDefinitionProc(Definition def);
 bool		isDefinedProcedure(Procedure proc);
-bool		deferQLFPredicate(Definition def, SourceFile sf);
+bool		deferQLFPredicate(Definition def, SourceFile sf, bool indexed);
 COLD bool	materializeQLFPredicate(Definition def);
 void		shareDefinition(Definition def);
 int		unshareDefinition(Definition def);

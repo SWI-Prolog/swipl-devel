@@ -374,6 +374,7 @@ struct PL_global_data
     Procedure	dtbl_wkl_answer3;	/* $tbl_wkl_answer/3 */
     Procedure	call_continuation1;	/* call_continuation/1 */
     Procedure	dmeta_call1;		/* $meta_call/1 */
+    Procedure	qlf_dispatch1;		/* qlf_lazy:$qlf_dispatch/1 */
     Procedure	true0;
     Procedure	fail0;
     Procedure	equals2;		/* =/2 */

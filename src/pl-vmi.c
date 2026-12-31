@@ -3829,16 +3829,42 @@ this supervisor (see resetProcedure()). The task of this is to
 VMI(S_VIRGIN, 0, 0, ())
 { lTop = (LocalFrame)argFrameP(FR, FR->predicate->functor->arity);
 
-  /* Reuse the first-call instruction. Once the clauses are installed
-     the normal supervisor takes over, without a per-call check. */
-  if ( unlikely((LOAD_SEQ_CST(DEF->flags)&P_QLF_DEFERRED) != 0) )
-  { SAVE_REGISTERS(QID);
-    bool rc = materializeQLFPredicate(DEF);
+  /* Tail-call the page policy with M:Head so the VM handles cuts and
+     exceptions. Inspectors and transactional updates need real clauses.
+     Once materialized, ordinary calls no longer pass this check. */
+  uint64_t qlf_flags = LOAD_SEQ_CST(DEF->flags);
+  if ( unlikely((qlf_flags&P_QLF_DEFERRED) != 0) )
+  { fid_t fid;
+    bool rc;
+    bool page = ( (qlf_flags&P_QLF_PAGED) &&
+		  !(qlf_flags & (P_DET|P_SSU_DET|P_META|P_TRANSPARENT)) &&
+		  !(DEF->tabling && ison(DEF->tabling, TP_INCREMENTAL|TP_MONOTONIC)) &&
+		  !(LD->alerted & (ALERT_DEBUG|ALERT_PROFILE|ALERT_COVERAGE|ALERT_PROOF|
+				   ALERT_DEPTHLIMIT|ALERT_INFERENCELIMIT)) &&
+		  !(LD->transaction.generation && (qlf_flags&P_DYNAMIC)) );
+
+    SAVE_REGISTERS(QID);
+    if ( !page )
+      rc = materializeQLFPredicate(DEF);
+    else if ( (fid=PL_open_foreign_frame()) )
+    { term_t goal = PL_new_term_ref();
+      rc = goal && put_supervisor_goal(goal, DEF, false);
+      if ( rc )
+	*argFrameP(LD->query->registers.fr, 0) = *valTermRef(goal);
+      PL_close_foreign_frame(fid);
+    } else
+      rc = false;
     LOAD_REGISTERS(QID);
     if ( !rc )
     { if ( exception_term )
 	THROW_EXCEPTION;
       FRAME_FAILED;
+    }
+    if ( page )
+    { DEF = GD->procedures.qlf_dispatch1->definition;
+      setFramePredicate(FR, DEF);
+      clearLocal(FR, FR_CONTEXT);
+      lTop = (LocalFrame)argFrameP(FR, 1);
     }
     setGenerationFrame(FR);
     PC = DEF->codes;

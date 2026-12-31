@@ -295,7 +295,7 @@ typedef struct
 { functor_t functor;
   int64_t start, end;
   unsigned int xr, next_xr, count;
-  bool eager;
+  bool indexed, eager;
 } qlf_region;
 
 typedef struct
@@ -1682,7 +1682,7 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 	 as in an eager load. Never attach a handler to the other owner. */
       if ( state->eager_pis &&
 	   (skip || def->module->name != r->module ||
-	    !deferQLFPredicate(def, state->currentSource)) )
+	    !deferQLFPredicate(def, state->currentSource, p->indexed)) )
       { term_t pi = PL_new_term_ref();
 	if ( !pi || !PL_unify_list(state->eager_pis, pi, state->eager_pis) ||
 	     !unify_functor(pi, f, GP_NAMEARITY) ||
@@ -1712,8 +1712,9 @@ loadPredicate(DECL_LD wic_state *state, int skip)
   return loadClauses(state, proc, skip, SIZE_MAX);
 }
 
-/* Stop at the terminator during a regular consult or after exactly
-   count clauses when loading a predicate on demand. */
+/* A full predicate ends with 'X'. A single page stops after count
+   clauses. Both paths install normal, heap-owned VM clauses. */
+
 static bool
 loadClauses(DECL_LD wic_state *state, Procedure proc, int skip, size_t count)
 { IOSTREAM *fd = state->wicFd;
@@ -2025,7 +2026,9 @@ loadClauses(DECL_LD wic_state *state, Procedure proc, int skip, size_t count)
 	  if ( has_dicts && !resortDictsInClause(bcl) )
 	    goto bad_clause;
 
-	  /* Deferred definitions already have a source owner. */
+	  /* Private page modules must not register as source owners.
+	     All clauses, including evicted pages, need the matching
+	     counts and source references released by unallocClause(). */
 	  if ( of && of != csf && !state->page_owner )
 	  { addProcedureSourceFile(sf, proc);
 	    csf = of;
@@ -5156,11 +5159,12 @@ mountRegions(wic_state *state, term_t module, term_t regions)
 	 !get_functor(field, &p->functor, NULL, 0, GP_NOT_QUALIFIED|GF_NAMEARITY|GF_PROCEDURE) ||
 	 !PL_get_arg(3, h, field) || !pageSpan(field, arg, &p->start, &p->xr, &p->count) ||
 	 !PL_get_arg(4, h, arg) || !PL_get_int64(arg, &p->end) ||
-	 !pageNumber(h, 5, arg, &p->next_xr) ||
+	 !pageNumber(h, 5, arg, &p->next_xr) || !PL_get_arg(6, h, field) ||
 	 p->start <= prev || p->end >= r->start || p->end <= p->start ||
 	 p->end-p->start <= p->count || !pageXRAt(r, p->start, p->xr) ||
 	 !pageXRAt(r, p->end, p->next_xr) )
       return false;
+    p->indexed = PL_is_compound(field);
     prev = p->end;
     PL_reset_term_refs(arg+1);
   }
@@ -5187,7 +5191,8 @@ PRED_IMPL("$qlf_commit_ranges", 3, qlf_commit_ranges, 0)
   return releaseQLFStream(s) && rc;
 }
 
-/* Only complete definitions in the source module may be installed. */
+/* Restrict whole reads to the original definition, and private reads
+   to a page inside the corresponding indexed predicate. */
 static const qlf_region *
 pageRegion(const qlf_page_reader *r, Module owner, Definition def,
 	   int64_t start, unsigned int xr, unsigned int count)
@@ -5203,11 +5208,14 @@ pageRegion(const qlf_page_reader *r, Module owner, Definition def,
       hi = mid;
     else if ( start >= p->end )
       lo = mid+1;
-    else if ( !p->eager && p->functor == def->functor->functor &&
-	      count == p->count && start == p->start && def->module == owner )
-      return p;
     else
-      return NULL;
+    { if ( p->eager || p->functor != def->functor->functor || count > p->count ||
+	   count >= p->end-start || (count == p->count && start != p->start) )
+	return NULL;
+      if ( def->module == owner )
+	return count == p->count ? p : NULL;
+      return p->indexed && count <= QLF_PAGE_SIZE ? p : NULL;
+    }
   }
   return NULL;
 }
@@ -5241,8 +5249,11 @@ PRED_IMPL("$qlf_load_page", 4, qlf_load_page, 0)
     state.xr_id = xr;
     if ( loadClauses(&state, proc, false, count) )
     { int64_t end = Stell64(s);
-      rc = ( end == p->end-1 && state.xr_id == p->next_xr &&
-	     Qgetc(s) == 'X' && pageReader(s, A1) );
+      bool last = end == p->end-1;
+      rc = ( end > start && end < p->end &&
+	     pageXRAt(r, end, state.xr_id) &&
+	     (start != p->start || last == (count == p->count)) &&
+	     Qgetc(s) == (last ? 'X' : 'C') && pageReader(s, A1) );
     }
     LD->modules.source = oldsrc;
   }

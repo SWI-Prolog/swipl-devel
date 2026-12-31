@@ -1756,7 +1756,7 @@ the Prolog source file from which the compiled code originates.
 
 By default, qcompile/1 and qcompile/2 write an ordinary Quick Load File.
 Use \exam{qcompile(File, [directory(true)])} to request a directory
-that lets Prolog find individual predicates.
+that lets Prolog find individual predicates and pages of facts.
 Readers that ignore the directory can still load the file normally.
 
 With the experimental load_files/2 option \exam{loading(lazy)}, the
@@ -1765,6 +1765,16 @@ The first call to a deferred predicate normally loads its entire
 definition, including rules and non-ground clauses, into its own module
 before executing it. Subsequent calls use the normal virtual machine
 and just-in-time indexing.
+
+For ground facts, the compiler also considers loading individual pages.
+It uses the just-in-time indexer's candidates and a sample of the facts
+to estimate how many pages a lookup will need and how much the page
+index will cost. No index declaration is required. Calls with the
+selected arguments bound to atomic values read matching pages in clause
+order and reuse them on subsequent calls. A call without a usable key,
+a key spanning all pages or a request that exceeds its share of the
+128 MiB page cache loads that predicate in full. Other deferred
+predicates remain available on demand.
 
 Each lazy file holds one stream until the last deferred predicate is
 materialized. The integer flag \const{qlf_max_open_files} limits these
@@ -1792,7 +1802,8 @@ semantics, replacing or removing the pathname leaves existing lazy
 loads on their original generation. Do not overwrite or truncate an
 open file in place. On reconsult, predicates with runtime assertions
 or existing wrappers use the normal loader, without forcing unrelated
-predicates to load eagerly. The stream also closes on
+predicates to load eagerly. Existing choice points can finish reading
+the old pages across a reload. Finish outstanding lazy calls before
 unload_file/1.
 
     \predicate{qcompile}{2}{:File, +Options}

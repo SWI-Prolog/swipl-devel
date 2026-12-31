@@ -1459,8 +1459,11 @@ materializeQLFPredicate(Definition def)
    marked for removal by startReconsultFile(). Runtime assertions,
    wrappers, etc. need the ordinary loader's merge semantics. */
 bool
-deferQLFPredicate(Definition def, SourceFile sf)
+deferQLFPredicate(Definition def, SourceFile sf, bool indexed)
 { GET_LD
+  if ( indexed )
+    _PL_predicate("$qlf_dispatch", 1, "qlf_lazy", &GD->procedures.qlf_dispatch1);
+
   LOCKDEF(def);
   bool ok = ( isoff(def, P_FOREIGN|P_THREAD_LOCAL|P_MULTIFILE|P_QLF_DEFERRED|
 		    P_LOCKED|P_LOCKED_SUPERVISOR) &&
@@ -1488,7 +1491,7 @@ deferQLFPredicate(Definition def, SourceFile sf)
 
   /* The policy is already locked, so callers wait for publication. */
   gen_t generation = next_generation(NULL);
-  set(def, P_QLF_DEFERRED);
+  set(def, indexed ? P_QLF_PAGED : P_QLF_PREDICATE);
   freeCodesDefinition(def, true);
   MCALL_CACHE_INVALIDATE();
   UNLOCKDEF(def);

@@ -127,15 +127,54 @@ lazy(Qlf) :-
     load_files(Qlf, [loading(lazy),imports([])]),
     qlf_statistics(qlf_book, Stats),
     assertion(Stats.mode == lazy),
-    assertion(Stats.predicates == [item/3]).
+    assertion(Stats.indexed == [item/3-[2]]),
+    assertion(Stats.loaded_pages == 0).
 
 :- begin_tests(qlf_lazy).
+
+test(sparse, [setup(fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
+    lazy(F),
+    assertion(qlf_book:after(pair(one,shared_atom,0))),
+    assertion(\+ qlf_book:lookup(unknown,_)),
+    qlf_statistics(qlf_book, Miss),
+    assertion(Miss.loaded_pages == 0),
+    findall(X,qlf_book:lookup(shared,X),Answers),
+    assertion(Answers == [value(one,first),value(one,last),value(one,last)]),
+    assertion(qlf_book:lookup(43001,pair(one,shared_atom,43001))),
+    qlf_statistics(qlf_book, S),
+    assertion(S.loaded_pages == 3),
+    assertion(S.pages == 65),
+    ensure_loaded(F),
+    qlf_statistics(qlf_book, S).
+
+test(static, [setup(static_fixture(Pl,F,"")),cleanup(cleanup(Pl,F))]) :-
+    load_files(F, [loading(lazy), imports([row/2])]),
+    qlf_statistics(qlf_static, Before),
+    assertion(Before.loaded_pages == 0),
+    assertion(row(61000, cell(雪,61000))),
+    garbage_collect_atoms,
+    assertion(row(1, cell(雪,1))),
+    materialize_module(qlf_static),
+    assertion(predicate_property(qlf_static:row(_,_), static)),
+    assertion(\+ predicate_property(qlf_static:row(_,_), discontiguous)),
+    assertion(row(32001, cell(雪,32001))).
+
+test(key_spans_every_page,
+     [setup(static_fixture(Pl,F,"")),cleanup(cleanup(Pl,F))]) :-
+    load_files(F, [loading(lazy), imports([])]),
+    qlf_statistics(qlf_static, Before),
+    assertion(Before.indexed == [row/2-[1]]),
+    findall(I, qlf_static:row(all,cell(雪,I)), Is),
+    findall(I, (between(1,64,N), I is N*1024), Is),
+    qlf_statistics(qlf_static, After),
+    assertion(After.mode == eager).
 
 test(nonground_whole_predicate,
      [setup(static_fixture(Pl,F,"row(_,default).")),cleanup(cleanup(Pl,F))]) :-
     load_files(F, [loading(lazy),imports([])]),
     qlf_statistics(qlf_static, Before),
     assertion(Before.predicates == [row/2]),
+    assertion(Before.indexed == []),
     findall(X, qlf_static:row(2,X), Answers),
     assertion(Answers == [cell(雪,2),default]),
     assertion(\+ predicate_property(qlf_static:row(_,_),wrapped(_))),
@@ -145,7 +184,9 @@ test(nonground_whole_predicate,
 test(cost_and_rules, [setup(mixed_fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
     load_files(F, [loading(lazy),imports([compute/2,walk/2,data/2])]),
     qlf_statistics(qlf_mixed, Before),
-    assertion(memberchk(data/2, Before.predicates)),
+    assertion(Before.indexed == [data/2-[1]]),
+    assertion(Before.pages > 1),
+    assertion(Before.loaded_pages == 0),
     assertion(memberchk(compute/2, Before.predicates)),
     assertion(memberchk(helper/2, Before.predicates)),
     assertion(memberchk(repeated/2, Before.predicates)),
@@ -160,6 +201,7 @@ test(cost_and_rules, [setup(mixed_fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
     assertion(compute(2,1)),
     aggregate_all(count, qlf_mixed:repeated(1,_), 192),
     qlf_statistics(qlf_mixed, Middle),
+    assertion(Middle.loaded_pages == 0),
     assertion(\+ memberchk(compute/2, Middle.predicates)),
     assertion(\+ memberchk(helper/2, Middle.predicates)),
     assertion(memberchk(walk/2, Middle.predicates)),
@@ -172,7 +214,7 @@ test(cost_and_rules, [setup(mixed_fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
     once(data(96,Value)),
     string_length(Value,8192),
     qlf_statistics(qlf_mixed, Partial),
-    assertion(\+ memberchk(data/2, Partial.predicates)),
+    assertion(Partial.loaded_pages == 1),
     assertion(Partial.mode == lazy),
     materialize_module(qlf_mixed),
     findall(Id,data(Id,_),Ids),
@@ -189,6 +231,8 @@ test(scan_one_predicate, [setup(mixed_fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
     assertion(source_file_property(Pl,number_of_clauses(EagerCount))),
     qlf_statistics(qlf_mixed, S),
     assertion(S.mode == lazy),
+    assertion(S.indexed == []),
+    assertion(S.pages == S.loaded_pages),
     assertion(memberchk(compute/2, S.predicates)),
     assertion(\+ predicate_property(qlf_mixed:data(_,_), wrapped(_))),
     materialize_module(qlf_mixed),
@@ -201,6 +245,7 @@ test(snapshot_first_use, [setup(mixed_fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
     load_files(F, [loading(lazy),imports([])]),
     snapshot((qlf_mixed:compute(8,7), qlf_mixed:data(4,_))),
     qlf_statistics(qlf_mixed, S),
+    assertion(S.loaded_pages == 1),
     assertion(\+ memberchk(compute/2, S.predicates)),
     assertion(qlf_mixed:compute(8,7)),
     assertion(qlf_mixed:data(4,_)),
@@ -258,13 +303,13 @@ test(dict_and_declarations,
      [setup(declarations(Pl,F)),cleanup(cleanup(Pl,F))]) :-
     load_files(F, [loading(lazy),imports([])]),
     qlf_statistics(qlf_decls, S),
-    assertion(S.predicates == [item/2]),
+    assertion(S.indexed == [item/2-[1]]),
     assertion(predicate_property(qlf_decls:tab(_), tabled)),
     assertion(predicate_property(qlf_decls:answer(_), det)),
     assertion(qlf_decls:tab(fits(x,y))),
     assertion(qlf_decls:item(2049,d{unit:bytes,value:2049})),
     qlf_statistics(qlf_decls, Used),
-    assertion(Used.mode == eager),
+    assertion(Used.loaded_pages == 1),
     materialize_module(qlf_decls),
     assertion(qlf_decls:item(1,d{value:1,unit:bytes})).
 
@@ -276,13 +321,13 @@ test(after_load,
     load_files(F, [loading(lazy),imports([])]),
     findall(M, qlf_mixed:choice(started,M), [qlf_mixed]),
     qlf_statistics(qlf_mixed, S),
-    assertion(\+ memberchk(data/2, S.predicates)),
+    assertion(S.loaded_pages == 1),
     assertion(memberchk(compute/2, S.predicates)),
     load_files(F, [if(true),loading(lazy),imports([])]),
     % The reconsult preflight must not execute the initialization again.
     findall(M, qlf_mixed:choice(started,M), [qlf_mixed,qlf_mixed]),
     qlf_statistics(qlf_mixed, S2),
-    assertion(\+ memberchk(data/2, S2.predicates)).
+    assertion(S2.loaded_pages == 1).
 
 test(initialization_now,
      [setup(mixed_fixture(Pl,F,":- initialization(once(data(2,_)),now).")),
@@ -299,11 +344,23 @@ test(import_barrier,
       cleanup(cleanup(Pl,F))]) :-
     load_files(F, [loading(lazy),imports([])]),
     qlf_statistics(qlf_mixed, S),
+    assertion(S.indexed == []),
     assertion(S.predicates == [suffix/1]),
     assertion(qlf_mixed:compute(7,6)),
     assertion(qlf_mixed:pairs_keys([a-1,b-2], [a,b])),
     qlf_mixed:suffix(Text),
     string_length(Text,8192).
+
+test(variables_and_backtracking, [setup(fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
+    lazy(F),
+    findall(K-R-X, (member(K,[2,shared]),
+                    qlf_book:item(R,K,X), garbage_collect),
+            [2-repo-pair(one,shared_atom,2),shared-repo-value(one,first),
+             shared-repo-value(one,last),shared-repo-value(one,last)]),
+    assertion(\+ qlf_book:item(X,shared,X)),
+    freeze(V, V = pair(one,shared_atom,4000)),
+    once(qlf_book:item(_,4000,V)),
+    assertion(V == pair(one,shared_atom,4000)).
 
 test(concurrent_first_rule,
      [condition(current_prolog_flag(threads,true)),
@@ -313,6 +370,7 @@ test(concurrent_first_rule,
     assertion(predicate_property(qlf_mixed:compute(_,_), number_of_clauses(96))),
     assertion(predicate_property(qlf_mixed:helper(_,_), number_of_clauses(96))),
     qlf_statistics(qlf_mixed, S),
+    assertion(S.loaded_pages == 0),
     assertion(memberchk(walk/2, S.predicates)).
 
 test(partial_reload, [setup(mixed_fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
@@ -366,7 +424,7 @@ test(reload_wrapper, [setup(mixed_fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
           assertion(qlf_mixed:compute(7,6)),
           assertion(\+ qlf_mixed:compute(2,1)),
           qlf_statistics(qlf_mixed, S),
-          assertion(memberchk(data/2, S.predicates)),
+          assertion(S.indexed == [data/2-[1]]),
           assertion(\+ memberchk(compute/2, S.predicates)),
           assertion(qlf_mixed:data(3,_))
         ), unwrap_predicate(qlf_mixed:compute/2, keep)),
@@ -394,7 +452,7 @@ test(duplicate_module,
 test(failed_staging, [setup(mixed_fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
     load_files(F, [loading(lazy),imports([])]),
     setup_call_cleanup(
-        wrap_predicate(qlf_lazy:guard(M,_,Region), stage_error, Guard,
+        wrap_predicate(qlf_lazy:guard(M,_,_,Region,_), stage_error, Guard,
                        ( Guard,
                          ( M == qlf_mixed, Region = region(compute/2,_,_,_,_,_)
                          -> throw(interrupted_stage)
@@ -402,10 +460,10 @@ test(failed_staging, [setup(mixed_fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
                          )
                        )),
         catch(load_files(F, [if(true),loading(lazy),imports([])]), E, true),
-        unwrap_predicate(qlf_lazy:guard/3, stage_error)),
+        unwrap_predicate(qlf_lazy:guard/5, stage_error)),
     assertion(E == interrupted_stage),
     assertion(\+ qlf_lazy:opening(qlf_mixed)),
-    assertion(\+ qlf_lazy:deferred(qlf_mixed,_,_,_)),
+    assertion(\+ qlf_lazy:deferred(qlf_mixed,_,_,_,_)),
     assertion(\+ current_stream(F, read, _)),
     assertion(qlf_mixed:compute(7,6)),
     assertion(qlf_mixed:data(5,_)),
@@ -413,9 +471,47 @@ test(failed_staging, [setup(mixed_fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
     qlf_statistics(qlf_mixed, S),
     assertion(S.mode == lazy).
 
+test(reload_pinned, [setup(fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
+    lazy(F),
+    findall(V, ( qlf_book:lookup(shared,V),
+                 (   V = value(_,first)
+                 ->  load_files(F, [if(true),loading(lazy),imports([])]),
+                     assertion(qlf_lazy:retired(qlf_book,_,_))
+                 ;   true
+                 )
+               ), Answers),
+    assertion(Answers == [value(one,first),value(one,last),value(one,last)]),
+    assertion(\+ qlf_lazy:retired(qlf_book,_,_)),
+    qlf_statistics(qlf_book, S),
+    assertion(S.loaded_pages == 0),
+    assertion(qlf_book:lookup(512,_)).
+
+test(reload_releases_pages,
+     [condition(current_prolog_flag(threads,true)),
+      setup(mixed_fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
+    load_files(F, [loading(lazy),imports([])]),
+    once(qlf_mixed:data(5,_)),
+    once(qlf_lazy:deferred(qlf_mixed, data/2, _, _, PageLock)),
+    % Inspect the lock while a different range is being decoded, then
+    % interrupt the reload. Both old definitions must still be complete.
+    setup_call_cleanup(
+        wrap_predicate(qlf_lazy:install_range(M,_,Range), test_locks, Read,
+                       (   M == qlf_mixed, Range = compute/2-_
+                       ->  mutex_property(PageLock, status(Status)),
+                           throw(interrupted_reload(Status))
+                       ;   Read
+                       )),
+        catch(load_files(F, [if(true),loading(lazy),imports([])]), E, true),
+        unwrap_predicate(qlf_lazy:install_range/3, test_locks)),
+    assertion(E == interrupted_reload(unlocked)),
+    assertion(qlf_mixed:compute(7,6)),
+    aggregate_all(count, qlf_mixed:data(_,_), 96),
+    load_files(F, [if(true),loading(lazy),imports([])]),
+    assertion(qlf_mixed:compute(8,7)).
+
 test(stale_promotion, [setup(mixed_fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
     load_files(F, [loading(lazy),imports([])]),
-    once(qlf_lazy:deferred(qlf_mixed, compute/2, _, Old)),
+    once(qlf_lazy:deferred(qlf_mixed, compute/2, _, _, Old)),
     % A waiter selected Old, but reconsult finished before it got the lock.
     load_files(F, [if(true),loading(lazy),imports([])]),
     qlf_statistics(qlf_mixed, Before),
@@ -480,13 +576,30 @@ test(late_import, [setup(mixed_fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
                         )),
     qlf_statistics(qlf_mixed, S),
     assertion(\+ memberchk(compute/2, S.predicates)),
-    assertion(memberchk(walk/2, S.predicates)).
+    assertion(S.loaded_pages == 0).
 
 test(directive_fallback,
      [setup(static_fixture(Pl,F,":- row(4,cell(雪,4)).")),cleanup(cleanup(Pl,F))]) :-
     load_files(F, [loading(lazy),imports([])]),
     assertion(\+ qlf_statistics(qlf_static,_)),
     assertion(qlf_static:row(2,cell(雪,2))).
+
+test(reflection, [setup(fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
+    lazy(F),
+    once(qlf_book:lookup(2,_)),
+    assertion(predicate_property(qlf_book:item(_,_,_), dynamic)),
+    assertion(\+ predicate_property(qlf_book:item(_,_,_), wrapped(_))),
+    assertion(\+ (current_predicate(qlf_book:Name/_),
+                  sub_atom(Name, 0, _, _, '$wrap$'))),
+    qlf_statistics(qlf_book, Before),
+    assertion(Before.loaded_pages == 1),
+    aggregate_all(count, clause(qlf_book:item(_,_,_), true), 65539),
+    qlf_statistics(qlf_book, After),
+    assertion(After.mode == eager),
+    assertion(predicate_property(qlf_book:item(_,_,_), number_of_clauses(65539))),
+    assertion(predicate_property(qlf_book:item(_,_,_), file(Pl))),
+    assertion(\+ (current_predicate(qlf_book:Name/_),
+                  sub_atom(Name, 0, _, _, '$wrap$'))).
 
 test(property_and_nth, [setup(mixed_fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
     load_files(F, [loading(lazy),imports([])]),
@@ -495,6 +608,7 @@ test(property_and_nth, [setup(mixed_fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
     assertion(clause(qlf_mixed:data(2,_), true, Ref)),
     assertion(clause_property(Ref, file(Pl))),
     qlf_statistics(qlf_mixed, S),
+    assertion(S.indexed == []),
     assertion(\+ memberchk(compute/2, S.predicates)),
     assertion(memberchk(helper/2, S.predicates)).
 
@@ -547,6 +661,13 @@ test(user_wrapper, [setup(mixed_fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
           assertion(predicate_property(qlf_mixed:compute(A,B),wrapped([user_test])))
         ), unwrap_predicate(qlf_mixed:compute/2, user_test)),
     assertion(qlf_mixed:compute(2,1)).
+
+test(active_unload, [setup(fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
+    lazy(F),
+    once((qlf_book:lookup(shared,_), catch(unload_file(F), E, true))),
+    assertion(nonvar(E)),
+    assertion(E = error(permission_error(unload,active_module,qlf_book),_)),
+    assertion(qlf_book:lookup(1,_)).
 
 test(stream_lifetime, [setup(fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
     lazy(F),
@@ -601,6 +722,17 @@ test(scan, [setup(fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
     assertz(qlf_book:item(repo,additional,ok)),
     retract(qlf_book:item(repo,additional,ok)).
 
+test(promote_during_backtracking,
+     [setup(fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
+    lazy(F),
+    findall(X,(qlf_book:lookup(shared,X), materialize_module(qlf_book)),Values),
+    assertion(Values == [value(one,first),value(one,last),value(one,last)]),
+    qlf_statistics(qlf_book, Stats),
+    assertion(Stats.mode == eager),
+    unload_file(F),
+    assertion(\+ qlf_statistics(qlf_book,_)),
+    assertion(\+ qlf_book:item(_,_,_)).
+
 test(unlink, [condition(current_prolog_flag(unix,true)),
               setup(fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
     lazy(F),
@@ -633,7 +765,7 @@ test(reload, [setup(fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
     assertion(qlf_book:lookup(1,_)),
     load_files(F, [if(true),loading(lazy),imports([])]),
     qlf_statistics(qlf_book, S),
-    assertion(S.predicates == [item/3]),
+    assertion(S.loaded_pages == 0),
     assertion(qlf_book:lookup(64000,pair(one,shared_atom,64000))),
     load_files(F, [if(true),imports([])]),
     assertion(\+ qlf_statistics(qlf_book, _)),
@@ -645,6 +777,25 @@ test(truncate, [condition(current_prolog_flag(unix,true)),
     lazy(F),
     setup_call_cleanup(open(F, write, Out, [type(binary)]), true, close(Out)),
     qlf_book:lookup(60000,_).
+
+test(modified_during_promotion,
+     [condition(current_prolog_flag(unix,true)),
+      setup(fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
+    lazy(F),
+    assertion(qlf_book:lookup(1,pair(one,shared_atom,1))),
+    time_file(F, Old),
+    Changed is Old+10,
+    set_time_file(F, _, [modified(Changed)]),
+    catch(materialize_module(qlf_book), Error, true),
+    assertion(nonvar(Error)),
+    assertion(Error = error(existence_error(qlf_generation,_),_)),
+    qlf_statistics(qlf_book, Stats),
+    assertion(Stats.mode == lazy),
+    assertion(Stats.loaded_pages == 1),
+    catch(clause(qlf_book:item(_,_,_),_), Error2, true),
+    assertion(nonvar(Error2)),
+    assertion(Error2 = error(existence_error(qlf_generation,_),_)),
+    assertion(qlf_book:lookup(1,pair(one,shared_atom,1))).
 
 test(failed_replacement,
      [condition(current_prolog_flag(unix,true)),
@@ -712,6 +863,28 @@ test(reentrant_promotion, [setup(mixed_fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :
     materialize_module(qlf_mixed),
     aggregate_all(count, qlf_mixed:data(_,_), 96).
 
+test(concurrent_read, [condition(current_prolog_flag(threads,true)),
+                       setup(fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
+    lazy(F),
+    concurrent_maplist(test_qlf_lazy:check_item, [2,2,2048,2048,2,2048]),
+    qlf_statistics(qlf_book, Stats),
+    assertion(Stats.loaded_pages == 2).
+
+test(read_during_update, [condition(current_prolog_flag(threads,true)),
+                          setup(fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
+    lazy(F),
+    findall(X, ( qlf_book:lookup(shared, X),
+                 ( X == value(one,first)
+                 -> thread_create(retractall(qlf_book:item(repo,shared,_)), T),
+                    thread_join(T, true),
+                    garbage_collect_clauses, garbage_collect_atoms
+                 ;  true
+                 )
+               ), Answers),
+    assertion(Answers == [value(one,first),value(one,last),value(one,last)]),
+    assertion(\+ qlf_book:lookup(shared,_)),
+    assertion(\+ qlf_lazy:retired(qlf_book,_,_)).
+
 test(repeated_lifetime, [setup(mixed_fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
     statistics(clauses, Before),
     statistics(modules, M0),
@@ -722,7 +895,7 @@ test(repeated_lifetime, [setup(mixed_fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
              unload_file(F),
              garbage_collect_clauses, garbage_collect_atoms,
              assertion(\+ current_stream(F,read,_)),
-             assertion(\+ qlf_lazy:deferred(qlf_mixed,_,_,_)),
+             assertion(\+ qlf_lazy:deferred(qlf_mixed,_,_,_,_)),
              assertion(\+ qlf_statistics(qlf_mixed,_))
            )),
     statistics(clauses, After),
@@ -734,6 +907,16 @@ test(repeated_lifetime, [setup(mixed_fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
         assertion(M1 =< M0+1)
     ;   true
     ).
+
+test(concurrent_promotion, [condition(current_prolog_flag(threads,true)),
+                            setup(fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
+    lazy(F),
+    concurrent_maplist(test_qlf_lazy:stress_worker,
+                       [read, read, collect, promote, read, inspect, read]),
+    qlf_statistics(qlf_book, S),
+    assertion(S.mode == eager),
+    assertion(S.cached_bytes == 0),
+    aggregate_all(count, qlf_book:item(_,_,_), 65539).
 
 test(eager_and_sources, [setup(fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
     '$qlf_sources'(F, Sources),
@@ -760,6 +943,23 @@ read_reloading(Owner) :-
         )
     ).
 
+check_item(N) :-
+    once(qlf_book:lookup(N,pair(one,shared_atom,N))).
+
 check_rule(N) :-
     M is N+1,
     once(qlf_mixed:compute(N,M)).
+
+stress_worker(read) :-
+    forall(between(1,500,I),
+           ( K is 1+(I*149 mod 65536),
+             check_item(K),
+             findall(V, qlf_book:lookup(shared,V),
+                     [value(one,first),value(one,last),value(one,last)])
+           )).
+stress_worker(collect) :-
+    forall(between(1,8,_), (garbage_collect_clauses, garbage_collect_atoms)).
+stress_worker(promote) :-
+    materialize_module(qlf_book).
+stress_worker(inspect) :-
+    aggregate_all(count, clause(qlf_book:item(_,_,_), true), 65539).

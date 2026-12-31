@@ -1198,7 +1198,9 @@ with one operation, it turns out to be faster as well.
 #define P_HAZARDS		(0x7fLL<<P_HAZARD_SHIFT)
 #define P_HAZARD_SHIFT		42
 #define P_FUSED			FLAG64(42) /* Clauses are fused (fuseDefinition()) */
-#define P_QLF_DEFERRED		FLAG64(50) /* Load on first use in S_VIRGIN */
+#define P_QLF_PREDICATE		FLAG64(50) /* Load on first use in S_VIRGIN */
+#define P_QLF_PAGED		FLAG64(51) /* Dispatch an indexed fact lookup */
+#define P_QLF_DEFERRED		(P_QLF_PREDICATE|P_QLF_PAGED)
 
 /* Flags on clauses (unsigned int) */
 

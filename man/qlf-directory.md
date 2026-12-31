@@ -88,7 +88,8 @@ facts in original order, with at most 1,024 clauses each.
 from `fast_term_serialized(Pages, Data)` for a list of `PageCount` terms
 `page(PageAt, PageXR, Count, Keys)`. Each key is a list of atomic values
 in column order. The first page starts at `(At, XR)`; page counts sum to
-`Rows`. The current writer emits only `predicate` plans.
+`Rows`. Keys select pages, not individual clauses. The loader leaves
+the postings packed until a keyed lookup needs them.
 
 ## Compiler and reader responsibilities
 
@@ -113,19 +114,19 @@ passes the original regions to `'$qlf_mount'/4`. The QLF decoder checks the
 byte and XR boundaries before skipping clauses. It returns the predicates
 that required eager loading. `'$qlf_load_page'/4` resumes at a checked
 `span(At,XR,Count)`. `'$qlf_commit_ranges'/3` accounts only for clauses
-installed in the owner module, never for failed reads.
+installed in the owner module, never for cached pages or failed reads.
 
 Reconsult first finishes the old definitions one predicate at a time,
-using the original open stream.
+releasing each page lock as soon as its native clauses are ready.
 The reader checks the replacement's part, predicate boundaries and import
 tail on the same stream before starting the consult. This pass
 does not execute directives or decode the bodies of deferred ranges.
 It does not validate every cold clause: an error in an unused body can
 still surface on first use. The loader stages the policies under their
-stream lock before skipping any clauses. Definitions with
+page and stream locks before skipping any clauses. Definitions with
 wrappers or live clauses not owned by the reconsult use ordinary clause
-loading in the same pass. New callers wait for the policies to be ready.
-After-load initialization runs
+loading in the same pass. New callers wait for the policies to be ready;
+existing readers keep their pinned pages. After-load initialization runs
 once, with the stream locks released and the module available for calls.
 
 ## Compatibility and limits
