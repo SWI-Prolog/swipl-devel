@@ -54,182 +54,6 @@ error occurs.
 #define SAVE_TRACES 10
 
 		 /*******************************
-		 *	      LIBUNWIND		*
-		 *******************************/
-
-#if !defined(BTRACE_DONE) && defined(HAVE_LIBUNWIND) && !defined(HAVE_DLADDR)
-#define BTRACE_DONE 1
-#define UNW_LOCAL_ONLY
-#include <libunwind.h>
-
-#define MAX_DEPTH 10
-
-typedef struct
-{ char name[32];				/* function called */
-  unw_word_t offset;				/* offset in function */
-} frame_info;
-
-typedef struct
-{ const char *name;				/* label of the backtrace */
-  int depth;					/* # frames collectec */
-  frame_info frame[MAX_DEPTH];			/* per-frame info */
-} btrace_stack;
-
-typedef struct btrace
-{ btrace_stack dumps[SAVE_TRACES];		/* ring of buffers */
-  int current;					/* next to fill */
-  int shared;					/* shared on LD */
-} btrace;
-
-
-void
-btrace_destroy(struct btrace *bt)
-{ free(bt);
-}
-
-
-static btrace *
-get_trace_store(int create)
-{ GET_LD
-
-  if ( LD )
-  { if ( !LD->btrace_store )
-    { btrace *s = malloc(sizeof(*s));
-      if ( s )
-      { memset(s, 0, sizeof(*s));
-	s->shared = true;
-	LD->btrace_store = s;
-      }
-    }
-
-    return LD->btrace_store;
-  } else if ( create )
-  { btrace *s = malloc(sizeof(*s));
-
-    if ( s )
-      memset(s, 0, sizeof(*s));
-
-    return s;
-  } else
-    return NULL;
-}
-
-
-/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-next_btrace_id() produces the  id  for  the   next  backtrace  and  sets
-bt->current to the subsequent id. Although bt is thread-local, it may be
-called from a signal  handler  or   (Windows)  exception.  We cannot use
-locking because the mutex functions are not   async  signal safe. So, we
-use atomic instructions if possible. Otherwise, we ensure consistency of
-the datastructures, but we may overwrite an older stack trace.
-- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
-
-static int
-next_btrace_id(btrace *bt)
-{ int current;
-#ifdef COMPARE_AND_SWAP
-  int next;
-
-  do
-  { current = bt->current;
-    next = current+1;
-    if ( next == SAVE_TRACES )
-      next = 0;
-  } while ( !COMPARE_AND_SWAP(&bt->current, current, next) );
-#else
-  current = bt->current++ % SAVE_TRACES;
-
-  if ( bt->current >= SAVE_TRACES )
-    bt->current %= SAVE_TRACES;
-#endif
-
-  return current;
-}
-
-
-btrace *
-save_backtrace(const char *why)
-{ btrace *bt = get_trace_store(true);
-
-  if ( bt )
-  { btrace_stack *s;
-    unw_cursor_t cursor; unw_context_t uc;
-    int depth;
-    int current = next_btrace_id(bt);
-
-    s = &bt->dumps[current];
-    unw_getcontext(&uc);
-    unw_init_local(&cursor, &uc);
-    for(depth=0; unw_step(&cursor) > 0 && depth < MAX_DEPTH; depth++)
-    { unw_get_proc_name(&cursor,
-			s->frame[depth].name, sizeof(s->frame[depth].name),
-			&s->frame[depth].offset);
-    }
-    s->name = why;
-    s->depth = depth;
-  }
-
-  return bt;
-}
-
-
-static void
-print_trace(btrace *bt, int me)
-{ btrace_stack *s = &bt->dumps[me];
-
-  if ( s && s->name )
-  { int depth;
-
-    Sdprintf("C-stack trace labeled \"%s\":\n", s->name);
-    for(depth=0; depth<s->depth; depth++)
-    { Sdprintf("  [%d] %s+%p\n", depth,
-	       s->frame[depth].name,
-	       (void*)s->frame[depth].offset);
-    }
-  } else
-  { Sdprintf("No stack trace\n");
-  }
-}
-
-
-void
-print_backtrace(int last)		/* 1..SAVE_TRACES */
-{ btrace *bt = get_trace_store(false);
-
-  if ( bt )
-  { int me = bt->current-last;
-    if ( me < 0 )
-      me += SAVE_TRACES;
-
-    print_trace(bt, me);
-  } else
-  { Sdprintf("No backtrace store?\n");
-  }
-}
-
-
-void
-bstore_print_backtrace_named(btrace *bt, const char *why)
-{ if ( bt )
-  { int me = bt->current-1;
-
-    for(;;)
-    { if ( me < 0 )
-	me += SAVE_TRACES;
-      if ( bt->dumps[me].name && strcmp(bt->dumps[me].name, why) == 0 )
-      { print_trace(bt, me);
-	return;
-      }
-      if ( --me == bt->current-1 )
-	break;
-    }
-  }
-}
-
-#endif /*HAVE_LIBUNWIND*/
-
-
-		 /*******************************
 		 *	       GLIBC		*
 		 *******************************/
 
@@ -293,9 +117,14 @@ get_trace_store(int create)
 }
 
 
-/* Copy of same function above.  Relies on a different btrace structure.
-   Ideally, this should be shared :-(
-*/
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+next_btrace_id() produces the  id  for  the   next  backtrace  and  sets
+bt->current to the subsequent id. Although bt is thread-local, it may be
+called from a signal  handler  or   (Windows)  exception.  We cannot use
+locking because the mutex functions are not   async  signal safe. So, we
+use atomic instructions if possible. Otherwise, we ensure consistency of
+the datastructures, but we may overwrite an older stack trace.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 static int
 next_btrace_id(btrace *bt)
