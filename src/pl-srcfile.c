@@ -486,6 +486,18 @@ addProcedureSourceFile(SourceFile sf, Procedure proc)
 }
 
 
+/* Drop the back-reference acquired by addProcedureSourceFile().  An
+   unloaded procedure may be defined again by a different file. Leaving
+   its old index here reports the wrong source and can skip registration
+   on a subsequent load. The caller holds a reference to sf. */
+static void
+unlinkProcedureSource(SourceFile sf, Procedure proc)
+{ if ( isoff(proc->definition, P_MULTIFILE) &&
+       COMPARE_AND_SWAP_SIZE(&proc->source_no, sf->index, 0) )
+    releaseSourceFile(sf);
+}
+
+
 /* Add a module to the source file.  Note that we must add additional
    modules at the end because '$already_loaded'/4 assumes that the first
    module is the primary module of the file.
@@ -668,11 +680,14 @@ PRED_IMPL("$source_file", 2, source_file, PL_FA_TRANSPARENT)
   term_t descr = A1;
   term_t file  = A2;
 
-  if ( get_procedure(descr, &proc, 0, GP_FINDHERE) )
-  { if ( isDefinedProcedure(proc) &&
-	 (sf = indexToSourceFile(proc->source_no)) &&
-	 sf->count > 0 )
-      return PL_unify_atom(file, sf->name);
+  if ( get_procedure(descr, &proc, 0, GP_FINDHERE) && isDefinedProcedure(proc) )
+  { size_t index = LOAD_SEQ_CST(proc->source_no);
+    if ( index && (sf=acquireIndexSourceFile(index)) )
+    { bool rc = ( LOAD_SEQ_CST(proc->source_no) == index &&
+		  sf->count > 0 && PL_unify_atom(file, sf->name) );
+      releaseSourceFile(sf);
+      return rc;
+    }
   }
 
   return false;
@@ -901,7 +916,8 @@ unloadFile(SourceFile sf)
 		     predicateName(def), def->impl.clauses.number_of_clauses));
 
     if ( isoff(def, P_MULTIFILE) )
-    { clear(def, FILE_ASSIGNED);
+    { unlinkProcedureSource(sf, proc);
+      clear(def, FILE_ASSIGNED);
       clear_meta_declaration(def);
     }
   }
@@ -1646,6 +1662,7 @@ delete_old_predicates(SourceFile sf)
       else
 	sf->procedures = cell->next;
 
+      unlinkProcedureSource(sf, proc);
       freeHeap(cell, sizeof(*cell));
     } else
     { prev = cell;
