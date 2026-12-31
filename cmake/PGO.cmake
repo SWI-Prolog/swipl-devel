@@ -11,6 +11,14 @@ if(CMAKE_ARGC AND CMAKE_ARGV2 MATCHES "PGO.cmake")
       file(TIMESTAMP "${PGO_OUTPUT_FILE}" PGO_GEN_TIMESTAMP)
     endif()
     configure_file("${CMAKE_CURRENT_LIST_DIR}/pgo-timestamp.h.in" "${PGO_HEADER_FILE}" ESCAPE_QUOTES)
+  elseif(CMAKE_ARGV3 STREQUAL remove-pgc)
+    # cmake -P PGO.cmake remove-pgc DLL-OR-EXE
+    # Remove the counts MSVC instrumented binaries write next to themselves
+    string(REGEX REPLACE "\\.[^./]*$" "" PGO_BASE "${CMAKE_ARGV4}")
+    file(GLOB PGC_FILES "${PGO_BASE}!*.pgc")
+    if(PGC_FILES)
+      file(REMOVE ${PGC_FILES})
+    endif()
   else()
     message(FATAL_ERROR "PGO subcommand ${CMAKE_ARGV3} not recognized")
   endif()
@@ -89,6 +97,25 @@ macro(configure_pgo pgo_tag)
     set(PGO_USE_LINK_FLAGS /LTCG /USEPROFILE)
     if(PGO_TAG)
       set(PGO_OUTPUT_FILE ${PGO_RUN_STAMP})
+      # The profile is stored next to and named after the instrumented
+      # binary.  Tell the linker, as it is not named after the target.
+      set(PGO_USE_LINK_FLAGS /LTCG)
+      function(prepare_pgo_target t is_generate)
+	get_target_property(type ${t} TYPE)
+	if(NOT type STREQUAL "OBJECT_LIBRARY")
+	  if(is_generate)
+	    add_custom_command(TARGET ${t} POST_BUILD
+		  COMMAND ${CMAKE_COMMAND} -P ${PGO_SCRIPT}
+			  remove-pgc $<TARGET_FILE:${t}>
+		  VERBATIM)
+	  else()
+	    set(instr $<TARGET_FILE_DIR:${t}${PGO_SUFFIX}>)
+	    string(APPEND instr
+		   /$<TARGET_FILE_BASE_NAME:${t}${PGO_SUFFIX}>.pgd)
+	    target_link_options(${t} PRIVATE /USEPROFILE:PGD=${instr})
+	  endif()
+	endif()
+      endfunction()
     endif()
   else()
     set(PGO_CFLAGS_EXTRA   -Wno-maybe-uninitialized "-fprofile-dir=${PGO_DIR}")
