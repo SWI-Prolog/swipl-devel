@@ -2038,16 +2038,14 @@ loadModuleProperties(DECL_LD wic_state *state, Module m, int skip)
 	  addNewHTableWP(LD->modules.source->public, f, proc);
 	  if ( state->currentSource )
 	    exportProcedureSource(state->currentSource, m, proc);
-	} else
-	{ if ( !lookupHTableWP(m->public, f) )
-	  { FunctorDef fd = valueFunctor(f);
-
-	    warning("%s: skipped module \"%s\" lacks %s/%d",
-		    state->wicFile,
-		    stringAtom(m->name),
-		    stringAtom(fd->name),
-		    fd->arity);
-	  }
+	} else if ( !lookupHTableWP(m->public, f) )
+	{ if ( !printMessage(ATOM_error,
+			     PL_FUNCTOR_CHARS, "qlf", 1,
+			     PL_FUNCTOR_CHARS, "missing_export", 3,
+			       PL_CHARS, state->wicFile ? state->wicFile : "<stream>",
+			       PL_ATOM, m->name, PL_FUNCTOR, FUNCTOR_divide2,
+				 PL_ATOM, nameFunctor(f), PL_INT, (int)arityFunctor(f)) )
+	    PL_clear_exception();
 	}
 
 	continue;
@@ -2099,8 +2097,13 @@ loadPart(DECL_LD wic_state *state, Module *module, int skip)
 
 	  m = lookupModule(mname);
 	  if ( m->file && m->file != state->currentSource )
-	  { warning("%s:\n\tmodule \"%s\" already loaded from \"%s\" (skipped)",
-		    state->wicFile, stringAtom(m->name), stringAtom(m->file->name));
+	  { /* warning() also closes the caller's current string output. */
+	    if ( !printMessage(ATOM_error,
+			       PL_FUNCTOR_CHARS, "qlf", 1,
+			       PL_FUNCTOR_CHARS, "module_conflict", 3,
+				 PL_CHARS, state->wicFile ? state->wicFile : "<stream>",
+				 PL_ATOM, m->name, PL_ATOM, m->file->name) )
+	      PL_clear_exception();
 	    skip = true;
 	    LD->modules.source = m;
 	  } else
