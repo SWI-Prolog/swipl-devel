@@ -6294,6 +6294,9 @@ assert_proc(DECL_LD Procedure proc, Module mhead, Module module,
   Definition def;
   Word h, b;
 
+  if ( !ensureQLFClauses(proc->definition) )
+    return NULL;
+
   if ( flags && !isDefinedProcedure(proc) )
   { if ( (flags&PL_CREATE_INCREMENTAL) )
       tbl_set_incremental_predicate(proc->definition, true);
@@ -6691,7 +6694,8 @@ PRED_IMPL("compile_predicates",  1, compile_predicates, PL_FA_TRANSPARENT)
 			GP_NAMEARITY|GP_FINDHERE|GP_EXISTENCE_ERROR) )
       return false;
 
-    if ( !setDynamicDefinition(proc->definition, false) )
+    if ( !ensureQLFClauses(proc->definition) ||
+	 !setDynamicDefinition(proc->definition, false) )
       return false;
   }
 
@@ -9012,7 +9016,7 @@ clause(term_t head, term_t body, term_t ref, term_t bindings, int flags,
       if ( !isDefinedProcedure(proc) && ison(def, P_AUTOLOAD) )
 	def = trapUndefined(def);
 
-      if ( protected_predicate(def) ||
+      if ( protected_predicate(def) || !ensureQLFClauses(def) ||
 	   !(dref=pushPredicateAccessObj(def)) )
       { releaseProcedureRef(proc);
 	return false;
@@ -9207,6 +9211,8 @@ PRED_IMPL("nth_clause",  3, nth_clause, PL_FA_TRANSPARENT|PL_FA_NONDETERMINISTIC
       return false;
 
     def = getProcDefinition(proc);
+    if ( !ensureQLFClauses(def) )
+      return false;
     if ( !(dref = pushPredicateAccessObj(def)) )
       return false;
     generation = dref->generation;

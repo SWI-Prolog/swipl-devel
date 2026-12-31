@@ -3829,6 +3829,22 @@ this supervisor (see resetProcedure()). The task of this is to
 VMI(S_VIRGIN, 0, 0, ())
 { lTop = (LocalFrame)argFrameP(FR, FR->predicate->functor->arity);
 
+  /* Reuse the first-call instruction. Once the clauses are installed
+     the normal supervisor takes over, without a per-call check. */
+  if ( unlikely((LOAD_SEQ_CST(DEF->flags)&P_QLF_DEFERRED) != 0) )
+  { SAVE_REGISTERS(QID);
+    bool rc = materializeQLFPredicate(DEF);
+    LOAD_REGISTERS(QID);
+    if ( !rc )
+    { if ( exception_term )
+	THROW_EXCEPTION;
+      FRAME_FAILED;
+    }
+    setGenerationFrame(FR);
+    PC = DEF->codes;
+    NEXT_INSTRUCTION;
+  }
+
   if ( !DEF->impl.any.defined && isoff(DEF, PROC_DEFINED) )
   { SAVE_REGISTERS(QID);
     DEF = getProcDefinedDefinition(DEF);
@@ -3842,7 +3858,7 @@ VMI(S_VIRGIN, 0, 0, ())
     if ( profNodeFrame(FR) )
       profSetHandle(FR->prof_node, DEF);
 #endif
-    if ( DEF->impl.any.defined )
+    if ( DEF->impl.any.defined || ison(DEF, P_QLF_DEFERRED) )
     { UNDO_LEVEL_UPDATE();		/* we pass depart_alerted again */
       VMH_GOTO(depart_or_retry_continue);
     }

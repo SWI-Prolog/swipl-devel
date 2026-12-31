@@ -45,6 +45,7 @@
 
 #if USE_LD_MACROS
 #define	reloadHasClauses(sf, proc)			LDFUNC(reloadHasClauses, sf, proc)
+#define	registerDeferredProcedureSource(sf, proc)	LDFUNC(registerDeferredProcedureSource, sf, proc)
 #define	assertProcedureSource(sf, proc, clause)		LDFUNC(assertProcedureSource, sf, proc, clause)
 #define	setAttrProcedureSource(sf, proc, attr, val)	LDFUNC(setAttrProcedureSource, sf, proc, attr, val)
 #define	setMetapredicateSource(sf, proc, args)		LDFUNC(setMetapredicateSource, sf, proc, args)
@@ -67,6 +68,7 @@ bool		hasProcedureSourceFile(SourceFile sf, Procedure proc);
 void		unlinkRedefinedProcedure(Procedure proc, size_t index);
 void		setOutdatedSourceFile(SourceFile sf, bool outdated);
 bool		reloadHasClauses(SourceFile sf, Procedure proc);
+bool		registerDeferredProcedureSource(SourceFile sf, Procedure proc);
 ClauseRef	assertProcedureSource(SourceFile sf, Procedure proc,
 				      Clause clause);
 bool		setAttrProcedureSource(SourceFile sf, Procedure proc,

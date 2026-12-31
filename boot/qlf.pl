@@ -35,6 +35,7 @@
 :- module('$qlf',
           [ qcompile/1,         % :Files
             qcompile/2,         % :Files, +Options
+            materialize_module/1, % +Module
             '$qload_file'/5,    % +Path, +Module, -Ac, -LM, +Options
             '$qload_stream'/5   % +Stream, +Module, -Ac, -LM, +Options
           ]).
@@ -141,13 +142,29 @@ directive_action(initialization(Goal, When), keep) :-
         qopen(File, In, Ref),
         setup_call_cleanup(
             '$save_lex_state'(LexState, Options),
-            '$qload_stream'(In, Module,
-                            Action, LoadedModule, Options),
+            qload_file(In, File, Module, Action, LoadedModule, Options),
             '$restore_lex_state'(LexState)),
         qclose(In, Ref)).
 
+% Only a file opened here may transfer its stream to the lazy loader.
+% In particular, a stream supplied by the caller remains caller-owned.
+qload_file(In, File, Module, loaded, LoadedModule, Options) :-
+    '$option'(loading(lazy), Options),
+    % A load started inside a transaction or snapshot uses the ordinary
+    % reader. A first load suspends the transaction, so also refuse lazy
+    % loading while that suspended load is in progress.
+    \+ current_transaction(_),
+    \+ system:'$qlf_suspended_load',
+    stream_property(In, reposition(true)),
+    '$qlf_directory'(In, Directory),
+    !,
+    lazy_library,
+    once(qlf_lazy:mount(File, In, Directory, Module, LoadedModule)).
+qload_file(In, _, Module, Action, LoadedModule, Options) :-
+    '$qload_stream'(In, Module, Action, LoadedModule, Options).
+
 lazy_library :-
-    current_predicate(qlf_lazy:save_directory/3),
+    current_predicate(qlf_lazy:mount/5),
     !.
 lazy_library :-
     load_files(library(qlf_lazy), [if(not_loaded), silent(true), imports([])]).
@@ -155,6 +172,17 @@ lazy_library :-
 '$save_page_directory'(Module, BufferBytes, Marks) :-
     lazy_library,
     qlf_lazy:save_directory(Module, BufferBytes, Marks).
+
+%!  materialize_module(+Module) is det.
+%
+%   Complete a lazy QLF load. No-op for an ordinary loaded module.
+
+materialize_module(Module) :-
+    '$must_be'(atom, Module),
+    (   current_predicate(qlf_lazy:materialize/1)
+    ->  qlf_lazy:materialize(Module)
+    ;   true
+    ).
 
 %!  qopen(+File, -Stream, -Ref) is det.
 %
@@ -168,7 +196,13 @@ qopen(File, In, Ref) :-
 
 qclose(In, Ref) :-
     erase(Ref),
-    close(In).
+    (   \+ is_stream(In)               % already promoted by another thread
+    ->  true
+    ;   current_predicate(qlf_lazy:owns_stream/1),
+        qlf_lazy:owns_stream(In)
+    ->  true
+    ;   close(In)
+    ).
 
 '$qload_stream'(In, Module, loaded, LoadedModule, Options) :-
     '$qlf_load'(Module:In, LM),

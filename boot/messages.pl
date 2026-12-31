@@ -1018,6 +1018,8 @@ prolog_message(qlf(missing_export(File, Module, PI))) -->
     [ '~w: skipped module "~w" lacks ~p'-[File, Module, PI] ].
 prolog_message(qlf(incompatible_directory(File))) -->
     [ '~w: incompatible lazy QLF directory; loading eagerly'-[File] ].
+prolog_message(qlf(open_limit)) -->
+    [ 'Lazy QLF open-file budget reached; loading additional files eagerly' ].
 prolog_message(qlf(recompile(Spec,_Pl,_Qlf,Reason))) -->
     [ '~p: recompiling QLF file'-[Spec] ],
     qlf_recompile_reason(Reason).
@@ -3189,6 +3191,7 @@ append_args(Args0, Args1, Args) :-
 print_once(compatibility(_), _).
 print_once(null_byte_in_path(_), _).
 print_once(deprecated(_), _).
+print_once(qlf(open_limit), _).
 
 %!  must_print(+Level, +Message)
 %

@@ -537,6 +537,11 @@ setDefaultSupervisor(Definition def, Word argv)
   { Code codes, old;
 
     PL_LOCK(L_PREDICATE);
+    if ( unlikely(!!ison(def, P_QLF_DEFERRED)) )
+    { /* A concurrent load installed a first-call handler. */
+      PL_UNLOCK(L_PREDICATE);
+      return true;
+    }
     old = def->codes;
     codes = createSupervisor(def, argv);
     if ( equalSupervisors(old, codes) )

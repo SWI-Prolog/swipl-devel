@@ -354,7 +354,11 @@ property_source_file(load_count(Count), File) :-
     '$source_file_property'(File, load_count, Count).
 property_source_file(number_of_clauses(Count), File) :-
     source_file(File),
-    '$source_file_property'(File, number_of_clauses, Count).
+    (   current_predicate(qlf_lazy:source_clauses/2),
+        qlf_lazy:source_clauses(File, Total)
+    ->  Count = Total
+    ;   '$source_file_property'(File, number_of_clauses, Count)
+    ).
 property_source_file(loaded(Stamp), File) :-
     source_file(File),
     '$source_file_property'(File, loaded, Stamp).
@@ -478,8 +482,15 @@ input_file(File) :-
 :- dynamic system:'$resolved_source_path'/2.
 
 unload_file(File) :-
-    (   canonical_source_file(File, Path)
-    ->  unload_file_(Path),
+    (   (   current_predicate(qlf_lazy:mounted_source/2),
+            qlf_lazy:mounted_source(File, Path)
+        ;   canonical_source_file(File, Path)
+        )
+    ->  (   current_predicate(qlf_lazy:detach/1)
+        ->  qlf_lazy:detach(Path)
+        ;   true
+        ),
+        unload_file_(Path),
         '$clear_source_admin'(Path),
         garbage_collect_clauses
     ;   true

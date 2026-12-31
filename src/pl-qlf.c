@@ -59,6 +59,12 @@
 #ifdef HAVE_UNISTD_H
 #include <unistd.h>
 #endif
+#ifdef HAVE_SYS_STAT_H
+#include <sys/stat.h>
+#endif
+#ifdef HAVE_SYS_RESOURCE_H
+#include <sys/resource.h>
+#endif
 
 #ifdef O_DEBUG
 #define Qgetc(s) Sgetc(s)
@@ -212,6 +218,7 @@ first. The last byte has its 0x80 mask set.
 #define XR_BLOB_TYPE   12		/* name of atom-type declaration */
 #define XR_STRING_UTF8 13		/* Wide character string */
 #define XR_NULL	       14		/* NULL pointer */
+#define XR_ATOMIC      15		/* expected type only; not a stream tag */
 
 #define V_LABEL	      0x10000		/* Label pseudo opcode */
 #define V_H_INTEGER   0x10001		/* Abstract various H_INT variations */
@@ -234,15 +241,6 @@ first. The last byte has its 0x80 mask set.
 
 static char saveMagic[] = "SWI-Prolog state (www.swi-prolog.org)\n";
 static char qlfMagic[]  = "SWI-Prolog .qlf file\n";
-
-#define XR_BLOCKS 32
-typedef struct xr_table
-{ unsigned int	id;			/* next id to give out */
-  struct xr_table* previous;		/* stack */
-  Word		blocks[XR_BLOCKS];	/* main table */
-  word		preallocated[7];
-} xr_table, *XrTable;
-
 
 
 typedef struct path_translated
@@ -294,9 +292,24 @@ typedef struct
 } qlf_page_writer;
 
 typedef struct
-{ int64_t start;
+{ functor_t functor;
+  int64_t start, end;
+  unsigned int xr, next_xr, count;
+  bool eager;
+} qlf_region;
+
+typedef struct
+{ int64_t size, start;			/* file size and start of directory */
+  uint64_t modified;
+  atom_t module;
+  size_t nregions;
+  qlf_region *regions;			/* sorted, non-overlapping predicates */
+  size_t deferred;			/* clauses still owned by the directory */
+  int version;				/* e.g., encoding of CA1_LPROC */
   unsigned int count;
-  int64_t positions[];
+  unsigned char *types;			/* kind of each resolved XR */
+  word *values;				/* resolved XRs, shared across pages */
+  int64_t positions[];			/* one-based XR offsets, 0 sentinel */
 } qlf_page_reader;
 
 typedef struct wic_state
@@ -317,10 +330,18 @@ typedef struct wic_state
   int	     load_nesting;		/* Nesting level of loadPart() */
   qlf_state *load_state;		/* current load-state */
 
-  tmp_buffer source_marks;		/* all QLF writers, not saved states */
+  unsigned int xr_id;			/* last XR before the read cursor */
+  union
+  { tmp_buffer xrs;			/* sequential reader's symbol values */
+    tmp_buffer source_marks;		/* all QLF writers, not saved states */
+  };
   qlf_page_writer *page_writer;		/* only for directory(true) */
-  xr_table *XR;				/* external references */
-  bool read_error;			/* distinguish a failed read from a null XR */
+  qlf_page_reader *page_reader;
+  size_t region;			/* next predicate to skip on initial load */
+  term_t eager_pis;			/* mount only: tail of non-deferred PIs */
+  bool preflight;			/* check replacement before startConsult() */
+  Module page_owner;			/* loading a deferred range */
+  bool read_error;			/* distinguish an error from a null XR */
 
   struct
   { int		invalid_wide_chars;	/* Cannot represent due to UCS-2 */
@@ -331,8 +352,10 @@ typedef struct wic_state
 
 #if USE_LD_MACROS
 #define	loadPredicate(state, skip)	LDFUNC(loadPredicate, state, skip)
+#define loadClauses(state, proc, skip, count) \
+	LDFUNC(loadClauses, state, proc, skip, count)
 #define	loadImport(state, skip)		LDFUNC(loadImport, state, skip)
-#define	loadXRc(state, c)		LDFUNC(loadXRc, state, c)
+#define	loadXRc(state, c, type)		LDFUNC(loadXRc, state, c, type)
 #define	getBlob(state)			LDFUNC(getBlob, state)
 #define	loadStatement(state, c, skip)	LDFUNC(loadStatement, state, c, skip)
 #define	loadPart(state, module, skip)	LDFUNC(loadPart, state, module, skip)
@@ -344,11 +367,13 @@ typedef struct wic_state
 
 static bool	loadWicFd(wic_state *state);
 static bool	loadPredicate(wic_state *state, int skip);
+static bool	loadClauses(wic_state *state, Procedure proc, int skip,
+			    size_t count);
 static bool	loadImport(wic_state *state, int skip);
 static void	saveXRBlobType(wic_state *state, PL_blob_t *type);
 static void	saveWicClause(wic_state *state, Clause cl);
 static void	closePredicateWic(wic_state *state);
-static word	loadXRc(wic_state *state, int c);
+static word	loadXRc(wic_state *state, int c, int type);
 static atom_t	getBlob(wic_state *state);
 static atom_t	getAtom(wic_state *state, PL_blob_t *type);
 static bool	loadStatement(wic_state *state, int c, int skip);
@@ -379,82 +404,21 @@ static int64_t	qlfGetInt64(IOSTREAM *fd);
 		 *     LOADED XR ID HANDLING	*
 		 *******************************/
 
-/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-XR reference handling during loading. This   uses  a dynamic array using
-doubling sub arrays as also used for atoms, functors, etc.
-- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
-
+/* Each read has its own cursor. Sequential reads append to a temporary
+   buffer. The QLF directory gives the XR count up front, so lazy reads
+   share one table. Only atoms need an explicit release in either case. */
 static void
-pushXrIdTable(wic_state *state)
-{ XrTable t = allocHeapOrHalt(sizeof(*t));
-
-  memset(t, 0, sizeof(*t));
-  t->id = 0;
-  INIT_DYN_ARRAY(t);
-  t->previous = state->XR;
-  state->XR = t;
+releaseXRs(Word values, size_t count)
+{ for(size_t i=0; i<count; i++)
+  { if ( isAtom(values[i]) )
+      PL_unregister_atom(word2atom(values[i]));
+  }
 }
 
-
 static void
-popXrIdTable(wic_state *state)
-{ XrTable t = state->XR;
-  unsigned int id, idx;
-
-  state->XR = t->previous;		/* pop the stack */
-
-  for(id=0; id < 7; id++)
-  { word w = t->preallocated[id];
-
-    if ( isAtom(w) )
-      PL_unregister_atom(word2atom(w));
-  }
-  for(idx = 3; idx < XR_BLOCKS && t->blocks[idx]; idx++)
-  { size_t bs = (size_t)1<<idx;
-    Word p = t->blocks[idx]+bs;
-    size_t i;
-
-    for(i=0; i<bs && id < t->id; i++, id++)
-    { word w = p[i];
-
-      if ( isAtom(w) )
-	PL_unregister_atom(word2atom(w));
-    }
-
-    freeHeap(p, bs*sizeof(word));
-  }
-
-  freeHeap(t, sizeof(*t));
-}
-
-
-static word
-lookupXrId(wic_state *state, unsigned int id)
-{ XrTable t = state->XR;
-  unsigned int idx = MSB(id);
-
-  if ( unlikely(!t->blocks[idx]) )
-    return qlfError(state, "Undeclared QLF symbol %u", id);
-  return t->blocks[idx][id];
-}
-
-
-static void
-storeXrId(wic_state *state, unsigned int id, word value)
-{ XrTable t = state->XR;
-  unsigned int idx = MSB(id);
-
-  if ( !t->blocks[idx] )
-  { size_t bs = (size_t)1<<idx;
-    Word newblock;
-
-    newblock = allocHeapOrHalt(bs*sizeof(word));
-    /* A nested definition may fail before its enclosing XR was stored. */
-    memset(newblock, 0, bs*sizeof(word));
-    t->blocks[idx] = newblock-bs;
-  }
-
-  t->blocks[idx][id] = value;
+discardXRs(wic_state *state)
+{ releaseXRs(baseBuffer(&state->xrs, word), entriesBuffer(&state->xrs, word));
+  discardBuffer(&state->xrs);
 }
 
 
@@ -475,6 +439,16 @@ qlfReadError(IOSTREAM *s)
 { if ( !Sferror(s) )
     Sseterr(s, SIO_FERR, "Invalid or truncated QLF data");
   return 0;
+}
+
+static bool
+fitsPayload(wic_state *state, uint64_t len)
+{ if ( state->page_reader )
+  { int64_t pos = Stell64(state->wicFd);
+    int64_t end = state->page_reader->start;
+    return pos >= 0 && pos < end && len <= (uint64_t)(end-pos);
+  }
+  return true;
 }
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -577,7 +551,8 @@ getAtom(wic_state *state, PL_blob_t *type)
   int64_t n = qlfGetInt64(fd);
   atom_t a;
 
-  if ( n < 0 || (uint64_t)n > SIZE_MAX-1 || Sferror(fd) )
+  if ( n < 0 || (uint64_t)n > SIZE_MAX-1 || Sferror(fd) ||
+       (n >= (int64_t)sizeof(buf) && !fitsPayload(state, n)) )
     return qlfError(state, "Invalid QLF atom size");
   size_t len = (size_t)n;
   if ( len >= sizeof(buf) && !(tmp = malloc(len)) )
@@ -753,6 +728,14 @@ qlfGet4BytesInt(IOSTREAM *s, uint32_t *vp)
 }
 
 
+#define loadXR(state, type) loadXRToken(state, Qgetc((state)->wicFd), type)
+
+static inline bool
+xrDefinition(int c)
+{ return c == XR_ATOM || c == XR_FUNCTOR || c == XR_MODULE ||
+	 c == XR_PRED || c == XR_FILE || c == XR_BLOB_TYPE || c == XR_BLOB;
+}
+
 /* The reserved symbol used as a dict functor is an interned byte string,
    like a text atom. Do not run arbitrary blob callbacks out of order. */
 static bool
@@ -760,47 +743,122 @@ canLoadBlobOnDemand(const PL_blob_t *type)
 { return (type->flags&PL_BLOB_TEXT) || type == atomValue(ATOM_dict)->type;
 }
 
-#define loadXR(state) LDFUNC(loadXR, state)
-static inline word
-loadXR(DECL_LD wic_state *state)
-{ return loadXRc(state, Qgetc(state->wicFd));
+/* A raw word alone does not distinguish a module, a source file and a
+   procedure. Validate the tag before using any deferred XR as a pointer. */
+static inline bool
+xrMatches(int c, int type)
+{ if ( type == XR_ATOMIC )
+  { if ( c == XR_INT || c == XR_FLOAT || c == XR_STRING || c == XR_STRING_UTF8 )
+      return true;
+    type = XR_ATOM;
+  }
+  return c == type ||
+	 (type == XR_ATOM && (c == XR_NIL || c == XR_CONS || c == XR_BLOB)) ||
+	 (type == XR_MODULE && c == XR_NULL);
+}
+
+/* In a lazy load an XR_REF can refer to a definition in a page that
+   has never been read. Decode that definition in place, caching it for
+   the lifetime of this open file. Nested XRs use the normal decoder. */
+
+static word
+fetchPageXR(wic_state *state, unsigned int id, int type)
+{ GET_LD
+  qlf_page_reader *r = state->page_reader;
+  IOSTREAM *fd = state->wicFd;
+  int64_t here = Stell64(fd);
+  unsigned int current = state->xr_id;
+
+  if ( here < 0 || r->positions[id] >= here ||
+       Sseek64(fd, r->positions[id], SIO_SEEK_SET) < 0 )
+    return qlfError(state, "Cannot seek to QLF symbol %u", id);
+  int c = Qgetc(fd);
+  state->xr_id = id-1;
+  word result = xrDefinition(c) ? loadXRc(state, c, type)
+				: qlfError(state, "Invalid QLF symbol %u", id);
+  state->xr_id = current;
+  if ( Sseek64(fd, here, SIO_SEEK_SET) < 0 )
+    return qlfError(state, "Cannot resume after QLF symbol %u", id);
+  return result;
 }
 
 
-/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-loadXRc(DECL_LD int c0, IOSTREAM *fd) loads   a constant from the stream.
-Note that some constants (integers, floats and  strings) can cause GC or
-stack-shifts.
-- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+/* Leave a reused symbol out of the general decoder's allocation and
+   recursion path. The expected type is a constant at each call site. */
+#define loadXRToken(state, c, type) LDFUNC(loadXRToken, state, c, type)
+static inline word
+loadXRToken(DECL_LD wic_state *state, int c, int type)
+{ if ( likely(c == XR_REF) )
+  { unsigned int ref = qlfGetUInt32(state->wicFd);
+    qlf_page_reader *r = state->page_reader;
+    DEBUG(MSG_QLF_XR, Sdprintf("Reuse XR(%u)\n", ref));
+    if ( unlikely(!ref || ref > state->xr_id) )
+      return qlfError(state, "Invalid QLF symbol reference %u", ref);
+    if ( unlikely(r != NULL) )
+    { if ( ref > r->count )
+	return qlfError(state, "QLF symbol %u outside directory", ref);
+      if ( !r->types[ref] )
+	return fetchPageXR(state, ref, type);
+      if ( !xrMatches(r->types[ref], type) )
+	return qlfError(state, "Wrong kind of QLF symbol %u", ref);
+      return r->values[ref];
+    }
+    word xr = fetchBuffer(&state->xrs, ref-1, word);
+    /* The ordinary table holds tagged atoms/functors and aligned pointers.
+       It does not need the deferred reader's type or position arrays. */
+    if ( type == XR_ATOM || type == XR_ATOMIC )
+    { if ( unlikely(!isAtom(xr)) )
+	return qlfError(state, "Expected atom at QLF symbol %u", ref);
+    } else if ( type == XR_FUNCTOR )
+    { if ( unlikely(!isFunctor(xr)) )
+	return qlfError(state, "Expected functor at QLF symbol %u", ref);
+    } else if ( unlikely((xr&3) || (!xr && type != XR_FILE)) )
+      return qlfError(state, "Expected pointer at QLF symbol %u", ref);
+    return xr;
+  }
+  return loadXRc(state, c, type);
+}
 
+/* Decode a new XR or an immediate value. Some constants may cause
+   garbage collection or stack shifts. */
 static word
-loadXRc(DECL_LD wic_state *state, int c)
+loadXRc(DECL_LD wic_state *state, int c, int type)
 { IOSTREAM *fd = state->wicFd;
+  qlf_page_reader *r = state->page_reader;
   word xr;
-  int id = 0;				/* make gcc happy! */
+  unsigned int id = 0;
+
+  if ( unlikely(!xrMatches(c, type)) )
+    return qlfError(state, "Unexpected QLF symbol tag %d (expected %d)", c, type);
+
+  if ( xrDefinition(c) )
+  { if ( unlikely(state->xr_id == UINT32_MAX) )
+      return qlfError(state, "Too many QLF symbols");
+    id = ++state->xr_id;
+    if ( likely(!r) )
+    { /* Reserve before recursion. Nested symbols can move the buffer,
+	 so keep the index, not a pointer, until decoding succeeds. */
+      if ( (uint64_t)id*sizeof(word) > SIZE_MAX/2 )
+	return PL_no_memory();
+      addBuffer(&state->xrs, 0, word);
+    } else if ( id > r->count || Stell64(fd) != r->positions[id]+1 ||
+		(r->types[id] && r->types[id] != c) )
+      return qlfError(state, "Invalid position of QLF symbol %u", id);
+  }
 
   switch( c )
-  { case XR_REF:
-    { unsigned int xr = qlfGetUInt32(fd);
-      DEBUG(MSG_QLF_XR, Sdprintf("Reuse XR(%d)\n", (long)xr));
-      if ( !xr || xr > state->XR->id || Sferror(fd) )
-	return qlfLoadError(state);
-      return lookupXrId(state, xr);
-    }
-    case XR_NIL:
+  { case XR_NIL:
       return ATOM_nil;
     case XR_CONS:
       return ATOM_dot;
     case XR_ATOM:
-    { id = ++state->XR->id;
-      if ( !(xr=getAtom(state, NULL)) )
+    { if ( !(xr=getAtom(state, NULL)) )
 	return 0;
       DEBUG(MSG_QLF_XR, Sdprintf("XR(%d) = '%s'\n", id, stringAtom(xr)));
       break;
     }
     case XR_BLOB:
-    { id = ++state->XR->id;
-      xr = getBlob(state);
+    { xr = getBlob(state);
       if ( !xr || Sferror(fd) )
       { if ( xr )
 	  PL_unregister_atom(word2atom(xr));
@@ -810,10 +868,9 @@ loadXRc(DECL_LD wic_state *state, int c)
       break;
     }
     case XR_BLOB_TYPE:
-    { id = ++state->XR->id;
-      PL_blob_t *bt = getBlobType(fd);
-      if ( !bt )
-	return qlfLoadError(state);
+    { PL_blob_t *bt = getBlobType(fd);
+      if ( !bt || (r && !canLoadBlobOnDemand(bt)) )
+	return qlfError(state, "Invalid QLF blob type");
       xr = ptr2word(bt);
       DEBUG(MSG_QLF_XR,
 	    Sdprintf("XR(%d) = <blob-type>%s", id, word2ptr(PL_blob_t*, xr)->name));
@@ -823,8 +880,7 @@ loadXRc(DECL_LD wic_state *state, int c)
     { atom_t name;
       int64_t arity;
 
-      id = ++state->XR->id;
-      name = word2atom(loadXR(state));
+      name = word2atom(loadXR(state, XR_ATOM));
       if ( !name || (arity=qlfGetInt64(fd)) < 0 || arity > INT_MAX || Sferror(fd) )
 	return qlfError(state, "Invalid QLF functor");
       xr = (word) lookupFunctorDef(name, (size_t)arity);
@@ -836,24 +892,27 @@ loadXRc(DECL_LD wic_state *state, int c)
     { functor_t f;
       Module m;
 
-      id = ++state->XR->id;
-      f = word2functor(loadXR(state));
+      f = word2functor(loadXR(state, XR_FUNCTOR));
       if ( !isFunctor(f) || arityFunctor(f) > MAXARITY ||
-	   !(m=word2ptr(Module, loadXR(state))) )
+	   !(m=word2ptr(Module, loadXR(state, XR_MODULE))) )
 	return qlfError(state, "Invalid QLF procedure");
       xr = ptr2word(lookupProcedure(f, m));
+      /* A temporary module may drop the pins of its procedures while
+         the file is open. Re-resolve these on subsequent references. */
+      if ( state->page_reader && !isPermanentModule(m) )
+	return xr;
       DEBUG(MSG_QLF_XR,
 	    Sdprintf("XR(%d) = proc %s\n", id, procedureName(word2ptr(Procedure, xr))));
       break;
     }
     case XR_MODULE:
     { GET_LD
-      atom_t name;
-      id = ++state->XR->id;
-      name = word2atom(loadXR(state));
+      atom_t name = word2atom(loadXR(state, XR_ATOM));
       if ( !name )
 	return 0;
       xr = ptr2word(lookupModule(name));
+      if ( state->page_reader && !isPermanentModule(word2ptr(Module, xr)) )
+	return xr;
       DEBUG(MSG_QLF_XR, Sdprintf("XR(%d) = module %s\n", id, stringAtom(name)));
       break;
     }
@@ -884,8 +943,9 @@ loadXRc(DECL_LD wic_state *state, int c)
       { return globalString(len, s);
       } else
       { if ( Sferror(fd) )
-	  return qlfLoadError(state);
-	raiseStackOverflow(GLOBAL_OVERFLOW);
+	  return qlfError(state, "Truncated QLF string");
+	if ( !PL_exception(0) )
+	  raiseStackOverflow(GLOBAL_OVERFLOW);
 	return 0;
       }
     }
@@ -905,20 +965,22 @@ loadXRc(DECL_LD wic_state *state, int c)
     case XR_FILE:
     { int c;
 
-      id = ++state->XR->id;
-
       switch( (c=Qgetc(fd)) )
       { case 'u':
 	case 's':
 	case 'U':
 	case 'S':
-	{ atom_t name   = word2atom(loadXR(state));
+	{ atom_t name   = word2atom(loadXR(state, XR_ATOM));
 	  double time   = qlfGetDouble(fd);
 	  PL_chars_t text;
 	  SourceFile sf;
 
 	  if ( !name || Sferror(fd) )
 	    return qlfError(state, "Invalid QLF source reference");
+	  if ( state->page_owner )	/* only single-source pages */
+	  { xr = ptr2word(state->page_owner->file);
+	    break;
+	  }
 	  atom_t path;
 	  PL_STRINGS_MARK();
 	  path = (get_atom_text(name, &text) && PL_mb_text(&text, REP_UTF8))
@@ -953,7 +1015,15 @@ loadXRc(DECL_LD wic_state *state, int c)
       return qlfError(state, "Illegal QLF symbol tag %d", c);
   }
 
-  storeXrId(state, id, xr);
+  if ( unlikely(r != NULL) )
+  {
+    /* We may now be reading a definition already fetched by fetchPageXR(). */
+    if ( isAtom(r->values[id]) )
+      PL_unregister_atom(word2atom(r->values[id]));
+    r->values[id] = xr;
+    r->types[id] = c;
+  } else
+    fetchBuffer(&state->xrs, id-1, word) = xr;
 
   return xr;
 }
@@ -961,7 +1031,7 @@ loadXRc(DECL_LD wic_state *state, int c)
 
 static atom_t
 getBlob(DECL_LD wic_state *state)
-{ PL_blob_t *type = word2ptr(PL_blob_t*, loadXR(state));
+{ PL_blob_t *type = word2ptr(PL_blob_t*, loadXR(state, XR_BLOB_TYPE));
 
   if ( !type )
     return 0;
@@ -1011,7 +1081,7 @@ do_load_qlf_term(DECL_LD wic_state *state, term_t vars[], int nvars,
   { functor_t f;
     term_t c2;
 
-    if ( (f = (functor_t) loadXR(state)) &&
+    if ( (f = (functor_t) loadXR(state, XR_FUNCTOR)) &&
 	 (c2 = PL_new_term_ref()) &&
 	 PL_unify_functor(term, f) )
     { size_t arity = arityFunctor(f);
@@ -1030,7 +1100,7 @@ do_load_qlf_term(DECL_LD wic_state *state, term_t vars[], int nvars,
   } else
   { word w;
 
-    if ( (w=loadXRc(state, c)) )
+    if ( (w=loadXRToken(state, c, XR_ATOMIC)) )
       return PL_unify_atomic(term, w);
 
     return false;
@@ -1086,9 +1156,9 @@ loadWicFromStream(const char *rcpath, IOSTREAM *fd)
   state.wicFd = fd;
   state.wicFile = (char*)rcpath;
 
-  pushXrIdTable(&state);
+  initBuffer(&state.xrs);
   rval = loadWicFd(&state);
-  popXrIdTable(&state);
+  discardXRs(&state);
 
   return rval;
 }
@@ -1157,12 +1227,14 @@ static bool
 loadStatement(DECL_LD wic_state *state, int c, int skip)
 { IOSTREAM *fd = state->wicFd;
 
+  if ( state->page_reader && (c == 'Q' || c == 'M' || c == 'L') )
+    return qlfError(state, "Unexpected nested part in lazy QLF");
   switch(c)
   { case 'P':
       return loadPredicate(state, skip);
 
     case 'O':
-    { atom_t mname = word2atom(loadXR(state));
+    { atom_t mname = word2atom(loadXR(state, XR_ATOM));
       Module om = LD->modules.source;
       bool rval;
 
@@ -1322,6 +1394,8 @@ qlf_mpz_load(wic_state *state, Buffer buf)
     return false;
   size_t bytes = ABS(hdrsize);
 
+  if ( !fitsPayload(state, bytes) )
+    return false;
   if ( bytes >= sizeof(fast) && !(cbuf = malloc(bytes)) )
     return PL_no_memory();
   if ( Sfread(cbuf, 1, bytes, fd) != bytes || !cbuf[0] )
@@ -1380,6 +1454,8 @@ qlf_mpq_load(wic_state *state, Buffer buf)
   word m;
   Word p;
 
+  if ( !fitsPayload(state, bytes) )
+    return false;
   if ( bytes >= sizeof(fast) && !(nbuf = malloc(bytes)) )
     return PL_no_memory();
   dbuf = nbuf+num_bytes;
@@ -1558,19 +1634,16 @@ loadClauseFlags(wic_state *state, Clause cl, int skip)
 
 static bool
 loadPredicate(DECL_LD wic_state *state, int skip)
-{ IOSTREAM *fd = state->wicFd;
-  Procedure proc;
+{ Procedure proc;
   Definition def;
-  Clause clause;
-  functor_t f = (functor_t) loadXR(state);
-  if ( !isFunctor(f) || arityFunctor(f) > MAXARITY )
-    return qlfLoadError(state);
-  SourceFile csf = NULL;
+  functor_t f = (functor_t) loadXR(state, XR_FUNCTOR);
 
+  if ( !isFunctor(f) || arityFunctor(f) > MAXARITY )
+    return qlfError(state, "Invalid predicate functor");
   proc = skip ? lookupProcedure(f, LD->modules.source)
 	      : lookupProcedureToDefine(f, LD->modules.source);
   if ( !proc )
-    return false;
+    return qlfError(state, "Cannot define QLF predicate");
   DEBUG(MSG_QLF_PREDICATE, Sdprintf("Loading %s%s",
 				    procedureName(proc),
 				    skip ? " (skip)" : ""));
@@ -1579,7 +1652,9 @@ loadPredicate(DECL_LD wic_state *state, int skip)
   if ( !skip && state->currentSource )
   { if ( def->impl.any.defined )
     { if ( !redefineProcedure(proc, state->currentSource, DISCONTIGUOUS_STYLE) )
-      { bool rc = printMessage(ATOM_error, exception_term);
+      { if ( state->page_reader )
+	  return false;
+	bool rc = printMessage(ATOM_error, exception_term);
 	(void)rc;
 	PL_clear_exception();
 	skip = true;
@@ -1590,14 +1665,71 @@ loadPredicate(DECL_LD wic_state *state, int skip)
   }
   loadPredicateFlags(state, def, skip);
 
-  for(;;)
+  qlf_page_reader *r = state->page_reader;
+  if ( r && state->region < r->nregions )
+  { qlf_region *p = &r->regions[state->region];
+    int64_t here = Stell64(state->wicFd);
+
+    if ( here < 0 || here > p->start )
+      return qlfError(state, "Missed deferred predicate boundary");
+    if ( here == p->start )
+    { if ( !state->currentSource || LD->modules.source->name != r->module ||
+	   p->functor != f || state->xr_id != p->xr || p->count > SIZE_MAX-r->deferred )
+	return qlfError(state, "Invalid deferred predicate at %" PRId64, here);
+
+      /* This is the last point at which we can choose ordinary loading
+	 without replaying a directive. A duplicate module is skipped just
+	 as in an eager load. Never attach a handler to the other owner. */
+      if ( state->eager_pis &&
+	   (skip || def->module->name != r->module ||
+	    !deferQLFPredicate(def, state->currentSource)) )
+      { term_t pi = PL_new_term_ref();
+	if ( !pi || !PL_unify_list(state->eager_pis, pi, state->eager_pis) ||
+	     !unify_functor(pi, f, GP_NAMEARITY) ||
+	     !loadClauses(state, proc, skip, SIZE_MAX) )
+	  return false;
+	if ( Stell64(state->wicFd) != p->end || state->xr_id != p->next_xr )
+	  return qlfError(state, "Invalid eager predicate boundary");
+	p->eager = true;
+	state->region++;
+	return true;
+      }
+      if ( Qgetc(state->wicFd) != 'C' ||
+	   Sseek64(state->wicFd, p->end-1, SIO_SEEK_SET) < 0 ||
+	   Qgetc(state->wicFd) != 'X' )
+	return qlfError(state, "Invalid deferred predicate at %" PRId64, here);
+      if ( !state->preflight )
+      { if ( !registerDeferredProcedureSource(state->currentSource, proc) )
+	  return false;
+	r->deferred += p->count;
+      }
+      state->xr_id = p->next_xr;
+      state->region++;
+      return true;
+    }
+  }
+
+  return loadClauses(state, proc, skip, SIZE_MAX);
+}
+
+/* Stop at the terminator during a regular consult or after exactly
+   count clauses when loading a predicate on demand. */
+static bool
+loadClauses(DECL_LD wic_state *state, Procedure proc, int skip, size_t count)
+{ IOSTREAM *fd = state->wicFd;
+  Definition def = proc->definition;
+  Clause clause;
+  SourceFile csf = NULL;
+
+  while ( count > 0 )
   { switch(Qgetc(fd) )
     { case 'X':
       { DEBUG(MSG_QLF_PREDICATE, Sdprintf("ok\n"));
-	succeed;
+	return !state->page_owner;
       }
       case 'L':
-	loadInclude(state, skip);
+	if ( state->page_reader || !loadInclude(state, skip) )
+	  return qlfError(state, "Unexpected include in QLF clause range");
 	continue;
       case 'C':			/* next clause */
       { int has_dicts = 0;
@@ -1614,23 +1746,15 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 	clause->shared_base  = 0;
 	clause->line_no	     = qlfGetUInt32(fd);
 
-	{ SourceFile of = word2ptr(SourceFile, loadXR(state));
-	  if ( state->read_error )
-	    goto bad_clause;
-	  SourceFile sf = word2ptr(SourceFile, loadXR(state));
-	  if ( state->read_error || (!!sf != !!of) )
-	    goto bad_clause;
-	  srcindex_t ono = (of ? of->index : 0);
-	  srcindex_t sno = (sf ? sf->index : 0);
-	  clause->owner_no = ono;
-	  clause->source_no = sno;
-	  /* Registering a skipped clause lets endConsult() delete the
-	     definition belonging to the module that was kept. */
-	  if ( !skip && of && of != csf )
-	  { addProcedureSourceFile(sf, proc);
-	    csf = of;
-	  }
-	}
+	SourceFile of = word2ptr(SourceFile, loadXR(state, XR_FILE));
+	if ( state->read_error )
+	  goto bad_clause;
+	SourceFile sf = word2ptr(SourceFile, loadXR(state, XR_FILE));
+	if ( state->read_error || (!!sf != !!of) ||
+	     (state->page_owner && (of != sf || sf != state->page_owner->file)) )
+	  goto bad_clause;
+	clause->owner_no  = of ? of->index : 0;
+	clause->source_no = sf ? sf->index : 0;
 
 	clause->prolog_vars = (clsize_t) qlfGetUInt32(fd);
 	clause->variables   = (clsize_t) qlfGetUInt32(fd);
@@ -1682,7 +1806,7 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 
 	  ats = VM_ARGTYPES(&codeTable[op]);
 	  DEBUG(MSG_QLF_VMI,
-		Sdprintf("\t%s from %ld\n", codeTable[op].name, Stell(fd)));
+		Sdprintf("\t%s from %" PRId64 "\n", codeTable[op].name, Stell64(fd)));
 	  if ( op == I_CONTEXT && !skip )
 	  { clause = baseBuffer(&buf, struct clause);
 	    set(clause, CL_BODY_CONTEXT);
@@ -1704,7 +1828,7 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 	  { switch(ats[n])
 	    { case CA1_LPROC:
 	      { if ( state->saved_version >= 71 )
-		{ functor_t f = word2functor(loadXR(state));
+		{ functor_t f = word2functor(loadXR(state, XR_FUNCTOR));
 		  if ( !isFunctor(f) || arityFunctor(f) > MAXARITY )
 		    goto bad_clause;
 		  Procedure proc = isCurrentProcedure(f, MODULE_system);
@@ -1719,14 +1843,14 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 	      }
 	      /*FALLTHROUGH*/
 	      case CA1_PROC:
-	      { word w = loadXR(state);
+	      { word w = loadXR(state, XR_PRED);
 		if ( !w )
 		  goto bad_clause;
 		addCode(w);
 		break;
 	      }
 	      case CA1_FUNC:
-	      { word w = loadXR(state);
+	      { word w = loadXR(state, XR_FUNCTOR);
 		if ( !isFunctor(w) )
 		  goto bad_clause;
 		FunctorDef fd = valueFunctor(w);
@@ -1737,14 +1861,14 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 		break;
 	      }
 	      case CA1_DATA:
-	      { word w = loadXR(state);
+	      { word w = loadXR(state, XR_ATOMIC);
 		if ( !isAtom(w) && !isTaggedInt(w) )
 		  goto bad_clause;
 		addCode(w);
 		break;
 	      }
 	      case CA1_AFUNC:
-	      { functor_t f = word2functor(loadXR(state));
+	      { functor_t f = word2functor(loadXR(state, XR_FUNCTOR));
 		if ( !isFunctor(f) )
 		  goto bad_clause;
 		int  i = indexArithFunction(f);
@@ -1754,7 +1878,7 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 		break;
 	      }
 	      case CA1_MODULE:
-	      { Module m = word2ptr(Module, loadXR(state));
+	      { Module m = word2ptr(Module, loadXR(state, XR_MODULE));
 		if ( state->read_error || (!m && op == I_CONTEXT) )
 		  goto bad_clause;
 		addCode(m);
@@ -1800,7 +1924,8 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 		size_t max = wsizeofInd(~(word)0)*sizeof(word);
 		if ( len < 0 || (c0 != 'B' && c0 != 'W') ||
 		     (c0 == 'B' && (!len || (uint64_t)len >= max)) ||
-		     (c0 == 'W' && (uint64_t)len+1 >= max/sizeof(pl_wchar_t)) )
+		     (c0 == 'W' && (uint64_t)len+1 >= max/sizeof(pl_wchar_t)) ||
+		     !fitsPayload(state, len-(c0=='B')) )
 		  goto bad_clause;
 		size_t l = (size_t)len;
 		if ( c0 == 'B' )
@@ -1897,27 +2022,31 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 	  if ( ncodes > UINT32_MAX )
 	    goto bad_clause;
 	  bcl->code_size = (clsize_t)ncodes;
+	  if ( has_dicts && !resortDictsInClause(bcl) )
+	    goto bad_clause;
+
+	  /* Deferred definitions already have a source owner. */
+	  if ( of && of != csf && !state->page_owner )
+	  { addProcedureSourceFile(sf, proc);
+	    csf = of;
+	  }
 	  clause = (Clause)PL_malloc_atomic(csize);
 	  memcpy(clause, bcl, csize);
 	  register_clause_symbols(clause, false);
-	  ATOMIC_ADD(&def->module->code_size, csize + SIZEOF_CREF_CLAUSE);
 
-	  if ( has_dicts )
-	  { if ( !resortDictsInClause(clause) )
-	    { outOfCore();
-	      exit(1);
-	    }
-	  }
 	  if ( csf )
 	    csf->current_procedure = proc;
 
-	  /* Take source references only for a complete, installed clause. */
 	  countNewClause(clause);
-	  assertProcedureSource(csf, proc, clause);
+	  ATOMIC_ADD(&def->module->code_size, csize + SIZEOF_CREF_CLAUSE);
+	  if ( !assertProcedureSource(csf, proc, clause) && state->page_reader )
+	    goto bad_clause;
 	}
 
 	exit_rlabels(&lstate);
 	discardBuffer(&buf);
+	if ( state->page_owner )
+	  count--;
 	break;
 
       bad_clause:
@@ -1927,9 +2056,10 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 			Stell64(fd));
       }
       default:
-	return qlfLoadError(state);
+	return qlfError(state, "Invalid clause record");
     }
   }
+  return true;
 }
 
 
@@ -1959,7 +2089,7 @@ runInitialization(SourceFile sf)
 
 static bool
 loadImport(DECL_LD wic_state *state, int skip)
-{ Procedure proc = word2ptr(Procedure, loadXR(state));
+{ Procedure proc = word2ptr(Procedure, loadXR(state, XR_PRED));
   int flags = qlfGetInt32(state->wicFd);
 
   if ( !proc || Sferror(state->wicFd) )
@@ -2150,17 +2280,12 @@ qlfLoadSource(wic_state *state, SourceFile sf)
 }
 
 static bool
-qlfActivateSource(wic_state *state)
-{ struct sourceFile sf;
-
-  if ( !qlfLoadSource(state, &sf) )
-    return false;
-
-  state->currentSource = lookupSourceFile(sf.name, true);
-  PL_unregister_atom(sf.name);		/* locked with sourceFile */
-  state->currentSource->mtime  = sf.mtime;
-  state->currentSource->system = sf.system;
-  state->currentSource->isfile = sf.isfile;
+qlfActivateSource(wic_state *state, SourceFile sf)
+{ state->currentSource = lookupSourceFile(sf->name, true);
+  PL_unregister_atom(sf->name);		/* locked with sourceFile */
+  state->currentSource->mtime  = sf->mtime;
+  state->currentSource->system = sf->system;
+  state->currentSource->isfile = sf->isfile;
 
   if ( GD->bootsession )		/* (**) */
     state->currentSource->count++;
@@ -2181,7 +2306,7 @@ loadModuleProperties(DECL_LD wic_state *state, Module m, int skip)
   for(;;)
   { switch(Qgetc(fd))
     { case 'C':
-      { atom_t cname = word2atom(loadXR(state));
+      { atom_t cname = word2atom(loadXR(state, XR_ATOM));
 
 	if ( !cname )
 	  return false;
@@ -2191,7 +2316,7 @@ loadModuleProperties(DECL_LD wic_state *state, Module m, int skip)
 	continue;
       }
       case 'S':
-      { atom_t sname = word2atom(loadXR(state));
+      { atom_t sname = word2atom(loadXR(state, XR_ATOM));
 	if ( !sname )
 	  return false;
 	Module s = lookupModule(sname);
@@ -2202,7 +2327,7 @@ loadModuleProperties(DECL_LD wic_state *state, Module m, int skip)
 	continue;
       }
       case 'E':
-      { functor_t f = (functor_t) loadXR(state);
+      { functor_t f = (functor_t) loadXR(state, XR_FUNCTOR);
 
 	if ( !isFunctor(f) || arityFunctor(f) > MAXARITY )
 	  return qlfError(state, "Invalid QLF export");
@@ -2212,7 +2337,7 @@ loadModuleProperties(DECL_LD wic_state *state, Module m, int skip)
 	  addNewHTableWP(LD->modules.source->public, f, proc);
 	  if ( state->currentSource )
 	    exportProcedureSource(state->currentSource, m, proc);
-	} else if ( !lookupHTableWP(m->public, f) )
+	} else if ( !state->preflight && !lookupHTableWP(m->public, f) )
 	{ if ( !printMessage(ATOM_error,
 			     PL_FUNCTOR_CHARS, "qlf", 1,
 			     PL_FUNCTOR_CHARS, "missing_export", 3,
@@ -2236,6 +2361,57 @@ loadModuleProperties(DECL_LD wic_state *state, Module m, int skip)
 }
 
 
+#define loadPartStatements(state, skip) LDFUNC(loadPartStatements, state, skip)
+static bool
+loadPartStatements(DECL_LD wic_state *state, int skip)
+{ IOSTREAM *fd = state->wicFd;
+  int c;
+
+  while ( (c=Qgetc(fd)) != 'X' )
+  { if ( !loadStatement(state, c, skip) &&
+	 (state->page_reader || state->read_error || Sferror(fd)) )
+      return false;
+  }
+  qlf_page_reader *r = state->page_reader;
+  if ( r )
+  { /* If the directory counts caller imports after X, consume only
+       well-formed I records. Check each XR's position and kind without
+       importing anything or replaying any goals. */
+    while(state->xr_id < r->count)
+    { int64_t at = Stell64(fd);
+      if ( at < 0 || at >= r->start || Qgetc(fd) != 'I' ||
+	   !loadImport(state, true) || Stell64(fd) > r->start )
+	return qlfError(state, "Invalid trailing QLF import");
+    }
+    if ( state->region != r->nregions || state->xr_id != r->count )
+      return qlfError(state, "Unmatched QLF directory");
+  }
+  return true;
+}
+
+/* endConsult() commits even when a read fails. On a real reconsult,
+   walk the new part first, using the normal decoder in skip mode. No
+   directives, imports or source changes; cold ranges are still seeks.
+   Rewind the same stream and reuse its validated XR cache. */
+static bool
+checkReplacement(wic_state *state, Module m)
+{ GET_LD
+  wic_state probe = *state;
+  Module old = LD->modules.source;
+  int64_t start = Stell64(state->wicFd);
+
+  probe.preflight = true;
+  probe.eager_pis = 0;
+  probe.currentSource = m->file;
+  LD->modules.source = m;
+  bool ok = loadModuleProperties(&probe, m, true) &&
+	    loadPartStatements(&probe, true);
+  LD->modules.source = old;
+  if ( start < 0 || Sseek64(state->wicFd, start, SIO_SEEK_SET) < 0 )
+    return qlfError(state, "Cannot rewind QLF replacement");
+  return ok;
+}
+
 static bool
 loadPart(DECL_LD wic_state *state, Module *module, int skip)
 { IOSTREAM *fd		= state->wicFd;
@@ -2247,11 +2423,11 @@ loadPart(DECL_LD wic_state *state, Module *module, int skip)
 
   switch(Qgetc(fd))
   { case 'M':
-    { atom_t mname = word2atom(loadXR(state));
+    { atom_t mname = word2atom(loadXR(state, XR_ATOM));
       int c = Qgetc(fd);
 
-      if ( !mname )
-	return false;
+      if ( !mname || (state->page_reader && mname != state->page_reader->module) )
+	return qlfError(state, "Invalid QLF module name");
       DEBUG(MSG_QLF_SECTION,
 	    Sdprintf("Loading module %s\n", PL_atom_chars(mname)));
 
@@ -2263,21 +2439,28 @@ loadPart(DECL_LD wic_state *state, Module *module, int skip)
 	  break;
 	}
 	case 'F':
-	{ Module m;
+	{ struct sourceFile sf;
 	  int line;
 
-	  if ( !qlfActivateSource(state) )
+	  if ( !qlfLoadSource(state, &sf) )
 	    return false;
 	  line = qlfGetInt32(fd);
 	  if ( Sferror(fd) )
-	  { qlfLoadError(state);
-	    goto out;
+	  { PL_unregister_atom(sf.name);
+	    return qlfLoadError(state);
 	  }
+	  Module m = lookupModule(mname);
+	  if ( state->eager_pis && m->file && m->file->name == sf.name &&
+	       !checkReplacement(state, m) )
+	  { PL_unregister_atom(sf.name);
+	    return false;
+	  }
+	  if ( !qlfActivateSource(state, &sf) )
+	    return false;
 	  DEBUG(MSG_QLF_SECTION,
 		Sdprintf("\tSource = %s:%d\n",
 			 PL_atom_chars(state->currentSource->name), line));
 
-	  m = lookupModule(mname);
 	  if ( m->file && m->file != state->currentSource )
 	  { /* warning() also closes the caller's current string output. */
 	    if ( !printMessage(ATOM_error,
@@ -2309,7 +2492,8 @@ loadPart(DECL_LD wic_state *state, Module *module, int skip)
       break;
     }
     case 'F':
-    { if ( !qlfActivateSource(state) )
+    { struct sourceFile sf;
+      if ( !qlfLoadSource(state, &sf) || !qlfActivateSource(state, &sf) )
 	return false;
 
       if ( module )
@@ -2321,15 +2505,12 @@ loadPart(DECL_LD wic_state *state, Module *module, int skip)
       return qlfLoadError(state);
   }
 
-  int c;
-  while ( (c=Qgetc(fd)) != 'X' )
-  { if ( !loadStatement(state, c, skip) && (state->read_error || Sferror(fd)) )
-      goto out;
-  }
-  rc = true;
+  rc = loadPartStatements(state, skip);
 out:
   if ( !GD->bootsession )
-  { if ( rc )
+  { /* A managed mount runs after_load goals immediately after publishing
+       its policies. At this point their clauses are not callable yet. */
+    if ( rc && !(state->eager_pis && state->page_reader->deferred) )
       runInitialization(state->currentSource);
     if ( state->currentSource && !endConsult(state->currentSource) )
       rc = false;
@@ -2346,7 +2527,7 @@ out:
 static bool
 loadInModule(DECL_LD wic_state *state, int skip)
 { IOSTREAM *fd = state->wicFd;
-  atom_t mname = word2atom(loadXR(state));
+  atom_t mname = word2atom(loadXR(state, XR_ATOM));
   Module om = LD->modules.source;
 
   if ( !mname )
@@ -2363,7 +2544,7 @@ loadInModule(DECL_LD wic_state *state, int skip)
       }
       default:
 	if ( !loadStatement(state, c, skip) &&
-	     (state->read_error || Sferror(fd)) )
+	     (state->page_reader || state->read_error || Sferror(fd)) )
 	{ LD->modules.source = om;
 	  return false;
 	}
@@ -2393,10 +2574,10 @@ loadInclude(DECL_LD wic_state *state, int skip)
     line  = qlfGetInt32(fd);
     time  = qlfGetDouble(fd);
   } else
-  { owner = word2atom(loadXR(state));
-    pn    = word2atom(loadXR(state));
+  { owner = word2atom(loadXR(state, XR_ATOM));
+    pn    = word2atom(loadXR(state, XR_ATOM));
     line  = qlfGetInt32(fd);
-    fn    = word2atom(loadXR(state));
+    fn    = word2atom(loadXR(state, XR_ATOM));
     time  = qlfGetDouble(fd);
   }
 
@@ -3702,7 +3883,7 @@ qlfSourceInfo(DECL_LD wic_state *state, int64_t offset, term_t list)
  *   - class:ModuleClass
  *   - file:File
  *   - exports:list(PI)
- * The caller must push and pop the XR table around this call.
+ * The caller owns the temporary XR buffer.
  */
 
 static const atom_t mkeys[] =
@@ -3723,7 +3904,7 @@ qlfModuleInfo(DECL_LD wic_state *state, term_t minfo)
 
   switch(Qgetc(fd))
   { case 'M':
-    { atom_t mname = word2atom(loadXR(state));
+    { atom_t mname = word2atom(loadXR(state, XR_ATOM));
       int c = Qgetc(fd);
       term_t av;		/* dict keys */
       term_t exports;		/* export list */
@@ -3763,18 +3944,18 @@ qlfModuleInfo(DECL_LD wic_state *state, term_t minfo)
       for(;;)
       { switch(Qgetc(fd))
 	{ case 'C':		/* module class */
-	  { atom_t class = word2atom(loadXR(state));
+	  { atom_t class = word2atom(loadXR(state, XR_ATOM));
 	    if ( !class || !PL_unify_atom(av+1, class) )
 	      return false;
 	    continue;
 	  }
 	  case 'S':		/* super */
-	  { if ( !loadXR(state) )
+	  { if ( !loadXR(state, XR_ATOM) )
 	      return false;
 	    continue;
 	  }
 	  case 'E':
-	  { functor_t f = (functor_t) loadXR(state);
+	  { functor_t f = (functor_t) loadXR(state, XR_FUNCTOR);
 
 	    if ( isFunctor(f) && PL_unify_list(extail, head, extail) &&
 		 unify_functor(head, f, GP_NAMEARITY) )
@@ -3900,9 +4081,9 @@ qlfInfo(DECL_LD const char *file,
   }
 
   if ( minfo )
-  { pushXrIdTable(&state);
+  { initBuffer(&state.xrs);
     bool rc = qlfModuleInfo(&state, minfo);
-    popXrIdTable(&state);
+    discardXRs(&state);
     if ( !rc )
       goto out;
   }
@@ -4302,9 +4483,16 @@ qlfLoad(DECL_LD wic_state *state, Module *module)
     return false;
   }
 
-  pushXrIdTable(state);
+  initBuffer(&state->xrs);
   rval = qlfLoadIncludes(state, false) && loadPart(state, module, false);
-  popXrIdTable(state);
+  if ( rval && state->page_reader )
+  { qlf_page_reader *r = state->page_reader;
+    if ( !*module || (*module)->name != r->module )
+      rval = qlfError(state, "Unmatched QLF directory");
+    else
+      r->version = state->saved_version;
+  }
+  discardXRs(state);
   popPathTranslation(state);
 
   if ( state->errors.invalid_wide_chars ) /* TODO: Should no longer be needed */
@@ -4738,6 +4926,56 @@ PRED_IMPL("$qlf_write_directory", 1, qlf_write_directory, 0)
   return rc;
 }
 
+/* The stream is the generation. Its one close hook owns all resources,
+   including on failed consults and eager fallback. Never replace a hook
+   installed by another stream provider. */
+static void
+freePageReader(void *ctx)
+{ qlf_page_reader *r = ctx;
+
+  if ( r->values )
+    releaseXRs(r->values+1, r->count);
+  if ( r->module )
+    PL_unregister_atom(r->module);
+  free(r->regions);
+  free(r->types);
+  free(r->values);
+  free(r);
+}
+
+/* Inspect the open file, never its possibly replaced pathname. Detect
+   ordinary in-place edits; only atomic replacement guarantees isolation. */
+static uint64_t
+pageFileTime(IOSTREAM *s)
+{
+#ifdef HAVE_FSTAT
+  struct stat st;
+  int fd = Sfileno(s);
+  if ( fd >= 0 && fstat(fd, &st) == 0 )
+  {
+#if defined(HAVE_STRUCT_STAT_ST_MTIM)
+    return (uint64_t)st.st_mtim.tv_sec*1000000000 + st.st_mtim.tv_nsec;
+#elif defined(__APPLE__)
+    return (uint64_t)st.st_mtimespec.tv_sec*1000000000 + st.st_mtimespec.tv_nsec;
+#else
+    return st.st_mtime;
+#endif
+  }
+#endif
+  return 0;
+}
+
+static qlf_page_reader *
+pageReader(IOSTREAM *s, term_t stream)
+{ GET_LD
+  qlf_page_reader *r = s->close_hook == freePageReader ? s->closure : NULL;
+
+  if ( r && r->size == Ssize(s) && r->modified == pageFileTime(s) )
+    return r;
+  PL_existence_error("qlf_generation", stream);
+  return NULL;
+}
+
 static bool
 releaseQLFStream(IOSTREAM *s)
 { if ( PL_exception(0) )
@@ -4826,14 +5064,21 @@ readDirectory(wic_state *state, term_t directory)
     free(data);
     return PL_no_memory();
   }
+  r->size = size;
+  r->modified = pageFileTime(s);
   r->start = (int64_t)start;
   r->count = count;
   bool ok = Sfread(data, 1, bytes, s) == bytes &&
 	    hashBytes(hashPageHeader(abi, count), data, bytes) == checksum &&
 	    decodeDirectory(r, (const unsigned char *)data, bytes, directory);
   free(data);
-  free(r);
-  return ok || qlfError(state, "Invalid QLF directory or checksum");
+  if ( !ok )
+  { freePageReader(r);
+    return qlfError(state, "Invalid QLF directory or checksum");
+  }
+  s->close_hook = freePageReader;
+  s->closure = r;
+  return true;
 }
 
 static
@@ -4849,6 +5094,163 @@ PRED_IMPL("$qlf_directory", 2, qlf_directory, 0)
   return releaseQLFStream(state.wicFd) && ok && PL_unify(A2, dir);
 }
 
+static
+PRED_IMPL("$qlf_file_limit", 1, qlf_file_limit, 0)
+{
+#if defined(HAVE_GETRLIMIT) && defined(RLIMIT_NOFILE)
+  PRED_LD
+  struct rlimit rl;
+  if ( getrlimit(RLIMIT_NOFILE, &rl) == 0 )
+    return PL_unify_integer(A1, rl.rlim_cur == RLIM_INFINITY || rl.rlim_cur > INT_MAX
+			    ? INT_MAX : (int)rl.rlim_cur);
+#endif
+  return false;
+}
+
+/* The planner has checked the term grammar. Keep only the execution
+   bounds, verifying them against the symbol table before any skip. */
+static bool
+pageXRAt(const qlf_page_reader *r, int64_t pos, unsigned int xr)
+{ return xr <= r->count && r->positions[xr] < pos &&
+	 (xr == r->count || r->positions[xr+1] > pos);
+}
+
+static bool
+pageNumber(term_t t, int i, term_t arg, unsigned int *v)
+{ uint64_t n;
+  if ( !PL_get_arg(i, t, arg) || !PL_get_uint64(arg, &n) || n > UINT32_MAX )
+    return false;
+  *v = (unsigned int)n;
+  return true;
+}
+
+static bool
+pageSpan(term_t t, term_t arg, int64_t *pos, unsigned int *xr, unsigned int *n)
+{ GET_LD
+  return PL_get_arg(1, t, arg) && PL_get_int64(arg, pos) && *pos > 0 &&
+	 pageNumber(t, 2, arg, xr) && pageNumber(t, 3, arg, n) && *n > 0;
+}
+
+static bool
+mountRegions(wic_state *state, term_t module, term_t regions)
+{ GET_LD
+  qlf_page_reader *r = state->page_reader;
+  term_t list = PL_copy_term_ref(regions);
+  term_t h = PL_new_term_refs(3);
+  term_t field = h+1, arg = h+2;
+  int64_t prev = 0;
+  size_t slots = (size_t)r->count+1;
+
+  if ( !list || !h || r->module || !PL_get_atom(module, &r->module) )
+    return false;
+  PL_register_atom(r->module);
+  if ( PL_skip_list(list, 0, &r->nregions) != PL_LIST || !r->nregions )
+    return false;
+  if ( !(r->regions=calloc(r->nregions, sizeof(*r->regions))) ||
+       !(r->types=calloc(slots, sizeof(*r->types))) ||
+       !(r->values=calloc(slots, sizeof(*r->values))) )
+    return PL_no_memory();
+  for(size_t i=0; i<r->nregions; i++)
+  { qlf_region *p = &r->regions[i];
+    if ( !PL_get_list(list, h, list) || !PL_get_arg(1, h, field) ||
+	 !get_functor(field, &p->functor, NULL, 0, GP_NOT_QUALIFIED|GF_NAMEARITY|GF_PROCEDURE) ||
+	 !PL_get_arg(3, h, field) || !pageSpan(field, arg, &p->start, &p->xr, &p->count) ||
+	 !PL_get_arg(4, h, arg) || !PL_get_int64(arg, &p->end) ||
+	 !pageNumber(h, 5, arg, &p->next_xr) ||
+	 p->start <= prev || p->end >= r->start || p->end <= p->start ||
+	 p->end-p->start <= p->count || !pageXRAt(r, p->start, p->xr) ||
+	 !pageXRAt(r, p->end, p->next_xr) )
+      return false;
+    prev = p->end;
+    PL_reset_term_refs(arg+1);
+  }
+  return true;
+}
+
+/* Only successful publication changes the physical source count. */
+static
+PRED_IMPL("$qlf_commit_ranges", 3, qlf_commit_ranges, 0)
+{ PRED_LD
+  Module m;
+  IOSTREAM *s;
+  size_t n;
+  if ( !PL_get_module_ex(A2, &m) || !m->file || !PL_get_size_ex(A3, &n) ||
+       !PL_get_stream_handle(A1, &s) )
+    return false;
+  qlf_page_reader *r = pageReader(s, A1);
+  bool rc = r && r->version && m->name == r->module &&
+	    n <= r->deferred && n <= UINT32_MAX-m->file->number_of_clauses;
+  if ( rc )
+  { m->file->number_of_clauses += n;
+    r->deferred -= n;
+  }
+  return releaseQLFStream(s) && rc;
+}
+
+/* Only complete definitions in the source module may be installed. */
+static const qlf_region *
+pageRegion(const qlf_page_reader *r, Module owner, Definition def,
+	   int64_t start, unsigned int xr, unsigned int count)
+{ size_t lo = 0, hi = r->nregions;
+
+  if ( !r->version || owner->name != r->module || count > r->deferred ||
+       !pageXRAt(r, start, xr) )
+    return NULL;
+  while(lo < hi)
+  { size_t mid = lo+(hi-lo)/2;
+    const qlf_region *p = &r->regions[mid];
+    if ( start < p->start )
+      hi = mid;
+    else if ( start >= p->end )
+      lo = mid+1;
+    else if ( !p->eager && p->functor == def->functor->functor &&
+	      count == p->count && start == p->start && def->module == owner )
+      return p;
+    else
+      return NULL;
+  }
+  return NULL;
+}
+
+static
+PRED_IMPL("$qlf_load_page", 4, qlf_load_page, 0)
+{ PRED_LD
+  wic_state state = {0};
+  IOSTREAM *s;
+  Procedure proc;
+  int64_t start;
+  unsigned int xr, count;
+  term_t arg = PL_new_term_ref();
+  bool rc = false;
+
+  if ( !arg || !pageSpan(A4, arg, &start, &xr, &count) )
+    return qlfError(&state, "Invalid deferred QLF span");
+  if ( !PL_get_module_ex(A2, &state.page_owner) ||
+       !get_procedure(A3, &proc, 0, GP_CREATE|GP_NAMEARITY) ||
+       !PL_get_stream_handle(A1, &s) )
+    return false;
+  state.wicFd = s;
+  qlf_page_reader *r = state.page_reader = pageReader(s, A1);
+  const qlf_region *p;
+  if ( r && !s->position && state.page_owner->file &&
+       (p=pageRegion(r, state.page_owner, proc->definition, start, xr, count)) &&
+       Sseek64(s, start, SIO_SEEK_SET) == 0 )
+  { Module oldsrc = LD->modules.source;
+    LD->modules.source = state.page_owner;
+    state.saved_version = r->version;
+    state.xr_id = xr;
+    if ( loadClauses(&state, proc, false, count) )
+    { int64_t end = Stell64(s);
+      rc = ( end == p->end-1 && state.xr_id == p->next_xr &&
+	     Qgetc(s) == 'X' && pageReader(s, A1) );
+    }
+    LD->modules.source = oldsrc;
+  }
+  if ( !rc )
+    qlfError(&state, "Cannot load deferred QLF range at %" PRId64, start);
+  return releaseQLFStream(s) && rc;
+}
+
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 $qlf_load(:Stream, -ModuleOut)
@@ -4861,50 +5263,38 @@ Load QLF data from Stream.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 static
-PRED_IMPL("$qlf_load", 2, qlf_load, PL_FA_TRANSPARENT)
-{ GET_LD
-  term_t qstream = A1;
-  term_t module = A2;
+PRED_IMPL("$qlf_load", va, qlf_load, PL_FA_TRANSPARENT)
+{ PRED_LD
   Module m, oldsrc = LD->modules.source;
-  bool rval;
   term_t stream = PL_new_term_ref();
   IOSTREAM *fd;
-  IOENC saved_enc;
-  wic_state state;
+  wic_state state = {0};
 
   m = oldsrc;
-  if ( !PL_strip_module(qstream, &m, stream) )
+  if ( !stream || !PL_strip_module(A1, &m, stream) || !PL_get_stream_handle(stream, &fd) )
     return false;
-  if ( !PL_get_stream_handle(stream, &fd) )
-    return false;
-
-  memset(&state, 0, sizeof(state));
   state.wicFd = fd;
-
-  saved_enc = fd->encoding;
+  if ( CTX_ARITY == 4 )			/* $qlf_mount/4 */
+  { if ( fd->position || !(state.page_reader = pageReader(fd, stream)) ||
+	 !(state.eager_pis=PL_copy_term_ref(A4)) || !mountRegions(&state, A2, A3) )
+    { qlfError(&state, "Invalid predicate ranges in QLF directory");
+      PL_release_stream_noerror(fd);
+      return false;
+    }
+  }
+  IOENC saved_enc = fd->encoding;
   fd->encoding = ENC_OCTET;
   LD->modules.source = m;
-  rval = qlfLoad(&state, &m);
+  bool rval = qlfLoad(&state, &m);
   LD->modules.source = oldsrc;
   fd->encoding = saved_enc;
-
+  if ( rval && state.page_reader )
+    rval = PL_unify_nil(state.eager_pis) && pageReader(fd, stream);
   if ( state.wicFile )
     remove_string(state.wicFile);
-  if ( PL_exception(0) )
-  { PL_release_stream_noerror(fd);
-    return false;
-  }
-
-  if ( PL_release_stream(fd) && rval )
-  { if ( m )
-      return PL_unify_atom(module, m->name);
-
-    return PL_unify_integer(module, 0);
-  }
-
-  return false;
+  return releaseQLFStream(fd) && rval &&
+	 (m ? PL_unify_atom(A2, m->name) : PL_unify_integer(A2, 0));
 }
-
 
 		/********************************
 		*        PROLOG SUPPORT         *
@@ -5512,11 +5902,11 @@ PL_qlf_get_atom(IOSTREAM *s, atom_t *a)
 
   if ( !LD->qlf.read_state || s != LD->qlf.read_state->wicFd )
   { fatalError("PL_qlf_get_atom() can only be used "
-	       "from a blob load function (at index %ld)", Stell(s));
+	       "from a blob load function (at index %" PRId64 ")", Stell64(s));
     return false;
   }
 
-  w = loadXR(LD->qlf.read_state);
+  w = loadXR(LD->qlf.read_state, XR_ATOM);
   if ( !isAtom(w) )
     return qlfError(LD->qlf.read_state, "Expected atom in QLF blob");
 
@@ -5560,10 +5950,14 @@ BeginPredDefs(wic)
   PRED_DEF("$qlf_sources",	    2, qlf_sources,	     0)
   PRED_DEF("$file_hash",	    2, file_hash,	     0)
   PRED_DEF("$qlf_module",	    2, qlf_module,	     0)
-  PRED_DEF("$qlf_load",		    2, qlf_load,	     PL_FA_TRANSPARENT)
+  PRED_SHARE("$qlf_load",	    2, qlf_load,	     PL_FA_TRANSPARENT)
+  PRED_SHARE("$qlf_mount",	    4, qlf_load,	     PL_FA_TRANSPARENT)
+  PRED_DEF("$qlf_file_limit",	    1, qlf_file_limit,	     0)
+  PRED_DEF("$qlf_load_page",	    4, qlf_load_page,	     0)
   PRED_DEF("$qlf_page_candidates",   3, qlf_page_candidates, 0)
   PRED_DEF("$qlf_write_directory",   1, qlf_write_directory, 0)
   PRED_DEF("$qlf_directory",         2, qlf_directory,       0)
+  PRED_DEF("$qlf_commit_ranges",     3, qlf_commit_ranges,   0)
   PRED_SHARE("$add_directive_wic",   1, add_directive_wic,   PL_FA_TRANSPARENT)
   PRED_SHARE("$add_directive_wic",   2, add_directive_wic,   PL_FA_TRANSPARENT)
   PRED_DEF("$qlf_start_module",	    1, qlf_start_module,     0)

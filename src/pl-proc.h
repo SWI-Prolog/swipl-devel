@@ -86,6 +86,8 @@ Procedure	lookupProcedureToDefine(functor_t def, Module m);
 ClauseRef	hasClausesDefinition(Definition def);
 Procedure	getDefinitionProc(Definition def);
 bool		isDefinedProcedure(Procedure proc);
+bool		deferQLFPredicate(Definition def, SourceFile sf);
+COLD bool	materializeQLFPredicate(Definition def);
 void		shareDefinition(Definition def);
 int		unshareDefinition(Definition def);
 void		lingerDefinition(Definition def);
@@ -183,6 +185,14 @@ bool		ddi_is_garbage(DirtyDefInfo ddi,
 size_t		sizeof_predicate(Definition def);
 
 #undef LDFUNC_DECLARATIONS
+
+/* Take the materialization barrier before acquiring a predicate lock or
+   caching a stack pointer. The slow path may run Prolog and shift stacks. */
+static inline bool
+ensureQLFClauses(Definition def)
+{ return likely(!(LOAD_SEQ_CST(def->flags)&P_QLF_DEFERRED)) ||
+	 materializeQLFPredicate(def);
+}
 
 /* True if `proc`, found by enumerating a module's procedure table, is
    a volatile procedure that may be collected.  Such procedures are

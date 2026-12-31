@@ -4279,6 +4279,8 @@ PRED_IMPL("$set_candidate_indexes", 2, set_candidate_indexes,
   if ( !get_procedure(A1, &proc, 0, GP_RESOLVE|GP_NAMEARITY) )
     return false;
   def = proc->definition;
+  if ( !ensureQLFClauses(def) )
+    return false;
   if ( !PL_get_integer_ex(A2, &max) )
     return false;
   if ( max < 0 )
@@ -4356,6 +4358,8 @@ PRED_IMPL("$candidate_indexes", 3, candidate_indexes, PL_FA_TRANSPARENT)
   int max;
 
   if ( !get_procedure(A1, &proc, 0, GP_RESOLVE|GP_NAMEARITY) )
+    return false;
+  if ( !ensureQLFClauses(proc->definition) )
     return false;
   if ( !PL_get_integer_ex(A3, &max) )
     return false;

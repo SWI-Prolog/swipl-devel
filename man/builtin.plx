@@ -483,6 +483,15 @@ operators that unify with this term are imported. Typically, this
 construct will be used with all arguments unbound to import all
 operators or with only \arg{Name} bound to import a particular operator.
 
+    \termitem{loading}{Mode}
+The default \const{eager} loads all clauses. With \const{lazy}, defer
+eligible predicates of a Quick Load File until they are called. This
+option only applies to files opened by the loader. Source files,
+caller-supplied streams, loads inside a transaction or snapshot and
+Quick Load Files without an embedded directory are loaded normally.
+To request a directory, compile the file with the qcompile/2 option
+\exam{directory(true)}. See materialize_module/1 and \secref{qlf}.
+
     \termitem{modified}{TimeStamp}
 Claim that the source was loaded at \arg{TimeStamp} without
 checking the source.  This option is intended to be used together with
@@ -1750,6 +1759,42 @@ Use \exam{qcompile(File, [directory(true)])} to request a directory
 that lets Prolog find individual predicates.
 Readers that ignore the directory can still load the file normally.
 
+With the experimental load_files/2 option \exam{loading(lazy)}, the
+loader keeps the file open and defers eligible predicates independently.
+The first call to a deferred predicate normally loads its entire
+definition, including rules and non-ground clauses, into its own module
+before executing it. Subsequent calls use the normal virtual machine
+and just-in-time indexing.
+
+Each lazy file holds one stream until the last deferred predicate is
+materialized. The integer flag \const{qlf_max_open_files} limits these
+streams (default 128). The loader also reserves at least half the
+process's soft descriptor limit for other uses where this limit is
+available. It may admit fewer files if descriptors are already scarce.
+At the limit it warns once and loads additional files eagerly. An
+incompatible directory representation also gives a warning and uses
+the ordinary reader. Missing or unrecognised directories are ignored.
+Damage to a recognised directory is a load error; the loader never
+replays directives to retry a load.
+
+The current implementation considers contiguous predicates in
+single-source modules. Small predicates and predicates with special
+semantics, such as multifile and tabled predicates, load normally.
+Declarations such as det/1 and op/3 and ordinary initialization/1
+goals are supported. Predicates preceding a use_module/1 or use_module/2
+directive load eagerly because the imported module may call them.
+Arbitrary immediate directives can require eager loading of the entire
+file. As with ordinary Quick Load Files, only load trusted code.
+
+Treat a published file as immutable. qcompile/2 writes a staged file
+and replaces the destination by rename. On systems with POSIX file
+semantics, replacing or removing the pathname leaves existing lazy
+loads on their original generation. Do not overwrite or truncate an
+open file in place. On reconsult, predicates with runtime assertions
+or existing wrappers use the normal loader, without forcing unrelated
+predicates to load eagerly. The stream also closes on
+unload_file/1.
+
     \predicate{qcompile}{2}{:File, +Options}
 As qcompile/1, but processes additional options as defined by
 load_files/2.  \arg{Options} are passed to load_files/2.  In addition
@@ -1783,6 +1828,25 @@ from an application. The result is comparable to a \jargon{save state}
 	virtual machine.
 	\end{itemize}
     \end{description}
+
+    \predicate{materialize_module}{1}{+Module}
+Finish loading all remaining deferred predicates of \arg{Module}.
+This is optional, e.g., to prepare for a large batch of queries.
+The Quick Load File is closed as soon as the last predicate is
+materialized. Ordinary modules and already materialized modules are
+unaffected.
+
+Predicates retain their static or dynamic status. Operations that need
+the clause list, e.g., clause/2, nth_clause/3, listing/1, clause counts
+and database updates, automatically materialize the affected predicate.
+The initial clauses of a deferred dynamic predicate are visible from
+the generation at which the file was loaded. A subsequent transaction/1
+or snapshot/1 can roll back updates without undoing the load. Reloading
+inside a transaction uses the ordinary reader and the same rules as
+reloading source files (see \secref{transactions}). Tracing, profiling,
+call_with_depth_limit/3 and call_with_inference_limit/3 use the original
+definition. qsave_program/2 completes all lazy loads before writing a
+saved state.
 \end{description}
 
 

@@ -103,7 +103,30 @@ stream buffer plus the reference bytes. The planner passes the resulting
 as a second directory.
 
 `'$qlf_directory'/2` checks the binary envelope, decodes the offsets and
-external record, and rewinds the same stream.
+external record, and rewinds the same stream. Closing the stream releases
+the directory and cached symbols, even on a failed load.
+
+`load_files(File, [loading(lazy)])` requests lazy loading independently
+of compilation. Loading remains eager by default, even with a directory.
+For lazy loading, Prolog validates the term, selects the policies and
+passes the original regions to `'$qlf_mount'/4`. The QLF decoder checks the
+byte and XR boundaries before skipping clauses. It returns the predicates
+that required eager loading. `'$qlf_load_page'/4` resumes at a checked
+`span(At,XR,Count)`. `'$qlf_commit_ranges'/3` accounts only for clauses
+installed in the owner module, never for failed reads.
+
+Reconsult first finishes the old definitions one predicate at a time,
+using the original open stream.
+The reader checks the replacement's part, predicate boundaries and import
+tail on the same stream before starting the consult. This pass
+does not execute directives or decode the bodies of deferred ranges.
+It does not validate every cold clause: an error in an unused body can
+still surface on first use. The loader stages the policies under their
+stream lock before skipping any clauses. Definitions with
+wrappers or live clauses not owned by the reconsult use ordinary clause
+loading in the same pass. New callers wait for the policies to be ready.
+After-load initialization runs
+once, with the stream locks released and the module available for calls.
 
 ## Compatibility and limits
 
@@ -115,10 +138,15 @@ record representation, including word size, wide characters and number
 representation. They are not a portable interchange format. Recompile
 on the destination to get a native directory.
 
-The ordinary loader ignores the directory. The private probe fails
-without a warning if the marker is absent or unknown. It warns and
-fails on an incompatible ABI. A malformed `QLD1` envelope raises
-`error(qlf_format_error(File, Message), _)`.
+An incompatible directory ABI produces a warning before eager loading.
+If a recognised directory is malformed, a clause range is invalid or a
+clause is truncated, the loader reports an error, not an empty predicate.
+`load_files/2` propagates `error(qlf_format_error(File, Message), _)`
+unless a more specific exception is pending. A failed initial file load
+discards the partially installed user source so that `if(not_loaded)`
+can retry a repaired file. This does not undo arbitrary directive side
+effects. An invalidated open generation raises
+`existence_error(qlf_generation, Stream)`.
 
 * Directory offsets are limited by signed 64-bit stream operations.
   XR IDs, clause counts and the original VM fields are not widened.
@@ -133,3 +161,22 @@ fails on an incompatible ABI. A malformed `QLD1` envelope raises
   above `UINT32_MAX` cannot be represented; compilation raises
   `representation_error(qlf_source_mark)` instead of wrapping. A file may
   be larger than 4 GiB if every marked source record starts within range.
+* Lazy mounting needs a loader-owned, seekable binary stream with an
+  unused close hook. The boot loader disables character-position tracking
+  before the probe. Supplied streams and loads inside a transaction or
+  snapshot use the ordinary reader. Large files require a backend and
+  filesystem with working large-file size, tell and seek operations
+  (`Ssize`, `Stell64`, `Sseek64`); a backend limited to a 32-bit `long`
+  cannot seek past its own limit.
+* Admission reserves a slot before a file can retain its stream. The cap
+  is the smaller of `qlf_max_open_files` (default 128) and half the soft
+  `RLIMIT_NOFILE` (64 slots if the OS limit is unavailable). A high newly
+  allocated descriptor may further restrict admission. At capacity new
+  files load eagerly, leaving the existing generations alone.
+* Each read uses the original open stream, not a reopened pathname.
+  Size and, where available, descriptor modification time are checked.
+  Publish immutable files by atomic replacement. POSIX rename/unlink
+  generally preserves existing open generations; other systems may deny
+  replacement of an open file. Close or materialize the old mount first
+  on such systems. Never edit or truncate a mounted file in place: time
+  resolution and races prevent reliable detection of every such write.

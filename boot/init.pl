@@ -759,6 +759,7 @@ call_cleanup(_Goal, _Cleanup) :-
 :- multifile '$init_goal'/3.
 :- dynamic   '$init_goal'/3.
 :- '$notransact'('$init_goal'/3).
+:- thread_local '$qlf_suspended_load'/0.
 
 %!  initialization(:Goal, +When)
 %
@@ -2366,6 +2367,10 @@ load_files(Files) :-
     load_files(Files, []).
 load_files(Module:Files, Options) :-
     '$must_be'(list, Options),
+    (   '$option'(loading(Mode), Options)
+    ->  '$must_be'(oneof(atom, loading, [eager,lazy]), Mode)
+    ;   true
+    ),
     '$load_files'(Files, Module, Options).
 
 '$load_files'(X, _, _) :-
@@ -2952,7 +2957,10 @@ load_files(Module:Files, Options) :-
     !,
     (   current_transaction(_)
     ->  '$suspend_transaction'(
-            '$qdo_load_file1'(File, FullFile, Module, Options))
+            setup_call_cleanup(
+                asserta(system:'$qlf_suspended_load'),
+                '$qdo_load_file1'(File, FullFile, Module, Options),
+                retractall(system:'$qlf_suspended_load')))
     ;   '$qdo_load_file1'(File, FullFile, Module, Options)
     ),
     '$source_loaded'(FullFile, Generation).
@@ -2964,6 +2972,10 @@ load_files(Module:Files, Options) :-
 %   Switch to qcompile mode if requested by the option '$qlf'(+Out)
 
 '$qdo_load_file1'(File, FullFile, Module, Options) :-
+    (   current_predicate(qlf_lazy:prepare_reload/1)
+    ->  qlf_lazy:prepare_reload(FullFile)
+    ;   true
+    ),
     '$qdo_load_file2'(File, FullFile, Module, Action, Options),
     '$register_resource_file'(FullFile),
     '$run_initialization'(FullFile, Action, Options).

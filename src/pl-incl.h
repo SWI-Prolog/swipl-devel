@@ -1178,7 +1178,8 @@ with one operation, it turns out to be faster as well.
 #define P_SIG_ATOMIC		FLAG64(34) /* Do not call handleSignals */
 #define P_TRANSACT		FLAG64(35) /* Subject to transactions */
 #define PROC_DEFINED		(P_DYNAMIC|P_FOREIGN|P_MULTIFILE|\
-				 P_DISCONTIGUOUS|P_LOCKED_SUPERVISOR)
+				 P_DISCONTIGUOUS|P_LOCKED_SUPERVISOR|\
+				 P_QLF_DEFERRED)
 #define P_RELOADING		P_MODIFIED /* We are reloading */
 /* flags for p_reload data (reconsult) */
 #define P_MODIFIED		FLAG64(36) /* Clause list is modified */
@@ -1197,6 +1198,7 @@ with one operation, it turns out to be faster as well.
 #define P_HAZARDS		(0x7fLL<<P_HAZARD_SHIFT)
 #define P_HAZARD_SHIFT		42
 #define P_FUSED			FLAG64(42) /* Clauses are fused (fuseDefinition()) */
+#define P_QLF_DEFERRED		FLAG64(50) /* Load on first use in S_VIRGIN */
 
 /* Flags on clauses (unsigned int) */
 

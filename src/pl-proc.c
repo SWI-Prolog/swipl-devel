@@ -44,6 +44,7 @@
 #include "pl-transaction.h"
 #include "pl-util.h"
 #include "pl-supervisor.h"
+#include "pl-wrap.h"
 #include "pl-index.h"
 #include "pl-srcfile.h"
 #include "pl-pro.h"
@@ -1408,6 +1409,130 @@ isDefinedProcedure(DECL_LD Procedure proc)
   return hasClausesDefinition(def) ? true : false;
 }
 
+/* Calls and clause inspectors use the same installer, before locking
+   the predicate or taking a snapshot of its clauses. */
+bool
+materializeQLFPredicate(Definition def)
+{ GET_LD
+  fid_t fid = PL_open_foreign_frame();
+
+  if ( !fid )
+    return false;
+  predicate_t pred = PL_predicate("$qlf_materialize", 2, "qlf_lazy");
+  term_t av = PL_new_term_refs(2);
+  /* PL_Q_NODEBUG already saves and restores the depth limit. Directory
+     bookkeeping is not part of the user's proof either. Restore both
+     counters before the VM enters the actual predicate, also on error. */
+#ifdef O_INFERENCE_LIMIT
+  int64_t limit = LD->inference_limit.limit;
+  uint64_t before = LD->statistics.inferences;
+  if ( limit != INFERENCE_NO_LIMIT )
+  { LD->inference_limit.limit = INFERENCE_NO_LIMIT;
+    updateAlerted(LD);
+  }
+#endif
+  SUSPEND_RECORDING();
+  bool rc = av && PL_put_atom(av, def->module->name) &&
+	    unify_functor(av+1, def->functor->functor, GP_NAMEARITY);
+  while(rc && ison(def, P_QLF_DEFERRED))
+  { gen_t generation = def->last_modified;
+    rc = PL_call_predicate(NULL, PL_Q_NODEBUG|PL_Q_PASS_EXCEPTION, pred, av);
+    /* A reconsult may have published another generation while we were
+       waiting on the previous one's lock. Only retry in that case. */
+    if ( rc && ison(def, P_QLF_DEFERRED) && def->last_modified == generation )
+      rc = PL_permission_error("materialize", "procedure", av+1);
+  }
+  RESUME_RECORDING();
+#ifdef O_INFERENCE_LIMIT
+  if ( limit != INFERENCE_NO_LIMIT )
+  { LD->statistics.inferences = before;
+    LD->inference_limit.limit = limit;
+    updateAlerted(LD);
+  }
+#endif
+  PL_close_foreign_frame(fid);
+  return rc;
+}
+
+/* Decide under the predicate lock, BEFORE skipping the clauses. At
+   reconsult the only live clauses we may replace are those already
+   marked for removal by startReconsultFile(). Runtime assertions,
+   wrappers, etc. need the ordinary loader's merge semantics. */
+bool
+deferQLFPredicate(Definition def, SourceFile sf)
+{ GET_LD
+  LOCKDEF(def);
+  bool ok = ( isoff(def, P_FOREIGN|P_THREAD_LOCAL|P_MULTIFILE|P_QLF_DEFERRED|
+		    P_LOCKED|P_LOCKED_SUPERVISOR) &&
+	      !isCallWrapper(skipWrapperPrefix(def->codes)[0]) );
+  if ( ok && def->impl.clauses.number_of_clauses )
+  { if ( !sf->reload || isoff(def, P_RELOADING) )
+      ok = false;
+    else
+    { acquire_def(def);
+      for(ClauseRef c=def->impl.clauses.first_clause; c; c=c->next)
+      { Clause cl = c->value.clause;
+	if ( isoff(cl, CL_ERASED) &&
+	     (cl->owner_no != sf->index || cl->generation.erased != sf->reload->reload_gen) )
+	{ ok = false;
+	  break;
+	}
+      }
+      release_def(def);
+    }
+  }
+  if ( !ok )
+  { UNLOCKDEF(def);
+    return false;
+  }
+
+  /* The policy is already locked, so callers wait for publication. */
+  gen_t generation = next_generation(NULL);
+  set(def, P_QLF_DEFERRED);
+  freeCodesDefinition(def, true);
+  MCALL_CACHE_INVALIDATE();
+  UNLOCKDEF(def);
+  setLastModifiedPredicate(def, generation, TWF_ASSERT);
+  return true;
+}
+
+static
+PRED_IMPL("$qlf_defer", 2, qlf_defer, 0)
+{ PRED_LD
+  Procedure proc;
+  Module owner = NULL;
+  functor_t f;
+  atom_t op;
+
+  /* Cleanup of a staged mount may encounter an unrelated import for
+     a predicate header we never reached. Never clear its supervisor. */
+  if ( !PL_get_atom_ex(A2, &op) ||
+       !get_functor(A1, &f, &owner, 0, GF_PROCEDURE|GF_NAMEARITY) ||
+       !(proc=isCurrentProcedure(f, owner)) || proc->definition->module != owner )
+    return false;
+
+  if ( op != ATOM_complete && op != ATOM_rollback )
+    return PL_domain_error("qlf_defer_operation", A2);
+
+  Definition def = proc->definition;
+  LOCKDEF(def);
+  if ( ison(def, P_QLF_DEFERRED) )
+  { if ( op == ATOM_complete )
+    { clear(def, P_QLF_DEFERRED);
+      MCALL_CACHE_INVALIDATE();
+    } else if ( def->impl.clauses.number_of_clauses )
+    { /* Failed loads must remain invisible even to old snapshots. */
+      for(ClauseRef c=def->impl.clauses.first_clause; c; c=c->next)
+      { if ( isoff(c->value.clause, CL_ERASED) )
+	  c->value.clause->generation.created = GEN_MAX;
+      }
+      removeClausesPredicate(def, 0, false);
+    }
+  }
+  UNLOCKDEF(def);
+  return true;
+}
+
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 Find a procedure for defining it.  Here   we check whether the procedure
@@ -1748,7 +1873,9 @@ get_procedure(term_t descr, Procedure *proc, term_t h, int how)
       goto notfound;
     case GP_DEFINE:
       if ( (p = lookupProcedureToDefine(fdef, m)) )
-      { *proc = p;
+      { if ( !ensureQLFClauses(p->definition) )
+	  return false;
+	*proc = p;
 	break;
       }
       return false;		/* permission error */
@@ -1818,6 +1945,10 @@ get_procedure_ref(DECL_LD term_t descr, Procedure *proc, term_t h, int how)
       case GP_DEFINE:
 	if ( !(p = lookupProcedureToDefineRef(fdef, m)) )
 	  goto failed;		/* permission error */
+	if ( !ensureQLFClauses(p->definition) )
+	{ releaseProcedureRef(p);
+	  goto failed;
+	}
 	break;
       case GP_RESOLVE:
 	if ( (p = resolveProcedure(fdef, m)) )
@@ -2675,6 +2806,16 @@ assertDefinition_(DECL_LD Definition def, Clause clause, ClauseRef where,
 
   addClauseToIndexes(def, clause, where);
   release_def(def);
+  /* This is the original file load, not an assert by the transaction
+     or user that happened to trigger it.  The supervisor remains
+     deferred until the entire range has been successfully decoded. */
+  if ( unlikely(!!ison(def, P_QLF_DEFERRED)) )
+  { clause->generation.created = def->last_modified;
+    clause->generation.erased = GEN_MAX;
+    UNLOCKDEF(def);
+    release_clause(clause);
+    return cref;
+  }
   DEBUG(CHK_SECURE, checkDefinition(def));
   UNLOCKDEF(def);
 
@@ -5365,8 +5506,6 @@ PRED_IMPL("retract", 1, retract,
       return false;
     }
 
-    argv = head_arguments(head);
-
     if ( CTX_CNTRL == FRG_FIRST_CALL )
     { functor_t fd;
       Procedure proc;
@@ -5385,6 +5524,11 @@ PRED_IMPL("retract", 1, retract,
 
       def = getProcDefinition(proc);
 
+      if ( !ensureQLFClauses(def) )
+      { releaseProcedureRef(proc);
+	return false;
+      }
+      argv = head_arguments(head);	/* the loader can shift the stacks */
       if ( ison(def, P_FOREIGN) )
       { rc = PL_error(NULL, 0, NULL, ERR_MODIFY_STATIC_PROC, proc);
 	releaseProcedureRef(proc);
@@ -5419,7 +5563,8 @@ PRED_IMPL("retract", 1, retract,
       ctx->def = def;
       ctx->flags = 0;
     } else
-    { ctx  = CTX_PTR;
+    { argv = head_arguments(head);
+      ctx = CTX_PTR;
       DEBUG(MSG_CGC_RETRACT,
 	    Sdprintf("Retry retract from %s at gen = %lld\n",
 		     predicateName(ctx->def),
@@ -5535,6 +5680,10 @@ PRED_IMPL("retractall", 1, retractall, PL_FA_NONDETERMINISTIC|PL_FA_ISO)
     return false;
 
   def = getProcDefinition(proc);
+  if ( !ensureQLFClauses(def) )
+  { releaseProcedureRef(proc);
+    return false;
+  }
   if ( ison(def, P_FOREIGN) )
   { rc = PL_error(NULL, 0, NULL, ERR_MODIFY_STATIC_PROC, proc);
     releaseProcedureRef(proc);
@@ -5661,6 +5810,8 @@ do_abolish(Module m, term_t atom, term_t arity)
   bool rc;
   if ( truePrologFlag(PLFLAG_ISO) && isoff(proc->definition, P_DYNAMIC) )
     rc = PL_error(NULL, 0, NULL, ERR_MODIFY_STATIC_PROC, proc);
+  else if ( proc->definition->module == m && !ensureQLFClauses(proc->definition) )
+    rc = false;
   else
     rc = abolishProcedure(proc, m);
   releaseProcedureRef(proc);
@@ -5872,6 +6023,13 @@ get_predicate_attribute(DECL_LD Module module, Procedure proc,
 
   if ( !PL_get_atom(what, &key) )
     return PL_error(NULL, 0, NULL, ERR_TYPE, ATOM_atom, what);
+
+  if ( unlikely(!!ison(def, P_QLF_DEFERRED)) &&
+       ( key == ATOM_number_of_clauses || key == ATOM_number_of_rules ||
+	 key == ATOM_line_count || key == ATOM_file || key == ATOM_size ||
+	 key == ATOM_indexed || key == ATOM_primary_index || key == ATOM_ssu ) &&
+       !materializeQLFPredicate(def) )
+    return false;
 
   if ( key == ATOM_imported )
   { if ( module == def->module )
@@ -6524,6 +6682,8 @@ PRED_IMPL("copy_predicate_clauses", 2, copy_predicate_clauses, PL_FA_TRANSPARENT
   if ( !isDefinedProcedure(from) )
     trapUndefined(getProcDefinition(from));
   def = getProcDefinition(from);
+  if ( !ensureQLFClauses(def) )
+    return false;
   generation = global_generation();		/* take a consistent snapshot */
 
   if ( ison(def, P_FOREIGN) )
@@ -6534,6 +6694,8 @@ PRED_IMPL("copy_predicate_clauses", 2, copy_predicate_clauses, PL_FA_TRANSPARENT
     return false;
 
   copy_def = getProcDefinition(to);
+  if ( !ensureQLFClauses(copy_def) )
+    return false;
   if ( ison(copy_def, P_FOREIGN) )
     return PL_error(NULL, 0, NULL, ERR_MODIFY_STATIC_PROC, to);
   if ( isoff(copy_def, P_DYNAMIC) )
@@ -6858,6 +7020,7 @@ PRED_IMPL("$local_clauses", 2, local_clauses, 0)
 
 BeginPredDefs(proc)
   PRED_DEF("$local_clauses", 2, local_clauses, 0)
+  PRED_DEF("$qlf_defer", 2, qlf_defer, 0)
   PRED_DEF("retractall", 1, retractall, PL_FA_NONDETERMINISTIC|PL_FA_ISO)
   PRED_DEF("$set_predicate_attribute", 3, set_predicate_attribute,
 	   PL_FA_TRANSPARENT)

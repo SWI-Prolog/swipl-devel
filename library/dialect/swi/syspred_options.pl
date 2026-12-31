@@ -159,6 +159,7 @@
                        all_dynamic(boolean),
 		       if(oneof([true,changed,not_loaded])),
 		       imports(any),
+		       loading(oneof([eager,lazy])),
 		       modified(float),
 		       module(atom),
                        check_script(boolean),

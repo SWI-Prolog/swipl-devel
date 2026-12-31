@@ -1400,6 +1400,25 @@ reloadContext(DECL_LD SourceFile sf, Procedure proc)
 }
 
 
+/* A skipped QLF range has no call to assertProcedureSource() during
+   consult. Record it in the reload table anyway: delete_old_predicates()
+   must retain the source association, while end_reconsult_proc() must
+   still remove the clauses of the previous generation. */
+bool
+registerDeferredProcedureSource(DECL_LD SourceFile sf, Procedure proc)
+{ if ( sf->reload )
+  { p_reload *r = reloadContext(sf, proc);
+    if ( !r )
+      return false;
+    r->flags |= proc->definition->flags & P_NON_TERMINAL;
+    if ( ison(r, P_NEW) )	/* no old clauses to finalize */
+      clear(proc->definition, P_RELOADING);
+  }
+
+  return true;
+}
+
+
 ClauseRef
 assertProcedureSource(DECL_LD SourceFile sf, Procedure proc, Clause clause)
 { if ( sf && sf->reload )
