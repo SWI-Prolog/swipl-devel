@@ -4240,6 +4240,10 @@ signals or after an exception was raised while copying the signal to the
 stack or executing it. No signals are processed while we are executing a
 signal handler. Of course, new signals may arrive.
 
+Signals that are still pending if the system halts and has started to
+clean up I/O are ignored: these goals can no longer use streams and the
+threads that sent them are gone.
+
 Note that during the  execution  new  signals   may  be  added  by other
 threads. Other manipulation of the signal queue can only be done by this
 thread, but may happen as part of the signal execution.
@@ -4255,6 +4259,7 @@ executeThreadSignals(int sig)
   size_t erased = 0;
 
   if ( !is_alive(LD->thread.info->status) ||
+       GD->halt.cleaning >= CLN_IO ||
        !(sg=LD->thread.sig_head) ||
        !(fid=PL_open_foreign_frame()) ||
        !(goal=PL_new_term_ref()) )

@@ -95,6 +95,32 @@ test(clean_exit,
     close(Err),
     process_wait(Pid, Status).
 
+% A thread that is stopped because the process halts signals `main`.  Main
+% may not run this goal after it closed the I/O system.  It used to crash
+% while unloading foreign libraries, i.e., if library(shlib) is loaded.
+test(late_signal, Status-Out == exit(0)-"") :-
+    Goal = 'use_module(library(shlib)),\c
+            thread_self(Me),\c
+            thread_create(\c
+                catch(thread_get_message(never), _,\c
+                      thread_signal(Me, thread_send_message(no_thread, x))),\c
+                _),\c
+            sleep(0.1),\c
+            halt(0)',
+    process_create(
+        prolog(swipl),
+        [ '-f', 'none', '--no-packs',
+          '-g', Goal,
+          '-t', 'halt(1)'
+        ],
+        [ process(Pid),
+          stderr(pipe(Err))
+        ]),
+    read_stream_to_codes(Err, Codes),
+    close(Err),
+    string_codes(Out, Codes),
+    process_wait(Pid, Status).
+
 :- end_tests(thread_exit).
 
 :- else.
