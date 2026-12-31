@@ -2,6 +2,7 @@
 
 Status: agreed as a start.  Step 1 is done: `library(prolog_ddebug_session)`
 and `dd_bindings/2`.  Step 2 is done: class `prolog_execution_view`.
+Step 3 is done: `gddebug/1`.
 
 The terminal version, `ddebug/1`, shows goals.  The GUI adds what a
 programmer looks at: the source, with the clause, the goal and the values
@@ -91,8 +92,8 @@ that holds the current node and verdicts, which is used by the terminal
 version.  The second is a _shared session_: an integer that refers to an
 engine that holds the recorded goal.  `dd_open/4`, `dd_request/3` and
 `dd_close/1` control it and reply with a dict that only holds (limited) text
-and numbers.  *To decide in step 3*: whether the GUI uses the engine or the
-stacks of the debugged thread.  The engine does not see the global variables
+and numbers.  The GUI uses the stacks of the debugged thread
+rather than an engine.  The engine does not see the global variables
 of the thread that created it, and sees the thread-local predicates of the
 thread that sends the request.
 
@@ -197,7 +198,11 @@ Each step is useful by itself.
      `->copy_goal`.  A subclass of `prolog_button_dialog` defines
      `<-button_specs`.
   3. **`prolog_recording_view`** with goals, source and bindings, started
-     using `gddebug/1`.  Browsing only.
+     using `gddebug/1`.  Browsing only.  *Done*.  This is a navigator for
+     `ddebug/2`, see the options `navigator` and `confirm`.  The debugged
+     thread owns the session, waits as the tracer does and serves requests
+     from the window.  Goals are identified by their path.  A request from
+     a model can use the same queue.
   4. **Diagnosis**: verdicts, question line, answers and going from proof
      to search.
   5. **Results in the source**, *Trace this goal* and *Record this goal*.
