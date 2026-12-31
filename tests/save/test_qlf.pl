@@ -111,6 +111,36 @@ test(b_integer,
              [body(_)],
              Expected, Found),
     debug(qlf(result), '~q~n~q', [Expected, Found]).
+
+% A short read must return to the caller, not terminate Prolog. Exercise
+% the stream reader directly, independently of the file loader's policy.
+test(short_read,
+     [ forall(member(Part, [atom, string, terminator])),
+       setup((tmp_file(qlf_short, Base),
+              file_name_extension(Base, pl, Pl),
+              file_name_extension(Base, qlf, Qlf))),
+       cleanup((unload_file(Pl), remove_files([Pl,Qlf])))
+     ]) :-
+    write_source(Pl, ":- module(qlf_short, []).\n\c
+                      p(short_read_atom_marker).\n\c
+                      q(\"short_read_string_marker\").\n"),
+    qcompile(Pl, [imports([])]),
+    unload_file(Pl),
+    read_file_to_codes(Qlf, Bytes, [type(binary)]),
+    (   Part == terminator
+    ->  once(append(Prefix, [0'X,_,_,_,_,0,0,0,1], Bytes))
+    ;   ( Part == atom -> S = "atom_marker" ; S = "string_marker" ),
+        string_codes(S, Match),
+        append(Match, _, Tail),
+        once(append(Prefix, Tail, Bytes))
+    ),
+    setup_call_cleanup(open(Qlf, write, Out, [type(binary)]),
+                       maplist(put_byte(Out), Prefix), close(Out)),
+    setup_call_cleanup(open(Qlf, read, In, [type(binary)]),
+                       catch('$qlf_load'(test_qlf:In, _), E, true), close(In)),
+    nonvar(E), E = error(qlf_format_error(_,_),_),
+    \+ '$source_file_property'(Pl, reloading, true).
+
 test(expr,
      [ Found =@= Expected,
        setup(test_files(integers, Prolog, Qlf)),
