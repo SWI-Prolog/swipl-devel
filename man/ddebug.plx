@@ -225,7 +225,9 @@ The window shows a tree of goals, the source of the clause that was used to
 prove the selected goal and the variables of this clause.  Click a goal to
 select it or use the arrow keys.  The icon tells whether the goal is true,
 false, undefined (see \secref{WFS}) or raised an exception.  The icon of
-goals for tabled predicates looks like a table.  The buttons tell their key.  The key
+goals for tabled predicates looks like a table.  Goals are coloured as in
+PceEmacs, with the name of the predicate in bold.  The module is not shown.
+Hover a goal to see it with its module.  The buttons tell their key.  The key
 \const{n} asks for the next answer and, if there are no more answers, shows
 all calls.  As in ddebug/1, \const{s} shows all calls made by the selected goal,
 also if these are not part of the proof.  This adds a node \textsf{All calls} to the
@@ -234,7 +236,8 @@ being shown.  This window only allows for browsing the goals.  Use ddebug/1
 to find a bug by judging goals.
 
 Type in the field above the goals or use \const{/} to filter the goals.  This
-shows the goals that match, in bold, and the goals that called them.  The text
+highlights the text in the goals that match and also shows the goals that
+called them.  The text
 is compared as the command \const{/} of ddebug/1 does.  Return goes back to
 the goals, keeping the filter, and Escape removes it.  Use \textsf{Filter
 below this goal} from the popup menu of a goal to search only the goals below
