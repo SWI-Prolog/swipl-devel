@@ -2392,7 +2392,10 @@ load_files(Module:Files, Options) :-
 '$load_file_list'([File|Rest], Module, Options) :-
     E = error(_,_),
     catch('$load_one_file'(File, Module, Options), E,
-	  '$print_message'(error, E)),
+	  (   E = error(qlf_format_error(_,_),_)
+	  ->  throw(E)
+	  ;   '$print_message'(error, E)
+	  )),
     '$load_file_list'(Rest, Module, Options).
 
 
@@ -3035,11 +3038,16 @@ load_files(Module:Files, Options) :-
     ).
 
 '$do_load_file_2'(File, FullFile, Absolute, Module, Action, Options) :-
+    setup_call_cleanup(
+        '$setup_load'(ScopedFlags, OldSandBoxed, OldVerbose, OldAutoLevel,
+                      OldXRef, Options),
+        '$load_file_scoped'(File, FullFile, Absolute, Module, Action, Options),
+        '$restore_load'(ScopedFlags, OldSandBoxed, OldVerbose, OldAutoLevel,
+                        OldXRef)).
+
+'$load_file_scoped'(File, FullFile, Absolute, Module, Action, Options) :-
     '$source_file_property'(FullFile, number_of_clauses, OldClauses),
     statistics(cputime, OldTime),
-
-    '$setup_load'(ScopedFlags, OldSandBoxed, OldVerbose, OldAutoLevel, OldXRef,
-		  Options),
 
     '$compilation_level'(Level),
     '$load_msg_level'(load_file, Level, StartMsgLevel, DoneMsgLevel),
@@ -3062,12 +3070,9 @@ load_files(Module:Files, Options) :-
     ->  true
     ;   Input == source,
 	file_name_extension(_, Ext, Absolute),
-	(   user:prolog_file_type(Ext, qlf),
-	    E = error(_,_),
-	    catch('$qload_file'(Absolute, Module, Action, LM, Options),
-		  E,
-		  print_message(warning, E))
-	->  true
+	% A rejected QLF is neither a successful load nor Prolog text.
+	(   user:prolog_file_type(Ext, qlf)
+	->  '$load_qlf_file'(FullFile, Absolute, Module, Action, LM, Options)
 	;   '$consult_file'(Absolute, Module, Action, LM, Options)
 	)
     ->  true
@@ -3088,9 +3093,27 @@ load_files(Module:Files, Options) :-
 				    Action,
 				    LM,
 				    TimeUsed,
-				    ClausesCreated))),
+				    ClausesCreated))).
 
-    '$restore_load'(ScopedFlags, OldSandBoxed, OldVerbose, OldAutoLevel, OldXRef).
+% A failed initial load can already have installed clauses and registered
+% its source. Do not leave if(not_loaded) pointing at that partial load.
+% A failed reconsult must not unload a previously loaded source.
+'$load_qlf_file'(FullFile, Absolute, Module, Action, LM, Options) :-
+    (   '$source_file_property'(FullFile, loaded, _),
+        '$time_source_file'(FullFile, Time, _),
+        float(Time)
+    ->  '$qload_file'(Absolute, Module, Action, LM, Options)
+    ;   setup_call_catcher_cleanup(
+            true,
+            once('$qload_file'(Absolute, Module, Action, LM, Options)),
+            Result,
+            (   Result == exit
+            ->  true
+            ;   '$time_source_file'(FullFile, Loaded, user), float(Loaded)
+            ->  unload_file(FullFile)
+            ;   '$clear_source_admin'(FullFile)
+            ))
+    ).
 
 '$setup_load'(ScopedFlags, OldSandBoxed, OldVerbose, OldAutoLevel, OldXRef,
 	      Options) :-
@@ -3447,8 +3470,12 @@ load_files(Module:Files, Options) :-
 
 '$admin_file'(QlfFile, PlFile) :-
     file_name_extension(_, qlf, QlfFile),
-    '$qlf_module'(QlfFile, Info),
-    get_dict(file, Info, PlFile),
+    (   '$qlf_module'(QlfFile, Info)
+    ->  get_dict(file, Info, PlFile)
+    ;   % Plain (non-module) QLFs have a source record too.
+        '$qlf_sources'(QlfFile, Sources),
+        memberchk(source(PlFile,_), Sources)
+    ),
     !.
 '$admin_file'(File, File).
 

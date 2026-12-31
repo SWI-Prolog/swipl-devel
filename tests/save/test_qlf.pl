@@ -429,6 +429,38 @@ test(a_file_that_is_no_qlf_file_is_out_of_date,
     write_source(Qlf, "not a qlf file\n"),
     '$qlf_out_of_date'(Pl, Qlf, Why).
 
+test(load_list_incompatible,
+     [ setup(compiled_file(Pl, Qlf)),
+       cleanup(remove_files([Pl,Qlf])),
+       error(qlf_format_error(_,_))
+     ]) :-
+    change_vm_signature(Qlf),
+    load_files([Qlf], [imports([])]).
+
+test(stream_error_restores_flags,
+     [ setup((compiled_file(Pl, Qlf), current_prolog_flag(optimise, Old))),
+       cleanup((set_prolog_flag(optimise, Old), unload_file(Pl), remove_files([Pl,Qlf])))
+     ]) :-
+    change_vm_signature(Qlf),
+    ( Old == true -> New = false ; New = true ),
+    setup_call_cleanup(
+        open(Qlf, read, In, [type(binary)]),
+        catch(load_files(test_qlf:Pl, [stream(In),format(qlf),optimise(New)]), E, true),
+        close(In)),
+    nonvar(E), E = error(qlf_format_error(_,_),_),
+    current_prolog_flag(optimise, Old).
+
+test(rejected_qlf_can_be_retried,
+     [ setup(compiled_file(Pl, Qlf)),
+       cleanup((unload_file(Pl), remove_files([Pl,Qlf])))
+     ]) :-
+    catch(load_files(test_qlf:Qlf, [must_be_module(true)]), E, true),
+    nonvar(E), E = error(domain_error(module_file,_),_),
+    \+ current_stream(Qlf, read, _),
+    \+ current_predicate(test_qlf:answer/1),
+    load_files(test_qlf:Qlf, [if(not_loaded)]),
+    findall(X, test_qlf:answer(X), [42]).
+
 %       An out-of-date .qlf file is recompiled when loaded, but not in
 %       system mode: the .qlf file would record the predicates as system
 %       predicates, also for later loads in user mode.  This happened
