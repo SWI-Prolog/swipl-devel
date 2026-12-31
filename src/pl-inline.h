@@ -776,10 +776,16 @@ visibleClause(DECL_LD Clause cl, gen_t gen)
   MEMORY_ACQUIRE();
   e = cl->generation.erased;
 
-  if ( unlikely(e == LD->reload.generation) )
-    return false;
-  if ( unlikely(c == LD->reload.generation) )
-    return true;
+  if ( unlikely(LD->reload.generation != GEN_INVALID) )
+  { if ( e == LD->reload.generation )
+      return false;
+    if ( c == LD->reload.generation )
+      return true;
+    /* A transactional reconsult must not change the shared generations
+       of clauses it may yet keep. See startReconsultFile(). */
+    if ( LD->reload.pending && lookupHTablePP(LD->reload.pending, cl) )
+      return false;
+  }
 
   if ( c <= gen && e > gen )
     return true;

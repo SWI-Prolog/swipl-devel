@@ -193,6 +193,88 @@ test(keep_after_assert, N == 4) :-
     forall(member(P, Ps), assertz(keep_after_call:p(P))),
     reload(keep_after_call, 1),
     aggregate_all(count, keep_after_call:p(_), N).
+test(snapshot_unchanged) :-
+    reload(snapshot_reload, 1),
+    findall(X-Ref, clause(snapshot_reload:p(X), true, Ref), Before),
+    snapshot((reload(snapshot_reload, 1),
+              findall(X-Ref, clause(snapshot_reload:p(X), true, Ref), Inside))),
+    garbage_collect_clauses,
+    findall(X-Ref, clause(snapshot_reload:p(X), true, Ref), After),
+    assertion(Inside == Before),
+    assertion(After == Before).
+test(snapshot_changed, [cleanup(nb_delete(snapshot_reload))]) :-
+    reload(snapshot_reload, 1),
+    module_property(snapshot_reload, file(File)),
+    clause(snapshot_reload:p(c), true, Ref),
+    clause_property(Ref, line_count(Line)),
+    snapshot((reload(snapshot_reload, 2),
+              findall(X, snapshot_reload:p(X), Inside),
+              findall(X, snapshot_reload:q(X), Empty),
+              '$source_file_property'(File, number_of_clauses, Count))),
+    nb_getval(snapshot_reload, During),
+    assertion(During == [a]),                   % directive during the reload
+    assertion(Inside == [a,new,c]),
+    assertion(Empty == []),
+    assertion(Count == 3),
+    assertion('$source_file_property'(File, number_of_clauses, 4)),
+    assertion(clause_property(Ref, line_count(Line))),
+    findall(X, snapshot_reload:p(X), After),
+    assertion(After == [a,b,c]),
+    assertion(snapshot_reload:q(old)).
+test(snapshot_removed_predicate) :-
+    reload(snapshot_reload, 1),
+    snapshot((reload(snapshot_reload, 3),
+              findall(X, snapshot_reload:p(X), Inside),
+              findall(X, snapshot_reload:q(X), Removed))),
+    assertion(Inside == [other]),
+    assertion(Removed == []),
+    assertion(snapshot_reload:q(old)),
+    findall(X, snapshot_reload:p(X), After),
+    assertion(After == [a,b,c]).
+test(transaction_reload, [cleanup(nb_delete(snapshot_reload))]) :-
+    reload(snapshot_reload, 1),
+    \+ transaction((reload(snapshot_reload, 2), fail)),
+    findall(X, snapshot_reload:p(X), Original),
+    assertion(Original == [a,b,c]),
+    transaction((reload(snapshot_reload, 2),
+                 findall(X, snapshot_reload:p(X), Inside))),
+    findall(X, snapshot_reload:p(X), Committed),
+    assertion(Inside == [a,new,c]),
+    assertion(Committed == Inside),
+    assertion(\+ snapshot_reload:q(_)).
+test(nested_snapshot_reload, [cleanup(nb_delete(snapshot_reload))]) :-
+    reload(snapshot_reload, 1),
+    snapshot((asserta(snapshot_reload:p(first)),
+              assertz(snapshot_reload:p(last)),
+              reload(snapshot_reload, 2),
+              snapshot((reload(snapshot_reload, 1),
+                        findall(X, snapshot_reload:p(X), Nested))),
+              findall(X, snapshot_reload:p(X), Outer))),
+    assertion(Nested == [first,a,b,c,last]),
+    assertion(Outer == [first,a,new,c,last]),
+    findall(X, snapshot_reload:p(X), After),
+    assertion(After == [a,b,c]).
+test(snapshot_reload_exception) :-
+    reload(snapshot_reload, 1),
+    catch(snapshot((asserta(snapshot_reload:p(first)),
+                    assertz(snapshot_reload:p(last)),
+                    reload(snapshot_reload, 4),
+                    findall(X, snapshot_reload:p(X), L),
+                    throw(seen(L)))),
+          seen(Inside), true),
+    assertion(Inside == [first,a,b,c,d,last]),
+    findall(X, snapshot_reload:p(X), After),
+    assertion(After == [a,b,c]).
+test(snapshot_reload_isolation, [condition(current_prolog_flag(threads,true))]) :-
+    reload(snapshot_reload, 1),
+    snapshot((reload(snapshot_reload, 3),
+              thread_create(( garbage_collect_clauses,
+                              findall(X, snapshot_reload:p(X), Rows),
+                              snapshot_reload:q(old),
+                              thread_exit(Rows)
+                            ), Id, []),
+              thread_join(Id, Seen))),
+    assertion(Seen == exited([a,b,c])).
 test(del_det) :-                                % dynamic remains
     reload(del_det, 1),
     reload(del_det, 2),
