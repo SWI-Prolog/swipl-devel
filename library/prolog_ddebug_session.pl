@@ -52,6 +52,7 @@
             dd_find/3,                  % +Term, +Session, -Hits
             dd_filter/4,                % +Term, +Session, -Dict, +Options
             dd_text_matches/2,          % +Text, +String
+            dd_tabled/4,                % +Session0, -Session, -Dict, +Options
             dd_question/2,              % +Node, -Question
             dd_named_bindings/2,        % +Node, -Bindings
             dd_describe/3,              % +Session, -Dict, +Options
@@ -89,8 +90,9 @@ of the clause.
 
 :- autoload(library(apply), [exclude/3, include/3, maplist/3, foldl/4]).
 :- autoload(library(error), [must_be/2, existence_error/2]).
-:- autoload(library(lists), [last/2, member/2, nth1/3, reverse/2, append/3]).
-:- autoload(library(solution_sequences), [limit/2]).
+:- autoload(library(lists),
+            [ last/2, member/2, nth1/3, reverse/2, append/3, append/2 ]).
+:- autoload(library(solution_sequences), [distinct/2, limit/2]).
 :- autoload(library(option), [option/2, option/3, select_option/4]).
 :- autoload(library(pairs), [pairs_keys/2]).
 :- autoload(library(prolog_diagnose),
@@ -117,6 +119,11 @@ of the clause.
 %       List of at(Step, Node, Index, Count), the current node first
 %     - children
 %       Children of the current node
+%     - opened
+%       See opened/4
+%     - tables
+%       List of Goal-Path for the tables that are open in the tree of
+%       dd_tabled/4.
 %     - judged
 %       List of judged(Key, Verdict, Reason), last one first.  Verdict is
 %       normalised, see dd_normal_verdict/3
@@ -135,7 +142,8 @@ dd_session(Node, Options0, Session) :-
         Options = [tables(Tables)|Options0]
     ),
     go([at(top,Node,1,1)],
-       #{ path:[], children:[], judged:[], opened:[], options:Options },
+       #{ path:[], children:[], judged:[], opened:[], tables:[],
+          options:Options },
        Session).
 
 %!  dd_current(+Session, -Node) is det.
@@ -786,6 +794,301 @@ describe_steps([At|T], S, [Dict|Goals], Tail, Options) :-
     ;   Dict = Dict0.put(path, Path)
     ),
     describe_steps(T, S, Goals, Tail, Options).
+
+%!  dd_tabled(+Session0, -Session, -Dict, +Options) is det.
+%
+%   Get the tree of _tabled_ goals, leaving out the goals between them. The
+%   root of this tree is the first node.  A tabled goal is _open_ if we know
+%   the goals below it.  This opens the root and the tabled goals on the path
+%   to the current node, unless they are open already.  Session has the same
+%   current node as Session0 and remembers which goals are open. Dict has
+%   these keys:
+%
+%     - goals
+%       Goals below the nodes in `opened` and the tabled goals on the path
+%       to the current node.  This is a list of dicts as `children` of
+%       dd_describe/3, with these additional keys.  Goals are before the
+%       goals below them.
+%       - path, parent
+%         Path of the goal and the goal above it in the tree.
+%       - negated
+%         `true` if the goal above it depends on the negation of this goal.
+%       - seen
+%         Path of a variant of this goal that is open.  Such goals are not
+%         opened, unless this is on the path to the current node.
+%     - opened
+%       Paths of the nodes that have been opened.
+%     - more
+%       `true` if there are more goals than allowed by max_goals(Count).
+%
+%   Options are the options of dd_describe/3 and
+%
+%     - open(+Which)
+%       Also open other goals, nearest to the root first.  Which is one of
+%       `path` (default, do not open other goals), `undefined` or `all`.
+%     - undefined(+Boolean)
+%       If `true`, only include goals that are undefined or have undefined
+%       answers.  Default is `false`.
+%     - reset(+Boolean)
+%       If `true`, forget which goals are open.  Default is `false`.
+%     - max_goals(+Count)
+%       Do not open more goals if `goals` has this length.  Default is 500.
+%
+%   Opening a tabled goal uses its clauses and the completed tables.  See
+%   proof_open/3.
+
+dd_tabled(S0, S, Dict, Options) :-
+    (   option(reset(true), Options)
+    ->  S1 = S0.put(tables, [])
+    ;   S1 = S0
+    ),
+    option(max_goals(Max), Options, 500),
+    option(open(Which), Options, path),
+    reverse(S0.path, [Top|Down]),
+    (   Which == undefined
+    ->  open_path([], [Top], top, S1, S2, Items0, [], Options),
+        count_goals(Items0, 0, Count0),
+        open_items(Items0, [], Count0, Max, S2, S3, Goals0, More0, Options)
+    ;   S3 = S1,
+        Goals0 = [],
+        More0 = false
+    ),
+    open_path(Down, [Top], top, S3, S4, Items, [], Options),
+    count_goals(Items, 0, Count1),
+    open_items(Items, [], Count1, Max, S4, S5, Goals1, More1, Options),
+    append(Goals0, Goals1, Goals2),
+    findall(Goal, distinct(Path, goal_path(Goals2, Goal, Path)), Goals),
+    findall(Path, ( member(_-Path, S5.tables),
+                    \+ memberchk(_-Path, S1.tables)
+                  ), Opened0),
+    reverse(Opened0, Opened),
+    (   memberchk(true, [More0,More1])
+    ->  More = true
+    ;   More = false
+    ),
+    S = S0.put(#{opened:S5.opened, tables:S5.tables}),
+    Dict = #{goals:Goals, opened:Opened, more:More}.
+
+goal_path(Goals, Goal, Path) :-
+    member(Goal, Goals),
+    Path = Goal.path.
+
+%   open_path(+Down, +At, +Path, +S0, -S, -Items, ?Tail, +Options)
+%
+%   Open the node At and the tabled goals that are below it on the path to
+%   the current node.  Items is a list of dicts for goals and open(At,Path)
+%   for goals that must be opened.  The latter is used to do the work
+%   breadth first.  We only do this for goals below the current node.
+
+open_path(Down, At, Path, S0, S, Items, Tail, Options) :-
+    next_on_path(Down, At, Below, Next),
+    (   Next = [at(_,Node1,_,_)|_],
+        in_tree(Node1, S0, Options)
+    ->  open_node(At, Path, S0, S1, Items, [Dict|Tail1],
+                  [open(path)|Options]),
+        path_id(Next, [], NextPath),
+        table_dict(Next, NextPath, Path, false, S1, Dict, Options),
+        open_path(Below, Next, NextPath, S1, S, Tail1, Tail, Options)
+    ;   open_node(At, Path, S0, S, Items, Tail, Options)
+    ).
+
+open_node(_, Path, S0, S, Items, Tail, _),
+    memberchk(_-Path, S0.tables) =>
+    S = S0,
+    Items = Tail.
+open_node(At, Path, S0, S, Items, Tail, Options) =>
+    At = [at(_,Node,_,_)|_],
+    dd_goal(Node, Goal),
+    claim(Goal, Path, S0, S1),
+    open_table(At, Path, S1, S, Items, Tail, Options).
+
+next_on_path([], _, [], []).
+next_on_path([H|T], At0, Down, Next) :-
+    At = [H|At0],
+    H = at(_,Node,_,_),
+    (   is_tabled(Node)
+    ->  Down = T,
+        Next = At
+    ;   next_on_path(T, At, Down, Next)
+    ).
+
+in_tree(Node, S, Options) :-
+    (   option(undefined(true), Options)
+    ->  child_dict(S, 0, Node, Dict, Options),
+        undefined_dict(Dict)
+    ;   true
+    ).
+
+undefined_dict(Dict) :-
+    (   get_dict(undefined, Dict, true)
+    ->  true
+    ;   get_dict(undefined_count, Dict, _)
+    ).
+
+claim(Goal, Path, S0, S) :-
+    S = S0.put(tables, [Goal-Path|S0.tables]).
+
+%   Path is the first node for Goal that was opened.  Tables has the last
+%   one first.
+
+claimed([Goal1-Path1|T], Goal, Path) :-
+    (   claimed(T, Goal, Path0)
+    ->  Path = Path0
+    ;   Goal1 =@= Goal,
+        Path = Path1
+    ).
+
+%   Breadth first: Items are handled before Later, a reversed list of
+%   lists.
+
+open_items([], Later, Count, Max, S0, S, Goals, More, Options) =>
+    (   Later == []
+    ->  S = S0,
+        Goals = [],
+        More = false
+    ;   reverse(Later, Lists),
+        append(Lists, Items),
+        open_items(Items, [], Count, Max, S0, S, Goals, More, Options)
+    ).
+open_items([open(_,Path)|T], Later, Count, Max, S0, S, Goals, More, _),
+    Count >= Max =>
+    More = true,
+    unclaim([open(-,Path)|T], S0, S1),
+    foldl(unclaim, Later, S1, S),
+    phrase(goal_dicts(Later, T), Goals).
+open_items([open(At,Path)|T], Later, Count, Max, S0, S, Goals, More, Options) =>
+    open_table(At, Path, S0, S1, Items, [], Options),
+    count_goals(Items, Count, Count1),
+    open_items(T, [Items|Later], Count1, Max, S1, S, Goals, More, Options).
+open_items([Dict|T], Later, Count, Max, S0, S, Goals, More, Options) =>
+    Goals = [Dict|Goals1],
+    open_items(T, Later, Count, Max, S0, S, Goals1, More, Options).
+
+count_goals(Items, Count0, Count) :-
+    include(is_dict, Items, Goals),
+    length(Goals, New),
+    Count is Count0+New.
+
+unclaim(Items, S0, S) :-
+    findall(Path, member(open(_,Path), Items), Paths),
+    exclude(is_table(Paths), S0.tables, Tables),
+    S = S0.put(tables, Tables).
+
+is_table(Paths, _-Path) :-
+    memberchk(Path, Paths).
+
+goal_dicts(Later, Items) -->
+    { reverse(Later, Lists),
+      append([Items|Lists], All),
+      include(is_dict, All, Dicts)
+    },
+    Dicts.
+
+%   open_table(+At, +Path, +S0, -S, -Items, ?Tail, +Options) is det.
+%
+%   Items is the list of dicts for the tabled goals nearest to the node At.
+%   A dict is followed by open(At,Path) if the goal must be opened.
+
+open_table(At, Path, S0, S, Items, Tail, Options) :-
+    go(At, S0, S1),
+    phrase(nearest(S1.children, S1.path, false, S1, S2), Nearest0),
+    nearest_items(Nearest0, [], Path, S2, S, Items, Tail, Options).
+
+%   nearest(+Children, +At, +Negated, +S0, -S)// is det.
+%
+%   Produce the tabled goals nearest to At as nearest(At, Node, Negated).
+
+nearest(Children, At, Negated, S0, S) -->
+    { length(Children, Count) },
+    nearest(Children, 1, Count, At, Negated, S0, S).
+
+nearest([], _, _, _, _, S, S) -->
+    [].
+nearest([Node|T], I, Count, At0, Negated, S0, S) -->
+    { At = [at(I,Node,I,Count)|At0],
+      I2 is I+1
+    },
+    (   { is_tabled(Node) }
+    ->  [nearest(At, Node, Negated)],
+        { S1 = S0 }
+    ;   { below(At, Node, Children, Negated1, S0, S0a) },
+        nearest(Children, At, Negated1, S0a, S1)
+    ),
+    nearest(T, I2, Count, At0, Negated, S1, S).
+
+%   We must open a tabled negation to find its goal.
+
+below(At, Node, Children, Negated, S0, S) :-
+    dd_goal(Node, _:Goal),
+    negation(Goal, How),
+    !,
+    Negated = true,
+    (   How == tabled
+    ->  go(At, S0, S),
+        Children = S.children
+    ;   S = S0,
+        dd_children(Node, Children, [expand(false)])
+    ).
+below(_, Node, Children, false, S, S) :-
+    dd_children(Node, Children, [expand(false)]).
+
+negation(Goal, _), var(Goal) => fail.
+negation(tnot(_), How) => How = tabled.
+negation(not_exists(_), How) => How = tabled.
+negation(\+(_), How) => How = plain.
+negation(_, _) => fail.
+
+is_tabled(Node) :-
+    child_description(tabled, -, Node, true, []),
+    !.
+
+%   Show the same goal only once below some goal, e.g., if several clauses
+%   call it.
+
+nearest_items([], _, _, S0, S, Items, Tail, _) =>
+    S = S0,
+    Items = Tail.
+nearest_items([nearest(_,Node,Negated)|T], Done, Parent, S0, S, Items, Tail,
+              Options),
+    dd_goal(Node, Goal),
+    member(Goal1-Negated, Done), Goal1 =@= Goal =>
+    nearest_items(T, Done, Parent, S0, S, Items, Tail, Options).
+nearest_items([nearest(At,Node,Negated)|T], Done, Parent, S0, S, Items, Tail,
+              Options) =>
+    dd_goal(Node, Goal),
+    path_id(At, [], Path),
+    table_dict(At, Path, Parent, Negated, S0, Dict, Options),
+    (   option(undefined(true), Options),
+        \+ undefined_dict(Dict)
+    ->  Items = Items1,
+        S1 = S0
+    ;   \+ get_dict(seen, Dict, _),
+        option(open(Which), Options, path),
+        must_open(Which, Dict)
+    ->  Items = [Dict,open(At,Path)|Items1],
+        claim(Goal, Path, S0, S1)
+    ;   Items = [Dict|Items1],
+        S1 = S0
+    ),
+    nearest_items(T, [Goal-Negated|Done], Parent, S1, S, Items1, Tail, Options).
+
+must_open(path, _) => fail.
+must_open(all, _) => true.
+must_open(undefined, Dict) => undefined_dict(Dict).
+
+table_dict([at(Step,Node,_,_)|_], Path, Parent, Negated, S, Dict, Options) :-
+    child_dict(S, Step, Node, Dict0, Options),
+    dd_goal(Node, Goal),
+    findall(Key-Value,
+            (   Key = negated,
+                Negated == true,
+                Value = true
+            ;   Key = seen,
+                claimed(S.tables, Goal, Value),
+                Value \== Path
+            ), Pairs),
+    dict_pairs(Extra, #, [path-Path,parent-Parent|Pairs]),
+    Dict = Dict0.put(Extra).
 
 %!  dd_text_matches(+Text, +String) is semidet.
 %

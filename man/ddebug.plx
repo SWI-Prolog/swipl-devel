@@ -244,6 +244,15 @@ the calls made by this goal, such as goals that failed or were called by a
 failure driven loop.  Likewise, the goals called by a tabled goal are searched
 after going to this goal.
 
+For programs that use tabling, \const{T} shows only the tabled goals.  Goals
+between these are hidden.  If a goal depends on the negation of a tabled goal,
+this goal is shown as \textsf{not} \arg{Goal} and the icon tells whether the
+negation is true.  Each table is opened only once.  Other goals for the same
+table are marked \textsf{seen}; click them to go to the open one.  \const{U}
+shows only the tabled goals that are undefined, which shows the loops through
+negation.  Use the same key again to show all goals.  The filter can be combined
+with both.  It opens tables to find goals, up to a limit.
+
 If a goal or one of its answers is undefined, \const{r} or \textsf{Residual
 program} from the popup menu of the goal shows its residual program, i.e.,
 the clauses for the tabled goals that make it undefined.  See

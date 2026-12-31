@@ -414,6 +414,19 @@ tb_proof(Goal, Node) :-
     once(record_proof(Goal, Root)),
     dd_start(Root, Node).
 
+%   Goals is a list Path-Parent-Properties
+
+tb_tree(Node, Options, Dict, Goals) :-
+    dd_session(Node, [], S),
+    dd_tabled(S, _, Dict, Options),
+    findall(Path-Parent-Properties,
+            ( member(G, Dict.goals),
+              _{path:Path, parent:Parent} :< G,
+              findall(P, ( P = negated, get_dict(negated, G, true)
+                         ; get_dict(seen, G, Seen), P = seen(Seen)
+                         ), Properties)
+            ), Goals).
+
 tb_first(S0, Goals0, Goals) :-
     dd_current(S0, Node),
     dd_goal(Node, _:Goal),
@@ -535,6 +548,47 @@ test(filter_opened, [P1,P2] == [[],['2','2.1','2.1.1']]) :-
     dd_move(top, S2, S3),
     dd_filter(text("tb_move("), S3, D2, []),
     findall(P, (member(G,D2.goals),P=G.path), P2).
+test(tabled, L == [ '2.1'-top-[negated] ]) :-
+    tb_proof(tb_no_win(1), Node),
+    tb_tree(Node, [], _, L).
+test(tabled_undefined, L == [ '2.1'-top-[negated],
+                              '2.1.2.1'-'2.1'-[negated],
+                              '2.1.2.1.2.1'-'2.1.2.1'-[negated,seen('2.1')]
+                            ]) :-
+    tb_proof(tb_no_win(1), Node),
+    tb_tree(Node, [undefined(true),open(undefined)], _, L).
+test(tabled_none_undefined, L-Opened == []-[top]) :-
+    tb_proof(tb_path(1,2), Node),
+    tb_tree(Node, [undefined(true),open(undefined)], Dict, L),
+    Opened = Dict.opened.
+test(tabled_once, true) :-              % no table is open twice
+    tb_proof(tb_no_win(1), Node),
+    dd_session(Node, [], S0),
+    dd_tabled(S0, S, Dict, [open(all)]),
+    findall(P, member(_-P, S.tables), Paths),
+    sort(Paths, Set),
+    msort(Dict.opened, Opened),
+    assertion(Set == Opened),
+    assertion(Dict.more == false),
+    forall(( member(G, Dict.goals), get_dict(seen, G, Seen) ),
+           assertion(memberchk(Seen, Set))).
+test(tabled_max, More-Count == true-1) :-
+    tb_proof(tb_no_win(1), Node),
+    tb_tree(Node, [open(all),max_goals(1)], Dict, L),
+    More = Dict.more,
+    length(L, Count).
+test(tabled_move, L1-L2 == ['2.1','2.1.2.1']-
+                           ['2.1','2.1.2.1','2.1.2.1.2.1']) :-
+    tb_proof(tb_no_win(1), Node),
+    dd_session(Node, [], S0),
+    dd_tabled(S0, S1, _, []),
+    dd_move(path('2.1'), S1, S2),
+    dd_tabled(S2, S3, D1, []),
+    dd_path(S3, '2.1'),
+    dd_move(path('2.1.2.1'), S3, S4),
+    dd_tabled(S4, _, D2, []),
+    findall(P, (member(G,D1.goals),P=G.path), L1),
+    findall(P, (member(G,D2.goals),P=G.path), L2).
 test(residual, Clauses == [ (tb_win(1):-tnot(tb_win(2))),
                             (tb_win(2):-tnot(tb_win(1)))
                           ]) :-
