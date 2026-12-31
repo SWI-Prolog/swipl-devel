@@ -436,6 +436,29 @@ test(a_dependency_the_hook_declares_is_recorded,
     Hash =\= 0,
     '$file_hash'(Dep, Hash).
 
+% Move the last dependency record past the signed 32-bit boundary.
+% Use a sparse hole after the end of the part, not a 2 GiB program.
+test(unsigned_source_mark,
+     [ condition((current_prolog_flag(unix,true), current_prolog_flag(address_bits,64))),
+       setup(compiled_with_dependency(Pl, Qlf, Dep)),
+       cleanup(remove_files([Pl, Qlf, Dep]))
+     ]) :-
+    '$qlf_sources'(Qlf, Original),
+    read_file_to_codes(Qlf, Bytes, [type(binary)]),
+    once(append(Body, [M1,M2,M3,M4,A,B,C,D,0,0,0,2], Bytes)),
+    Offset is (A<<24)+(B<<16)+(C<<8)+D,
+    length(Prefix, Offset),
+    append(Prefix, [0'D|Record], Body),
+    setup_call_cleanup(
+        open(Qlf, write, Out, [type(binary)]),
+        ( maplist(put_byte(Out), Prefix),
+          seek(Out, 0x80000000, bof, 0x80000000),
+          maplist(put_byte(Out), [0'D|Record]),
+          maplist(put_byte(Out), [M1,M2,M3,M4,128,0,0,0,0,0,0,2])
+        ),
+        close(Out)),
+    '$qlf_sources'(Qlf, Original).
+
 test(and_a_change_to_it_needs_a_rebuild,
      [ setup(compiled_with_dependency(Pl, Qlf, Dep)),
        cleanup(remove_files([Pl, Qlf, Dep]))
