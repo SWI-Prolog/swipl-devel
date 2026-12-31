@@ -241,7 +241,11 @@ clauses of the predicate.  Clauses whose head does not match the goal are
 grey.  If a clause matches but gave no answer, the last goal that was called is
 marked.  This is red if that goal failed.  It is marked as \emph{redo} if the
 goal succeeded, but something after it failed.  Clauses that gave an answer
-have their head marked.  The line above the source tells what is shown.
+have their head marked.  The values of the variables are shown behind the line
+where the variable first appears.  If a goal has no proof, this only shows the
+values from calling the predicate and of goals that were called once and have
+one answer.  In that case the results of the goals are also shown.  This text is
+not part of the source.  The line above the source tells what is shown.
 Click \textsf{Called from} or use \const{c} to see the goal in the clause that
 called it.  This is also shown if the predicate has no source, e.g., for
 built-in predicates.

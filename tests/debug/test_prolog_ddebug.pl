@@ -71,6 +71,11 @@ cl(1) :- !, c(1).
 cl(X) :- X > 1, c(X).
 cl(_).
 
+cl_bind(X, f(Y)) :- d(Y, Z), c(X), c(W), Z =:= W.
+cl_or(X) :- ( d(1, X) ; d(2, X) ), X > 5.
+d(1, 2).
+d(2, 3).
+
 cl2(a) :- c(1).
 cl2(b) :- c(1).
 cl2(_) :- c(1), c(3), c(1).
@@ -169,6 +174,10 @@ test(clauses, [ cleanup(abolish_all_tables),
     clauses(cl_undef(_), L).
 test(clauses, L =@= [failed(c(7),7)]) :-
     clauses(cl_dyn(7), L, [max_clauses(2)]).
+test(clause_bindings, B =@= ['X'=1,'Y'=2,'Z'=3,'W'=_]) :- % 2 answers for W
+    clause_bindings(cl_bind(1, f(2)), B).
+test(clause_bindings, B =@= ['X'=_]) :- % conflict
+    clause_bindings(cl_or(_), B).
 test(clauses, fail) :-
     clauses(atom_length(a, 2), _).
 
@@ -194,6 +203,19 @@ clauses(Goal, Status, Options) :-
     dd_children(Node, Children),
     dd_clauses(Node, Children, Clauses, Options),
     maplist(clause_status(Goal, Children), Clauses, Status).
+
+%   Bindings for the first clause of Goal, which must have no answers.
+
+clause_bindings(Goal, Bindings) :-
+    record_search(Goal, Root),
+    dd_children(Root, Calls),
+    member(Call, Calls),
+    find_call(Call, Goal, Node),
+    !,
+    dd_children(Node, Children),
+    assertion(dd_property(Node, answer_count(0))),
+    dd_clauses(Node, Children, [clause(Clause,_)|_], []),
+    dd_clause_bindings(Node, Children, Clause, Bindings).
 
 find_call(Node, Goal, Node) :-
     dd_goal(Node, _:Goal1),

@@ -48,6 +48,7 @@
             dd_call_locations/2,      % +Nodes, -Locations
             dd_property/2,            % +Node, ?Property
             dd_bindings/2,            % +Node, -Bindings
+            dd_clause_bindings/4,     % +Node, +Children, +Clause, -Bindings
             dd_residual_program/2,    % +Node, -Clauses
             dd_start/2,               % +Root, -Node
             dd_hides_goals/1,         % +Node
@@ -642,9 +643,7 @@ dd_start(Root, Node) :-
 
 dd_bindings(Node, Bindings) :-
     dd_clause(Node, Clause),
-    catch(clause_info(Clause, _File, _TermPos, _Offsets,
-                      [ head(Head0), body(Body), variable_names(Bindings0) ]),
-          error(_,_), fail),
+    clause_variables(Clause, Head0, Body, Bindings0),
     dd_goal(Node, _:Goal0),
     dd_children(Node, Children, [expand(false)]),
     findall(Path, child_position(Children, Clause, Path), Paths),
@@ -658,6 +657,56 @@ dd_bindings(Node, Bindings) :-
     maplist(unify_subgoal((Head0:-Body)), Paths, Goals),
     unifications(Body),
     exclude(is_void, Bindings0, Bindings).
+
+clause_variables(Clause, Head, Body, Bindings) :-
+    catch(clause_info(Clause, _File, _TermPos, _Offsets,
+                      [ head(Head), body(Body), variable_names(Bindings) ]),
+          error(_,_), fail).
+
+%!  dd_clause_bindings(+Node, +Children, +Clause, -Bindings:list) is semidet.
+%
+%   Node is of kind `call`, Children are its children and Clause is one of
+%   the clauses of dd_clauses/4.  Bindings is a list Name=Value as for
+%   dd_bindings/2.  The clause may be used for several answers and need not
+%   have succeeded.  Therefore, this only uses the head and the goals that
+%   were called once and have one answer.  If these are in conflict, e.g.,
+%   because they are in different branches, it only uses the head.  Values
+%   have no attributes.
+%
+%   Fails if the head does not match or the source is not accessible.
+
+dd_clause_bindings(Node, Children, Clause, Bindings) :-
+    clause_variables(Clause, Head0, Body, Bindings0),
+    dd_goal(Node, _:Goal0),
+    copy_term_nat(Goal0, Goal),
+    strip_module(Head0, _, Goal),
+    findall(Path-Child,
+            ( member(Child, Children),
+              called_from(Clause, Child, PC),
+              '$clause_term_position'(Clause, PC, Path),
+              Path = [_|_]
+            ), Called),
+    convlist(once_called(Called), Called, Answers),
+    pairs_keys_values(Answers, Paths, Goals),
+    ignore(maplist(unify_answer((Head0:-Body)), Paths, Goals)),
+    exclude(is_void, Bindings0, Bindings).
+
+%   Child is the only call of the goal at Path and has one answer.  Note
+%   that a goal may have more than one PC.
+
+once_called(Called, Path-Child, Path-Goal) :-
+    findall(x, member(Path-_, Called), [_]),
+    search_property(Child, answer_count(1)),
+    search_answers(Child, [Answer]),
+    dd_goal(Answer, Goal0),
+    copy_term_nat(Goal0, Goal).
+
+unify_answer(ClauseTerm, Path, _:Goal) :-
+    subterm(Path, ClauseTerm, Sub),
+    (   var(Sub)
+    ->  true
+    ;   strip_module(Sub, _, Goal)
+    ).
 
 %   `_Name` is normally not a variable of the compiled clause.
 

@@ -48,8 +48,8 @@ line that asks the question.
     Implemented: the clause of a proof.  For a call, the predicate, where
     `dd_clauses/4` tells what happened to each clause.  `c` switches to the
     call and back.  Not yet: marking all goals of the clause and clicking them.
-    Next: show the bindings behind the lines.  This needs an editor that can
-    draw text that is not in the buffer.
+    The bindings and, for calls, the results of the goals are behind the lines,
+    using the xpce class `annotation_fragment`.
   - **Bindings** shows the variables of the clause.  For a call from a
     search, there is a choice list for the answers.
   - **Question line**: the text of the terminal version, and the bug if we
