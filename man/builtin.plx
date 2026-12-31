@@ -343,6 +343,11 @@ reexport/2	& \const{not_loaded} & \const{true}  & specified \\
     \label{tab:loadpreds}
 \end{table}
 
+Note that, except for consult/1, these predicates do \emph{not} reload a
+file that was modified after it was loaded.  Use make/0 to reload all
+modified files or load_files/2 with the option \term{if}{changed} to load
+a specific file if it is not loaded or was modified.
+
 \begin{description}
     \predicate{load_files}{1}{:Files}
 Equivalent to \term{load_files}{Files, []}.  Same as consult/1,
@@ -547,7 +552,10 @@ If the file is not already loaded, this is equivalent to consult/1.
 Otherwise, if the file defines a module, import all public predicates.
 Finally, if the file is already loaded, is not a module file, and the
 context module is not the global user module, ensure_loaded/1 will
-call consult/1.
+call consult/1.  A file that was modified after it was loaded is
+\emph{not} reloaded.  Some other Prolog systems, e.g., SICStus Prolog, do
+reload the file in this case.  See also make/0 and the \term{if}{changed}
+option of load_files/2.
 
 With this semantics, we hope to get as close as possible to the clear
 semantics without the presence of a module system.  Applications using
