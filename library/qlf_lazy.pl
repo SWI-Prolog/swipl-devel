@@ -180,6 +180,8 @@ key([I|Is], Head, [A|As]) :-
                  *       FILE GENERATIONS       *
                  *******************************/
 
+:- create_prolog_flag(qlf_page_cache_bytes, 134217728,
+                      [type(integer), keep(true)]).
 :- create_prolog_flag(qlf_max_open_files, 128,
                       [type(integer), keep(true)]).
 :- dynamic
@@ -286,7 +288,7 @@ check_region(MaxArity, region(PI,Kind,span(At,XR,N),End,Next,Plan), PI) :-
 % supervisor wait here until the whole generation is ready.
 attach(M, File, In, Context, Regions, Source) :-
     aggregate_all(sum(N), member(region(_,_,_,_,_,pages(_,N,_)), Regions), Total),
-    Bytes = 134217728,                    % 128 MiB per file
+    current_prolog_flag(qlf_page_cache_bytes, Bytes),
     new_lock(IO),
     maplist(region_lock(IO), Regions, Locks),
     exclude(==(IO), Locks, PageLocks),
@@ -452,9 +454,11 @@ promote_one(M, PI, Lock) :-
 targets(M, PI, Lock, Span, Count, Key, Modules, Lease) :-
     page_index(M, Lock, Span, Count, Index),
     !,
+    get_time(Start),
     trie_lookup(Index, Key, Spans),
     (   \+ length(Spans, Count),
-        maplist(ensure_page(M, PI, Lock, Index), Spans, Cached)
+        maplist(ensure_page(M, PI, Lock, Index, Spans), Spans, Cached),
+        within_budget(Index, Span, Start)
     ->  Modules = Cached,
         Lease = Index,
         trie_lookup(Index, readers, N),
@@ -464,6 +468,20 @@ targets(M, PI, Lock, Span, Count, Key, Modules, Lease) :-
         Modules = [M], Lease = native
     ).
 targets(M, _, _, _, _, _, [M], native). % promoted while waiting for the lock
+
+% Charge measured dispatch and page fault time, never time spent in
+% the caller or in downstream goals. Estimate a full decode using this
+% predicate's observed cost per row. No machine-specific conversion
+% between dispatches and serialized bytes is needed.
+within_budget(Index, span(_,_,Rows), Start) :-
+    get_time(End),
+    trie_lookup(Index, work, Previous),
+    trie_lookup(Index, decoded, decoded(N, Seconds)),
+    % Do not interpret a clock step or a scheduling pause as evidence
+    % that a single lookup cost more than all the pages read so far.
+    Spent is Previous+min(Seconds,max(0,End-Start)),
+    Spent*N < Seconds*Rows,
+    trie_update(Index, work, Spent).
 
 % Publish only a complete index. Missing keys fail without any I/O.
 page_index(_, Lock, _, _, Index) :-
@@ -484,6 +502,8 @@ page_index(M, Lock, Span, Count, Index) :-
         trie_new(Index),
         ( maplist(index_page(Index), Reverse),
           trie_insert(Index, readers, 0),
+          trie_insert(Index, work, 0),
+          trie_insert(Index, decoded, decoded(0,0)),
           trie_insert(Index, bytes, 0),
           trie_insert(Index, limit, Limit),
           assertz(postings(Lock, ready(Index)))
@@ -526,21 +546,28 @@ unpin(M, Lock, Index) :-
     ;   trie_update(Index, readers, N1)
     ).
 
-ensure_page(_, _, Lock, _, span(At,_,_), Private) :-
+ensure_page(_, _, Lock, _, _, span(At,_,_), Private) :-
     resident(Lock, At, Private, _),
     !.
-ensure_page(M, PI, Lock, Index, Span, Private) :-
+ensure_page(M, PI, Lock, Index, Wanted, Span, Private) :-
     mounted(M, _, _, lazy(In, IO), _),
-    Span = span(At, _, _),
+    Span = span(At, _, Rows),
     setup_call_catcher_cleanup(
         new_page(Private),
         ( dynamic(Private:PI),
           '$notransact'(Private:PI),
-          with_mutex(IO, '$qlf_load_page'(In, M, Private:PI, Span)),
+          with_mutex(IO,
+                     ( get_time(T0),
+                       '$qlf_load_page'(In, M, Private:PI, Span),
+                       get_time(T1)
+                     )),
           % size/1 also counts erased clauses from a previous use of a
           % slot until the next clause GC. Charge just the live program.
           module_property(Private, program_size(Bytes)),
-          reserve_space(Index, Bytes),
+          reserve_space(Lock, Index, Wanted, Bytes),
+          trie_lookup(Index, decoded, decoded(OldN,OldTime)),
+          N is OldN+Rows, Time is OldTime+max(0.000001,T1-T0),
+          trie_update(Index, decoded, decoded(N,Time)),
           assertz(resident(Lock, At, Private, Bytes))
         ), Result,
         ( Result == exit -> true ; release_page(Private) )).
@@ -566,14 +593,22 @@ release_page(Private) :-
     ;   asserta(idle_page(Private))
     ).
 
-% Do not grow the cache beyond its share of the file allowance.
-% When the next page cannot fit, use the ordinary predicate instead.
-reserve_space(Index, Bytes) :-
+% Evict the oldest unneeded page. If a choice point still pins the
+% cache, or a single request exceeds the budget, use native execution.
+reserve_space(Lock, Index, Wanted, Bytes) :-
     trie_lookup(Index, bytes, Used),
     trie_lookup(Index, limit, Limit),
     New is Used+Bytes,
-    New =< Limit,
-    trie_update(Index, bytes, New).
+    (   New =< Limit
+    ->  trie_update(Index, bytes, New)
+    ;   trie_lookup(Index, readers, 0),
+        once((resident(Lock, At, Private, Size), \+ memberchk(span(At,_,_), Wanted))),
+        once(retract(resident(Lock, At, Private, Size))),
+        release_page(Private),
+        Left is Used-Size,
+        trie_update(Index, bytes, Left),
+        reserve_space(Lock, Index, Wanted, Bytes)
+    ).
 
 materialize(M) :-
     check_installing(M),
@@ -628,7 +663,7 @@ publish(M, Ranges, Count) :-
 rollback(M, Ranges) :-
     forall(member(PI-_, Ranges), '$qlf_defer'(M:PI, rollback)).
 
-% A single sequential decode installs the predicate, while choice
+% A single sequential decode also works after eviction, while choice
 % points in the old private modules continue to see their original rows.
 install_range(M, In, PI-Span) :-
     '$qlf_load_page'(In, M, M:PI, Span).

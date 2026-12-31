@@ -241,6 +241,18 @@ test(scan_one_predicate, [setup(mixed_fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
     assertion(\+ predicate_property(qlf_mixed:walk(_,_), wrapped(_))),
     assertion(source_file_property(Pl,number_of_clauses(EagerCount))).
 
+test(hot_key, [setup(mixed_fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
+    load_files(F, [loading(lazy),imports([])]),
+    once(qlf_mixed:data(5,_)),
+    qlf_statistics(qlf_mixed, Cold),
+    assertion(Cold.loaded_pages == 1),
+    forall(between(1,10000,_), once(qlf_mixed:data(5,_))),
+    qlf_statistics(qlf_mixed, Hot),
+    assertion(Hot.indexed == []),
+    assertion(Hot.predicates == Cold.predicates),
+    assertion(predicate_property(qlf_mixed:data(_,_), number_of_clauses(96))),
+    assertion(\+ predicate_property(qlf_mixed:data(_,_), wrapped(_))).
+
 test(snapshot_first_use, [setup(mixed_fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
     load_files(F, [loading(lazy),imports([])]),
     snapshot((qlf_mixed:compute(8,7), qlf_mixed:data(4,_))),
@@ -350,6 +362,66 @@ test(import_barrier,
     assertion(qlf_mixed:pairs_keys([a-1,b-2], [a,b])),
     qlf_mixed:suffix(Text),
     string_length(Text,8192).
+
+test(eviction, [setup(fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
+    current_prolog_flag(qlf_page_cache_bytes, Old),
+    setup_call_cleanup(
+        set_prolog_flag(qlf_page_cache_bytes, 310000),
+        lazy(F),
+        set_prolog_flag(qlf_page_cache_bytes, Old)),
+    forall(member(Id,[1,2100,4200,6300,1]),
+           ( once(qlf_book:lookup(Id,pair(one,shared_atom,Id))),
+             qlf_statistics(qlf_book, S),
+             assertion(S.mode == lazy),
+             assertion(S.cached_bytes > 0),
+             assertion(S.cached_bytes =< 310000)
+           )),
+    qlf_statistics(qlf_book, Evicted),
+    assertion(Evicted.loaded_pages < 4),
+    materialize_module(qlf_book),
+    qlf_statistics(qlf_book, Promoted),
+    assertion(Promoted.cached_bytes == 0),
+    aggregate_all(count, qlf_book:item(_,_,_), 65539).
+
+test(no_cache, [setup(fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
+    current_prolog_flag(qlf_page_cache_bytes, Old),
+    setup_call_cleanup(
+        set_prolog_flag(qlf_page_cache_bytes, 0),
+        lazy(F),
+        set_prolog_flag(qlf_page_cache_bytes, Old)),
+    once(qlf_book:lookup(4200,pair(one,shared_atom,4200))),
+    qlf_statistics(qlf_book, S),
+    assertion(S.mode == eager),
+    assertion(S.cached_bytes == 0),
+    assertion(\+ current_stream(F,read,_)),
+    aggregate_all(count, qlf_book:item(_,_,_), 65539).
+
+test(pinned_budget, [setup(fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
+    % Measure the two pages needed by shared on this VM, then allow
+    % exactly those pages. A third page must not evict a live answer.
+    lazy(F),
+    once(qlf_book:lookup(shared,_)),
+    qlf_statistics(qlf_book, Sample),
+    Budget = Sample.cached_bytes,
+    assertion(Budget > 0),
+    unload_file(F),
+    current_prolog_flag(qlf_page_cache_bytes, Old),
+    setup_call_cleanup(
+        set_prolog_flag(qlf_page_cache_bytes, Budget),
+        lazy(F),
+        set_prolog_flag(qlf_page_cache_bytes, Old)),
+    findall(X, ( qlf_book:lookup(shared,X),
+                 (   X == value(one,first)
+                 ->  once(qlf_book:lookup(4200,pair(one,shared_atom,4200))),
+                     qlf_statistics(qlf_book, During),
+                     assertion(During.mode == eager),
+                     assertion(During.cached_bytes > 0)
+                 ;   true
+                 )
+               ), Answers),
+    assertion(Answers == [value(one,first),value(one,last),value(one,last)]),
+    qlf_statistics(qlf_book, After),
+    assertion(After.cached_bytes == 0).
 
 test(variables_and_backtracking, [setup(fixture(Pl,F)),cleanup(cleanup(Pl,F))]) :-
     lazy(F),

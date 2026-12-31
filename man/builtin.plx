@@ -1772,9 +1772,18 @@ to estimate how many pages a lookup will need and how much the page
 index will cost. No index declaration is required. Calls with the
 selected arguments bound to atomic values read matching pages in clause
 order and reuse them on subsequent calls. A call without a usable key,
-a key spanning all pages or a request that exceeds its share of the
-128 MiB page cache loads that predicate in full. Other deferred
-predicates remain available on demand.
+a key spanning all pages or sustained use materializes that predicate
+without forcing other deferred predicates to load.
+
+The loader measures the time spent selecting and loading pages and the
+number of clauses decoded to estimate when a single sequential read
+would be cheaper. The integer flag \const{qlf_page_cache_bytes} limits
+the space for cached page definitions per file (default 128 MiB).
+Set it before loading the file. This is not a limit on the size of
+the directory, indexes, temporary decoding buffers or materialized
+predicates. The loader evicts old pages or materializes a predicate
+when a call cannot fit in its share of the cache. Existing choice
+points keep the pages they need until they are discarded.
 
 Each lazy file holds one stream until the last deferred predicate is
 materialized. The integer flag \const{qlf_max_open_files} limits these
