@@ -2970,22 +2970,35 @@ load_files(Module:Files, Options) :-
 
 '$qdo_load_file2'(File, FullFile, Module, Action, Options) :-
     '$option'('$qlf'(QlfOut), Options),
+    '$option'(directory(Directory), Options, false),
     '$stage_file'(QlfOut, StageQlf),
     !,
     setup_call_catcher_cleanup(
-	'$qstart'(StageQlf, Module, State),
+	'$qstart'(StageQlf, Module, Directory, State),
 	( '$do_load_file'(File, FullFile, Module, Action, Options),
-          '$qlf_add_dependencies'(FullFile)
+          '$qlf_add_dependencies'(FullFile),
+          ( Directory == true -> '$qlf_pages'(State) ; true )
         ),
 	Catcher,
 	'$qend'(State, Catcher, StageQlf, QlfOut)).
 '$qdo_load_file2'(File, FullFile, Module, Action, Options) :-
     '$do_load_file'(File, FullFile, Module, Action, Options).
 
-'$qstart'(Qlf, Module, state(OldMode, OldModule)) :-
-    '$qlf_open'(Qlf),
+'$qstart'(Qlf, Module, Directory, state(OldMode, OldModule)) :-
+    '$qlf_open'(Qlf, Directory),
     '$compilation_mode'(OldMode, qlf),
     '$set_source_module'(OldModule, Module).
+
+% The optional planner may itself load libraries. These must not become
+% part of the file being compiled. Failure still aborts staged publication.
+'$qlf_pages'(state(database, _)) :-
+    '$qlf_page_candidates'(M, BufferBytes, Marks),
+    !,
+    setup_call_cleanup(
+        '$set_compilation_mode'(database),
+        '$qlf':'$save_page_directory'(M, BufferBytes, Marks),
+        '$set_compilation_mode'(qlf)).
+'$qlf_pages'(_).
 
 '$qend'(state(OldMode, OldModule), Catcher, StageQlf, QlfOut) :-
     '$set_source_module'(_, OldModule),
@@ -4284,7 +4297,11 @@ load_files(Module:Files, Options) :-
     (   Type == load
     ->  true
     ;   '$current_source_module'(Module),
-	'$add_directive_wic'(Module:Goal)
+        (   '$compilation_mode'(qlf),
+            '$option'(directory(true), Options, false)
+        ->  '$qlf':'$write_directive'(Module:Goal)
+        ;   '$add_directive_wic'(Module:Goal)
+        )
     ).
 '$add_directive_wic2'(Goal, _, _) :-
     (   '$compilation_mode'(qlf)    % no problem for qlf files

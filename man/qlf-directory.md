@@ -1,0 +1,135 @@
+# Optional QLF directory
+
+The ordinary QLF is authoritative. Its header, QLF version, VM signature,
+statements, clauses, dependency records and source marks are unchanged.
+This extension neither stores a second set of clauses nor changes how
+the VM executes them. An eager reader stops at the end of the part.
+Source inspection finds the original source marks relative to EOF.
+
+`qcompile(File, [directory(true)])` requests a directory for an eligible
+single-source module. The compiler omits it if no predicate benefits.
+The default, `directory(false)`, skips collecting predicate and symbol
+positions and writes an ordinary QLF, just like `qcompile/1`.
+Rebuilds must opt in again. Plain non-module files and multi-source files
+use the ordinary loader.
+
+The four-byte marker `QLD1` means **Quick Load Directory, version 1**.
+The version applies only to the directory. It is independent of
+`PL_QLF_VERSION` and `PL_REC_VERSION`. A missing or unknown marker selects
+ordinary eager loading.
+
+## Wire layout
+
+Offsets are absolute, zero-based **byte** positions, never character or
+word counts. `u32` and `u64` are unsigned integers of respectively four
+and eight bytes, most significant byte first. There is no alignment
+padding. `T[n]` denotes exactly `n` repetitions.
+
+```
+file      = ordinary-QLF-through-end-of-part caller-imports* dependencies [directory] marks
+marks     = source-offset:u32[n] n:u32
+directory = abi:u32 count:u32 delta[count] record hash:u64 start:u64 "QLD1"
+```
+
+1. Read `n` from the final four bytes. `m = file_size - 4 - 4*n` is the
+   start of the source marks. The four bytes immediately before `m` are
+   the candidate ASCII marker `QLD1` (`51 4c 44 31` in hex).
+2. The footer starts at `m-20`. `start` points to the first byte of
+   `abi`. The external `record` occupies every byte between the last
+   delta and the footer. It is not NUL terminated.
+3. External references (XRs) have implicit, one-based IDs in definition
+   order, including nested definitions. `position[i]` points to the
+   defining tag of XR `i`, never to an `XR_REF`. Positions must increase
+   strictly, be positive and precede `start`. They let a later record
+   refer to a symbol introduced by a skipped predicate.
+4. The XR count and positions stop at the **root part's** closing `X`.
+   `qcompile/2` can still emit `I` records for imports into its caller.
+   These do not belong to the loaded module. If the directory counts
+   their XRs, the reader checks the trailing `I` records for the expected
+   XR kinds and positions without performing the imports. Other unmatched
+   XRs are errors.
+
+Each `delta[i] = position[i] - position[i-1]`, with `position[0] = 0`.
+Encode the positive difference in minimal groups of seven bits, least
+significant group first. Set bit 7 **only on the final byte**. There is
+no zigzag transformation: 1, 127 and 128 encode as `81`, `ff` and `00 81`
+in hex. One to nine bytes suffice. Neither a decoded delta nor an
+accumulated position may exceed `INT64_MAX`. The reader bounds the count,
+record and every addition against the bytes remaining in the file.
+
+`hash` is 64-bit FNV-1a over the **encoded** bytes from `start` through
+the last byte of `record`, inclusive. Start at `0xcbf29ce484222325`; for
+each octet `b`, set `h = ((h xor b) * 0x100000001b3) mod 2^64`. This
+detects accidental damage to the directory, including packed indexes.
+It does not cover the VM stream or source marks, authenticate a file or
+make loading untrusted Prolog code safe.
+
+## Directory entries and clause ranges
+
+`record` is `PL_record_external()` of the ground, acyclic term
+`directory(Module, Regions)`. Regions are nonempty, ordered by file
+position and non-overlapping. Each entry is:
+
+```
+region(Name/Arity, Kind, span(At, XR, Rows), End, Next, Plan)
+Kind = static | dynamic
+Plan = predicate | pages(Columns, PageCount, Data)
+```
+
+`At` points at the first `C` of the predicate. `End` is the byte **after**
+its terminating `X`. `XR` and `Next` are the numbers of XR definitions
+before `At` and `End` respectively. `Rows` is the exact positive number
+of clauses. Predicate identity, both XR boundaries and the enclosing
+byte range must match the VM stream. Whole-predicate reads must end
+exactly at the terminator. Independent pages contain consecutive ground
+facts in original order, with at most 1,024 clauses each.
+
+`Columns` contains one-based argument numbers. `Data` is the octet string
+from `fast_term_serialized(Pages, Data)` for a list of `PageCount` terms
+`page(PageAt, PageXR, Count, Keys)`. Each key is a list of atomic values
+in column order. The first page starts at `(At, XR)`; page counts sum to
+`Rows`. The current writer emits only `predicate` plans.
+
+## Compiler and reader responsibilities
+
+`'$qlf_page_candidates'/3` reports
+`mark(Name,Arity,Count,At,XR,End,Next,NativeBytes,ReferenceBytes)`.
+Nonfinal marks stop at the next `C`. The last two fields measure the
+space for the native clauses and the encoded XR deltas, respectively.
+The Prolog planner groups consecutive marks. It considers a predicate
+only if the encoded clauses plus their native size cost more than one
+stream buffer plus the reference bytes. The planner passes the resulting
+`directory/2` to `'$qlf_write_directory'/1`. The marks are not stored
+as a second directory.
+
+`'$qlf_directory'/2` checks the binary envelope, decodes the offsets and
+external record, and rewinds the same stream.
+
+## Compatibility and limits
+
+The four directory ABI bytes, in file order, are `PL_REC_VERSION`, the
+size of a Prolog word in bytes, `sizeof(wchar_t)` and flags. The flags
+are bit 0 for big-endian, bit 1 for GMP, bit 2 for LibBF, otherwise zero.
+Both external records and `fast_term_serialized/2` depend on SWI-Prolog's
+record representation, including word size, wide characters and number
+representation. They are not a portable interchange format. Recompile
+on the destination to get a native directory.
+
+The ordinary loader ignores the directory. The private probe fails
+without a warning if the marker is absent or unknown. It warns and
+fails on an incompatible ABI. A malformed `QLD1` envelope raises
+`error(qlf_format_error(File, Message), _)`.
+
+* Directory offsets are limited by signed 64-bit stream operations.
+  XR IDs, clause counts and the original VM fields are not widened.
+  The reader needs memory for the XR table and directory. The current
+  external-record encoder uses an `int` code length; the writer omits the
+  directory if the record itself exceeds `INT_MAX` bytes. A large VM
+  stream does not imply a large directory.
+* EOF source marks still store **four-byte offsets** and a nonnegative
+  signed 32-bit count. This reader treats offsets as unsigned and seeks
+  using 64-bit positions. Old readers using signed offsets may fail source
+  inspection above `INT32_MAX`. A mark for a late include or dependency
+  above `UINT32_MAX` cannot be represented; compilation raises
+  `representation_error(qlf_source_mark)` instead of wrapping. A file may
+  be larger than 4 GiB if every marked source record starts within range.

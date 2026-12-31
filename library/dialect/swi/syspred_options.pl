@@ -174,8 +174,10 @@
 		       thread_local(boolean),
                        '$qlf'(atom)
 		     ]).
-:- predicate_options(system:qcompile/2, 2,
-		     [ pass_to(system:load_files/2, 2)
+:- predicate_options('$qlf':qcompile/2, 2,
+		     [ directory(boolean),
+		       include(oneof([user])),
+		       pass_to(system:load_files/2, 2)
 		     ]).
 :- predicate_options(system:close/2, 2,
 		     [ force(boolean)

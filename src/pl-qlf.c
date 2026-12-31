@@ -183,6 +183,7 @@ Below is an informal description of the format of a `.qlf' file:
 			(files as UTF-8 strings)
 <hash>		::=	<num>				% content of <file>
 <trailer>	::=	{'D' <file> <hash>}		% file dependencies
+			[<qlf-directory>]		% optional; see QLF_DIRECTORY_MAGIC
 			{<mark-offset>}			% file offset of files
 			<offset-count>			% #mark offsets
 
@@ -234,12 +235,6 @@ first. The last byte has its 0x80 mask set.
 static char saveMagic[] = "SWI-Prolog state (www.swi-prolog.org)\n";
 static char qlfMagic[]  = "SWI-Prolog .qlf file\n";
 
-typedef struct source_mark
-{ int64_t	file_index;
-  struct source_mark *next;
-} source_mark, *SourceMark;
-
-
 #define XR_BLOCKS 32
 typedef struct xr_table
 { unsigned int	id;			/* next id to give out */
@@ -247,6 +242,7 @@ typedef struct xr_table
   Word		blocks[XR_BLOCKS];	/* main table */
   word		preallocated[7];
 } xr_table, *XrTable;
+
 
 
 typedef struct path_translated
@@ -269,6 +265,40 @@ typedef struct qlf_part_module
   struct qlf_part_module *parent;	/* enclosing part */
 } qlf_part_module;
 
+/* A page is a range of ordinary 'C' records.  Keep the clause stream
+   unchanged: old readers stop at the end of the part, and find the
+   source marks relative to EOF.  Only the writer and lazy reader need
+   to know about the directory inserted before the source marks. */
+
+#define QLF_PAGE_SIZE  1024		/* maximum rows, not an eligibility test */
+#define QLF_PAGE_BYTES (64*SIO_BUFSIZE) /* bound decoding of large facts */
+#define QLF_DIRECTORY_MAGIC 0x514c4431	/* "QLD1": Quick Load Directory, version 1 */
+
+typedef struct
+{ functor_t functor;
+  int64_t start, end;			/* absolute byte positions */
+  unsigned int xr, next_xr;		/* preceding and last XR id */
+  unsigned int count;
+  size_t native, refs;			/* clause space and encoded XR bytes */
+} qlf_page;
+
+typedef struct
+{ Module module;
+  tmp_buffer refs;			/* encoded positive XR position deltas */
+  int64_t last_xr;
+  unsigned int count;			/* sealed at the root part's X */
+  tmp_buffer pages;			/* qlf_page[] in source order */
+  size_t first;				/* start of current predicate */
+  bool collecting;
+  bool disabled;
+} qlf_page_writer;
+
+typedef struct
+{ int64_t start;
+  unsigned int count;
+  int64_t positions[];
+} qlf_page_reader;
+
 typedef struct wic_state
 { char *wicFile;			/* name of output file */
   char *mkWicFile;			/* Wic file under construction */
@@ -280,17 +310,15 @@ typedef struct wic_state
 
   Table idMap;				/* mapped identifiers */
   TableWW savedXRTable;			/* saved XR entries */
-  intptr_t savedXRTableId;		/* next id to hand out */
-
-  SourceMark source_mark_head;		/* Locations of sources */
-  SourceMark source_mark_tail;
-  int	     has_source_marks;
+  unsigned int savedXRTableId;		/* last assigned XR id */
 
   int        saved_version;		/* Version saved */
   int	     obfuscate;			/* Obfuscate source */
   int	     load_nesting;		/* Nesting level of loadPart() */
   qlf_state *load_state;		/* current load-state */
 
+  tmp_buffer source_marks;		/* all QLF writers, not saved states */
+  qlf_page_writer *page_writer;		/* only for directory(true) */
   xr_table *XR;				/* external references */
   bool read_error;			/* distinguish a failed read from a null XR */
 
@@ -724,6 +752,13 @@ qlfGet4BytesInt(IOSTREAM *s, uint32_t *vp)
   return true;
 }
 
+
+/* The reserved symbol used as a dict functor is an interned byte string,
+   like a text atom. Do not run arbitrary blob callbacks out of order. */
+static bool
+canLoadBlobOnDemand(const PL_blob_t *type)
+{ return (type->flags&PL_BLOB_TEXT) || type == atomValue(ATOM_dict)->type;
+}
 
 #define loadXR(state) LDFUNC(loadXR, state)
 static inline word
@@ -2025,6 +2060,15 @@ loadFileName(wic_state *state)
 #define FNV1A_64_OFFSET	((uint64_t)0xcbf29ce484222325)
 #define FNV1A_64_PRIME	((uint64_t)0x100000001b3)
 
+static inline uint64_t
+hashBytes(uint64_t hash, const char *buf, size_t n)
+{ for(size_t i=0; i<n; i++)
+  { hash ^= (unsigned char)buf[i];
+    hash *= FNV1A_64_PRIME;
+  }
+  return hash;
+}
+
 static uint64_t
 hashStreamContent(IOSTREAM *s)
 { uint64_t hash = FNV1A_64_OFFSET;
@@ -2032,11 +2076,7 @@ hashStreamContent(IOSTREAM *s)
   size_t n;
 
   while( (n=Sfread(buf, 1, sizeof(buf), s)) > 0 )
-  { for(size_t i=0; i<n; i++)
-    { hash ^= (uint64_t)(unsigned char)buf[i];
-      hash *= FNV1A_64_PRIME;
-    }
-  }
+    hash = hashBytes(hash, buf, n);
 
   return Sferror(s) ? 0 : hash;
 }
@@ -2535,31 +2575,23 @@ putAtom(wic_state *state, atom_t w)
 }
 
 
-static void
-qlfPutInt64(int64_t n, IOSTREAM *fd)
-{ uint64_t i = zigzag_encode(n);
-
-  do
-  { int b = i&0x7f;
-
+static inline void
+qlfPutUnsigned(uint64_t i, IOSTREAM *fd)
+{ while ( i >= 0x80 )
+  { Sputc(i&0x7f, fd);
     i >>= 7;
-    if ( !i )
-      b |= 0x80;
-    Sputc(b, fd);
-  } while ( i );
+  }
+  Sputc(i|0x80, fd);
 }
 
-
 static void
-qlfPutUInt32(unsigned int i, IOSTREAM *fd)
-{ do
-  { int b = i&0x7f;
+qlfPutInt64(int64_t n, IOSTREAM *fd)
+{ qlfPutUnsigned(zigzag_encode(n), fd);
+}
 
-    i >>= 7;
-    if ( !i )
-      b |= 0x80;
-    Sputc(b, fd);
-  } while ( i );
+static inline void
+qlfPutUInt32(unsigned int i, IOSTREAM *fd)
+{ qlfPutUnsigned(i, fd);
 }
 
 void
@@ -2622,83 +2654,63 @@ destroyXR(wic_state *state)
   }
 }
 
-
-/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-XR (External Reference)  table  handling.   The  table  contains  atoms,
-functors  and  various  types  of    pointers   (Module,  Procedure  and
-SourceFile). For savedXR()  to  work,  atom_t   and  functor_t  may  not
-conflict with pointers. We assume -as in  many other places in the code-
-that pointers are 4-byte aligned.
-
-savedXRConstant()  must  be  used  for    atom_t  and  functor_t,  while
-savedXRPointer  must  be  used  for   the    pointers.   The  key  for
-savedXRConstant() is or-ed with 0x1 to avoid conflict with pointers.
-- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
-
-
-#define savedXR(state, xr) LDFUNC(savedXR, state, xr)
-
+/* Assign the implicit XR id and record its position in the same place.
+   This includes definitions nested inside other XRs. The low bit of
+   the key distinguishes atoms and functors from aligned pointers. */
+#define savedXR(state, key) LDFUNC(savedXR, state, key)
 static bool
-savedXR(DECL_LD wic_state *state, void *xr)
-{ uint32_t id;
+savedXR(DECL_LD wic_state *state, table_key_t key)
+{ uint32_t id = (uint32_t)lookupHTable(state->savedXRTable, key);
+  IOSTREAM *fd = state->wicFd;
 
-  if ( (id = (uint32_t) lookupHTable(state->savedXRTable, ptr2key(xr))) )
-  { IOSTREAM *fd = state->wicFd;
-
-    Sputc(XR_REF, fd);
+  if ( id )
+  { Sputc(XR_REF, fd);
     qlfPutUInt32(id, fd);
-
-    succeed;
-  } else
-  { id = (uint32_t) ++state->savedXRTableId; /* dubious cast */
-    addNewHTable(state->savedXRTable, ptr2key(xr), id);
+    return true;
+  }
+  if ( state->savedXRTableId == UINT32_MAX )
+  { Sseterr(fd, SIO_FERR, "Too many QLF external references");
+    return true;
   }
 
-  fail;
-}
-
-
-#define savedXRConstant(state, w) LDFUNC(savedXRConstant, state, w)
-
-static bool
-savedXRConstant(DECL_LD wic_state *state, word w)
-{ word key = w|0x1;			/* Cannot conflict with pointers */
-  uint32_t id;
-
-  assert(tag(w) == TAG_ATOM);		/* Only functor_t and atom_t */
-
-  if ( (id = (uint32_t)lookupHTable(state->savedXRTable, key)) )
-  { IOSTREAM *fd = state->wicFd;
-
-    Sputc(XR_REF, fd);
-    qlfPutUInt32(id, fd);
-
-    succeed;
-  } else
-  { id = (uint32_t) ++state->savedXRTableId; /* dubious cast */
-    addNewHTable(state->savedXRTable, key, id);
-    if ( isAtom(w) )
-    { DEBUG(MSG_QLF_XR, Sdprintf("REG: %s\n", stringAtom(w)));
-      PL_register_atom(word2atom(w));
+  qlf_page_writer *w = state->page_writer;
+  if ( w && !w->disabled && !w->count )
+  { int64_t pos = Stell64(fd);
+    if ( pos <= w->last_xr )
+      w->disabled = true;
+    else
+    { /* Like qlfPutUInt32(), but deltas can be up to INT64_MAX. */
+      uint64_t delta = pos-w->last_xr;
+      w->last_xr = pos;
+      do
+      { unsigned int b = delta&0x7f;
+	delta >>= 7;
+	addBuffer(&w->refs, b | (delta ? 0 : 0x80), unsigned char);
+      } while(delta);
     }
   }
 
-  fail;
+  addNewHTable(state->savedXRTable, key, ++state->savedXRTableId);
+  return false;
 }
 
-
-static int XRNullPointer = 0;
+#define savedXRConstant(state, w) LDFUNC(savedXRConstant, state, w)
+static inline bool
+savedXRConstant(DECL_LD wic_state *state, word w)
+{ assert(tag(w) == TAG_ATOM);
+  if ( savedXR(state, w|0x1) )
+    return true;
+  if ( isAtom(w) )
+    PL_register_atom(word2atom(w));	/* balanced by freeXRSymbol() */
+  return false;
+}
 
 #define savedXRPointer(state, p) LDFUNC(savedXRPointer, state, p)
-
 static inline bool
 savedXRPointer(DECL_LD wic_state *state, void *p)
-{ assert((ptr2word(p)&0x1) == 0);
-
-  if ( !p )
-    return savedXR(state, &XRNullPointer);
-
-  return savedXR(state, p);
+{ static int XRNullPointer;
+  assert((ptr2word(p)&0x1) == 0);
+  return savedXR(state, ptr2key(p ? p : &XRNullPointer));
 }
 
 
@@ -2761,6 +2773,8 @@ saveXRBlobType(wic_state *state, PL_blob_t *type)
 { GET_LD
   IOSTREAM *fd = state->wicFd;
 
+  if ( state->page_writer && !canLoadBlobOnDemand(type) )
+    state->page_writer->disabled = true;
   if ( savedXRPointer(state, type) )
     return;
 
@@ -2906,7 +2920,7 @@ saveQlfTerm(DECL_LD wic_state *state, term_t t)
   DEBUG(MSG_QLF_TERM,
 	Sdprintf("Saving ");
 	PL_write_term(Serror, t, 1200, 0);
-	Sdprintf(" from %ld ... ", Stell(fd)));
+	Sdprintf(" from %" PRId64 " ... ", Stell64(fd)));
 
   options.functor = FUNCTOR_dvard1;
   options.on_attvar = AV_SKIP;
@@ -2916,7 +2930,7 @@ saveQlfTerm(DECL_LD wic_state *state, term_t t)
   if ( (nvars = numberVars(t, &options, 0)) != NV_ERROR )
   { qlfPutInt64(nvars, fd);
     do_save_qlf_term(state, valTermRef(t));	/* TBD */
-    DEBUG(MSG_QLF_TERM, Sdprintf("to %d\n", Stell(fd)));
+    DEBUG(MSG_QLF_TERM, Sdprintf("to %" PRId64 "\n", Stell64(fd)));
   } else
   { rc = false;
   }
@@ -3069,6 +3083,52 @@ clauseFlags(const Clause clause)
   return flags;
 }
 
+/* Collect measurements, not an index. Each end is either the next
+   clause's position or the byte following the predicate's final X. */
+
+static void
+endPage(qlf_page_writer *w, int64_t pos, unsigned int xr)
+{ qlf_page *p = topBuffer(&w->pages, qlf_page)-1;
+
+  p->end = pos;
+  p->next_xr = xr;
+  p->refs = sizeOfBuffer(&w->refs)-p->refs;
+  if ( pos <= p->start )
+    w->disabled = true;
+}
+
+static void
+markClause(wic_state *state, Clause cl)
+{ qlf_page_writer *w = state->page_writer;
+
+  if ( w->disabled || cl->source_no != w->module->file->index ||
+       cl->owner_no != cl->source_no )
+  { w->collecting = false;
+    return;
+  }
+
+  size_t bytes = sizeofClause(cl->code_size) + SIZEOF_CREF_CLAUSE;
+  qlf_page *p = entriesBuffer(&w->pages, qlf_page) == w->first
+	      ? NULL : topBuffer(&w->pages, qlf_page)-1;
+  if ( !p || p->count == QLF_PAGE_SIZE ||
+       bytes > QLF_PAGE_BYTES || p->native > QLF_PAGE_BYTES-bytes )
+  { int64_t pos = Stell64(state->wicFd);
+    if ( pos <= 0 )
+    { w->disabled = true;
+      return;
+    }
+    if ( p )
+      endPage(w, pos, state->savedXRTableId);
+    qlf_page page = { .functor = cl->predicate->functor->functor,
+		      .start = pos, .xr = state->savedXRTableId,
+		      .refs = sizeOfBuffer(&w->refs) };
+    addBuffer(&w->pages, page, qlf_page);
+    p = topBuffer(&w->pages, qlf_page)-1;
+  }
+  p->count++;
+  p->native += bytes;
+}
+
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 saveWicClause()  saves  a  clause  to  the  .qlf  file.   For  predicate
 references of I_CALL and I_DEPART, we  cannot store the predicate itself
@@ -3088,6 +3148,8 @@ saveWicClause(wic_state *state, Clause clause)
   Code bp, ep;
   vm_wlabel_state lstate;
 
+  if ( state->page_writer && state->page_writer->collecting )
+    markClause(state, clause);
   Sputc('C', fd);
   qlfPutUInt32(state->obfuscate ? 0 : clause->line_no, fd);
   saveXRSourceFile(state,
@@ -3156,7 +3218,7 @@ saveWicClause(wic_state *state, Clause clause)
 
     qlfPutUInt32(op, fd);
 
-    DEBUG(MSG_QLF_VMI, Sdprintf("\t%s at %ld\n", codeTable[op].name, Stell(fd)));
+    DEBUG(MSG_QLF_VMI, Sdprintf("\t%s at %" PRId64 "\n", codeTable[op].name, Stell64(fd)));
     for(n=0; ats[n]; n++)
     { switch(ats[n])
       { case CA1_PROC:
@@ -3265,7 +3327,7 @@ saveWicClause(wic_state *state, Clause clause)
 	  put_mpz_size(fd, mpz, &size);
 	  put_mpz_bits(fd, mpz, size);
 
-	  DEBUG(MSG_QLF_VMI, Sdprintf("Saved MPZ to %ld\n", Stell(fd)));
+	  DEBUG(MSG_QLF_VMI, Sdprintf("Saved MPZ to %" PRId64 "\n", Stell64(fd)));
 	  break;
 	}
 	case CA1_MPQ:
@@ -3279,7 +3341,7 @@ saveWicClause(wic_state *state, Clause clause)
 	  put_mpz_bits(fd, mpq_numref(mpq), num_size);
 	  put_mpz_bits(fd, mpq_denref(mpq), den_size);
 
-	  DEBUG(MSG_QLF_VMI, Sdprintf("Saved MPQ to %ld\n", Stell(fd)));
+	  DEBUG(MSG_QLF_VMI, Sdprintf("Saved MPQ to %" PRId64 "\n", Stell64(fd)));
 	  break;
 	}
 #endif
@@ -3302,6 +3364,13 @@ static void
 closePredicateWic(wic_state *state)
 { if ( state->currentPred )
   { Sputc('X', state->wicFd);
+    qlf_page_writer *w = state->page_writer;
+    if ( w && entriesBuffer(&w->pages, qlf_page) > w->first )
+    { if ( w->collecting )
+	endPage(w, Stell64(state->wicFd), state->savedXRTableId);
+      else
+	seekBuffer(&w->pages, w->first, qlf_page);
+    }
     state->currentPred = NULL;
   }
 }
@@ -3366,9 +3435,17 @@ pop_part_module(wic_state *state)
 }
 
 static void
-free_part_modules(wic_state *state)
+freeWriteState(wic_state *state)
 { while(state->part_module)
     pop_part_module(state);
+  discardBuffer(&state->source_marks);
+  if ( state->page_writer )
+  { qlf_page_writer *w = state->page_writer;
+    discardBuffer(&w->refs);
+    discardBuffer(&w->pages);
+    freeHeap(w, sizeof(*w));
+  }
+  freeHeap(state, sizeof(*state));
 }
 
 #define openPredicateWic(state, def, sclass) \
@@ -3382,6 +3459,14 @@ openPredicateWic(DECL_LD wic_state *state, Definition def, atom_t sclass)
 
     closePredicateWic(state);
     state->currentPred = def;
+    qlf_page_writer *w = state->page_writer;
+    if ( w )
+    { w->first = entriesBuffer(&w->pages, qlf_page);
+      w->collecting = (!w->disabled && w->module == def->module &&
+		       w->module->file &&
+		       isoff(def, P_MULTIFILE|P_THREAD_LOCAL|P_VOLATILE|
+			          P_DISCONTIGUOUS|P_TRANSPARENT|P_META|P_LOCKED));
+    }
 
     if ( !wic_load_module(state, def) )
     { Sputc('O', fd);
@@ -3489,9 +3574,9 @@ importWic(DECL_LD wic_state *state, Procedure proc, atom_t strength)
   assert(flags >= 0);
   closePredicateWic(state);
 
-  DEBUG(MSG_QLF_IMPORT, Sdprintf("Save %s import %s from %ld\n",
+  DEBUG(MSG_QLF_IMPORT, Sdprintf("Save %s import %s from %" PRId64 "\n",
 				 PL_atom_chars(strength), procedureName(proc),
-				 Stell(state->wicFd)));
+				 Stell64(state->wicFd)));
   Sputc('I', state->wicFd);
   saveXRProc(state, proc);
   qlfPutInt64(flags, state->wicFd);
@@ -3504,56 +3589,31 @@ importWic(DECL_LD wic_state *state, Procedure proc, atom_t strength)
 		 *******************************/
 
 static void
-initSourceMarks(wic_state *state)
-{ state->has_source_marks = true;
-  state->source_mark_head = NULL;
-  state->source_mark_tail = NULL;
-}
-
-
-static void
 sourceMark(wic_state *state)
-{ if ( state->has_source_marks )
-  { SourceMark pm = allocHeapOrHalt(sizeof(struct source_mark));
-
-    pm->file_index = Stell64(state->wicFd);
-    pm->next = NULL;
-    if ( state->source_mark_tail )
-    { state->source_mark_tail->next = pm;
-      state->source_mark_tail = pm;
-    } else
-    { state->source_mark_tail = pm;
-      state->source_mark_head = pm;
-    }
-  }
+{ if ( state->source_marks.base )
+    addBuffer(&state->source_marks, Stell64(state->wicFd), int64_t);
 }
 
-
-/* The QLF trailer stores unsigned four-byte offsets. A late source
-   mark must not silently wrap onto an earlier record. */
+/* These offsets are part of ordinary QLF, not the optional directory.
+   Never silently wrap a late include/dependency onto an earlier source. */
 static bool
 writeSourceMarks(wic_state *state)
-{ size_t n = 0;
-  SourceMark pn, pm = state->source_mark_head;
-  bool rc = !Sferror(state->wicFd);
+{ tmp_buffer *marks = &state->source_marks;
+  size_t n = entriesBuffer(marks, int64_t);
 
-  DEBUG(MSG_QLF_SECTION, Sdprintf("Writing source marks: "));
-
-  for( ; pm; pm = pn )
-  { pn = pm->next;
-
-    DEBUG(MSG_QLF_SECTION, Sdprintf(" %" PRId64, pm->file_index));
-    if ( rc && (pm->file_index < 0 || pm->file_index > UINT32_MAX || n == INT32_MAX) )
-      rc = PL_representation_error("qlf_source_mark");
-    if ( rc )
-      rc = qlfPut4BytesInt((uint32_t)pm->file_index, state->wicFd);
-    freeHeap(pm, sizeof(*pm));
-    n++;
+  if ( Sferror(state->wicFd) )
+    return false;
+  if ( n > INT32_MAX )
+    return PL_representation_error("qlf_source_mark");
+  for(size_t i=0; i<n; i++)
+  { int64_t pos = fetchBuffer(marks, i, int64_t);
+    if ( pos < 0 || pos > UINT32_MAX )
+      return PL_representation_error("qlf_source_mark");
+    if ( !qlfPut4BytesInt((uint32_t)pos, state->wicFd) )
+      return false;
   }
-  state->source_mark_head = state->source_mark_tail = NULL;
-
   DEBUG(MSG_QLF_SECTION, Sdprintf("\nWritten %zd marks\n", n));
-  return rc && qlfPut4BytesInt((uint32_t)n, state->wicFd);
+  return qlfPut4BytesInt((uint32_t)n, state->wicFd);
 }
 
 /* Raise an error of the format
@@ -3772,6 +3832,16 @@ open_qlf_file(const char *file, IOSTREAM **sp)
   }
 }
 
+/* Both source inspection and the directory probe locate the original
+   source mark table relative to EOF, with or without a directory. */
+static int64_t
+sourceMarkOffset(IOSTREAM *s, uint32_t *count)
+{ if ( Sseek64(s, -4, SIO_SEEK_END) < 0 ||
+       !qlfGet4BytesInt(s, count) || *count > INT32_MAX )
+    return -1;
+  return Stell64(s)-4-4*(int64_t)*count;
+}
+
 #define Q_VERSION 0x01
 
 #define qlfInfo(file, cversion, minload, fversion, csig, fsig,		\
@@ -3840,17 +3910,11 @@ qlfInfo(DECL_LD const char *file,
   if ( files0 )
   { term_t files = PL_copy_term_ref(files0);
 
-    if ( Sseek64(s, -4, SIO_SEEK_END) < 0 )
-    { qlfError(&state, "seek to index failed: %s", OsError());
-      goto out;
-    }
-    int64_t index = Stell64(s);
-    if ( !qlfGet4BytesInt(s, &nqlf) || nqlf > INT32_MAX ||
-	 (uint64_t)nqlf*sizeof(*qlfstart) > SIZE_MAX || index < 4*(int64_t)nqlf )
+    int64_t index = sourceMarkOffset(s, &nqlf);
+    if ( index < 0 || (uint64_t)nqlf*sizeof(*qlfstart) > SIZE_MAX )
     { qlfError(&state, "invalid source mark count");
       goto out;
     }
-    index -= 4*(int64_t)nqlf;
     if ( Sseek64(s, index, SIO_SEEK_SET) < 0 )
     { qlfError(&state, "seek to files failed: %s", OsError());
       goto out;
@@ -3882,8 +3946,7 @@ qlfInfo(DECL_LD const char *file,
 out:
   if ( minfo || files0 )
     popPathTranslation(&state);
-  if ( qlfstart )
-    free(qlfstart);
+  free(qlfstart);
   if ( s )
     Sclose(s);
 
@@ -3998,7 +4061,7 @@ PRED_IMPL("$qlf_module", 2, qlf_module, 0)
 		 *******************************/
 
 static wic_state *
-qlfOpen(term_t file)
+qlfOpen(term_t file, bool directory)
 { char *name;
   char *absname;
   char tmp[PATH_MAX];
@@ -4020,7 +4083,14 @@ qlfOpen(term_t file)
   state->mkWicFile = store_string(name);
   state->wicFd = out;
   initXR(state);
-  initSourceMarks(state);
+  initBuffer(&state->source_marks);
+  if ( directory )
+  { qlf_page_writer *w = allocHeapOrHalt(sizeof(*w));
+    memset(w, 0, sizeof(*w));
+    initBuffer(&w->refs);
+    initBuffer(&w->pages);
+    state->page_writer = w;
+  }
 
   putMagic(qlfMagic, state->wicFd);
   qlfPutInt64(PL_QLF_VERSION, state->wicFd);
@@ -4056,8 +4126,7 @@ qlfClose(DECL_LD wic_state *state)
   destroyXR(state);
 
   LD->qlf.write_state = state->parent;
-  free_part_modules(state);
-  freeHeap(state, sizeof(*state));
+  freeWriteState(state);
 
   return marks && rc == 0;
 }
@@ -4284,6 +4353,12 @@ qlfStartModule(DECL_LD wic_state *state, Module m)
 { IOSTREAM *fd = state->wicFd;
   ListCell c;
   closePredicateWic(state);
+  if ( state->page_writer )
+  { if ( state->part_module || state->page_writer->module )
+      state->page_writer->disabled = true;
+    else
+      state->page_writer->module = m;
+  }
   push_part_module(state, m);
   Sputc('Q', fd);
   Sputc('M', fd);
@@ -4328,6 +4403,8 @@ static bool
 qlfStartSubModule(DECL_LD wic_state *state, Module m)
 { IOSTREAM *fd = state->wicFd;
 
+  if ( state->page_writer )
+    state->page_writer->disabled = true;
   closePredicateWic(state);
   push_part_module(state, m);
   Sputc('M', fd);
@@ -4342,6 +4419,8 @@ qlfStartFile(wic_state *state, SourceFile f)
 { GET_LD
   IOSTREAM *fd = state->wicFd;
 
+  if ( state->page_writer )
+    state->page_writer->disabled = true;
   closePredicateWic(state);
   push_part_module(state, LD->modules.source);
   Sputc('Q', fd);
@@ -4358,6 +4437,10 @@ qlfEndPart(wic_state *state)
   closePredicateWic(state);
   pop_part_module(state);
   Sputc('X', fd);
+  /* qcompile/2 can still emit imports for its caller. These are not
+     part of the module read by loadPart(), nor of its XR namespace. */
+  if ( state->page_writer && !state->part_module )
+    state->page_writer->count = state->savedXRTableId;
 
   succeed;
 }
@@ -4453,9 +4536,11 @@ PRED_IMPL("$qlf_include", 5, qlf_include, 0)
        (state=LD->qlf.write_state) )
   { IOSTREAM *fd = state->wicFd;
 
-    DEBUG(MSG_QLF_INCLUDE, Sdprintf("Saving include of %s from %ld\n",
+    DEBUG(MSG_QLF_INCLUDE, Sdprintf("Saving include of %s from %" PRId64 "\n",
 				    PL_atom_chars(fn),
-				    Stell(state->wicFd)));
+				    Stell64(state->wicFd)));
+    if ( state->page_writer )
+      state->page_writer->disabled = true;
     sourceMark(state);
     Sputc('L', fd);
     qlfSaveFileName(state, fn);
@@ -4506,18 +4591,18 @@ PRED_IMPL("$qlf_end_part", 0, qlf_end_part, 0)
 
 
 static
-PRED_IMPL("$qlf_open", 1, qlf_open, 0)
+PRED_IMPL("$qlf_open", va, qlf_open, 0)
 { PRED_LD
-  wic_state *state = qlfOpen(A1);
+  bool directory = false;
+  if ( CTX_ARITY == 2 && !PL_get_stdbool_ex(A2, &directory) )
+    return false;
 
-  if ( state )
-  { state->parent = LD->qlf.write_state;
-    LD->qlf.write_state = state;
-
-    return true;
-  }
-
-  return false;
+  wic_state *state = qlfOpen(A1, directory);
+  if ( !state )
+    return false;
+  state->parent = LD->qlf.write_state;
+  LD->qlf.write_state = state;
+  return true;
 }
 
 
@@ -4530,6 +4615,238 @@ PRED_IMPL("$qlf_close", 0, qlf_close, 0)
     return qlfClose(state);
 
   succeed;
+}
+
+		 /*******************************
+		 *        QLF DIRECTORY		*
+		 *******************************/
+
+/* Report the byte costs of each candidate clause range to the planner.
+   Only ground facts can be split across independent page modules;
+   other predicates are decoded in their entirety in the owner. */
+
+static
+PRED_IMPL("$qlf_page_candidates", 3, qlf_page_candidates, 0)
+{ PRED_LD
+  wic_state *state = LD->qlf.write_state;
+  qlf_page_writer *w;
+
+  if ( !state || !(w=state->page_writer) || w->disabled || !w->count ||
+       !w->module || isEmptyBuffer(&w->pages) )
+    return false;
+
+  term_t tail = PL_copy_term_ref(A3);
+  term_t h = PL_new_term_ref();
+  for(qlf_page *p=baseBuffer(&w->pages, qlf_page);
+      p<topBuffer(&w->pages, qlf_page); p++)
+  { if ( !PL_unify_list(tail, h, tail) ||
+	 !PL_unify_term(h, PL_FUNCTOR_CHARS, "mark", 9,
+			PL_ATOM, nameFunctor(p->functor),
+			PL_INT, (int)arityFunctor(p->functor),
+			PL_INT, (int)p->count, PL_INT64, p->start,
+			PL_INT64, (int64_t)p->xr, PL_INT64, p->end,
+			PL_INT64, (int64_t)p->next_xr,
+			PL_INT64, (int64_t)p->native,
+			PL_INT64, (int64_t)p->refs) )
+      return false;
+  }
+
+  return ( PL_unify_atom(A1, w->module->name) &&
+	   PL_unify_integer(A2, SIO_BUFSIZE) &&
+	   PL_unify_nil(tail) );
+}
+
+/* See man/qlf-directory.md. The QLF directory and its optional
+   postings both use the external record format. If the representation
+   differs on this runtime we load the ordinary QLF stream eagerly. */
+
+static uint32_t
+pageRecordABI(void)
+{ uint32_t flags = 0;
+#ifdef WORDS_BIGENDIAN
+  flags |= 1;
+#endif
+#if O_GMP
+  flags |= 2;
+#elif O_BF
+  flags |= 4;
+#endif
+  return (PL_REC_VERSION<<24) | (SIZEOF_WORD<<16) | (SIZEOF_WCHAR_T<<8) | flags;
+}
+
+static uint64_t
+hashPageHeader(uint32_t abi, uint32_t count)
+{ uint64_t hash = FNV1A_64_OFFSET;
+  uint64_t header = ((uint64_t)abi<<32) | count;
+
+  for(int shift=56; shift>=0; shift-=8)
+    hash = (hash ^ (unsigned char)(header>>shift)) * FNV1A_64_PRIME;
+  return hash;
+}
+
+static bool
+putPageWord(IOSTREAM *s, uint64_t n)
+{ return qlfPut4BytesInt((uint32_t)(n>>32), s) &&
+	 qlfPut4BytesInt((uint32_t)n, s);
+}
+
+static bool
+getPageWord(IOSTREAM *s, uint64_t *n)
+{ uint32_t hi, lo;
+  if ( !qlfGet4BytesInt(s, &hi) || !qlfGet4BytesInt(s, &lo) )
+    return false;
+  *n = ((uint64_t)hi<<32) | lo;
+  return true;
+}
+
+static
+PRED_IMPL("$qlf_write_directory", 1, qlf_write_directory, 0)
+{ PRED_LD
+  wic_state *state = LD->qlf.write_state;
+  qlf_page_writer *w;
+  size_t len;
+  char *record;
+
+  if ( !state || !(w=state->page_writer) || w->disabled ||
+       !(record=PL_record_external(A1, &len)) )
+    return false;
+
+  IOSTREAM *s = state->wicFd;
+  int64_t start = Stell64(s);
+  size_t refs = sizeOfBuffer(&w->refs);
+  uint32_t count = w->count;
+  bool rc = true;
+
+  if ( Sferror(s) || start <= w->last_xr )
+    rc = qlfError(state, "Cannot determine QLF directory position");
+  else if ( len <= INT_MAX && (uint64_t)refs+len+28 <= (uint64_t)(INT64_MAX-start) )
+  { /* pl-rec.c currently encodes the code size through an int.  If
+       the record itself would overflow, omit the optional directory. */
+    uint32_t abi = pageRecordABI();
+    uint64_t hash = hashPageHeader(abi, count);
+    hash = hashBytes(hash, w->refs.base, refs);
+    hash = hashBytes(hash, record, len);
+
+    if ( !qlfPut4BytesInt(abi, s) || !qlfPut4BytesInt(count, s) ||
+	 Sfwrite(w->refs.base, 1, refs, s) != refs ||
+	 Sfwrite(record, 1, len, s) != len ||
+	 !putPageWord(s, hash) || !putPageWord(s, start) ||
+	 !qlfPut4BytesInt(QLF_DIRECTORY_MAGIC, s) || Sferror(s) )
+      rc = qlfError(state, "Cannot write QLF directory");
+  }
+  PL_erase_external(record);
+  return rc;
+}
+
+static bool
+releaseQLFStream(IOSTREAM *s)
+{ if ( PL_exception(0) )
+  { PL_release_stream_noerror(s);
+    return false;
+  }
+  return PL_release_stream(s);
+}
+
+/* XR positions are strictly increasing, positive byte offsets. Decode
+   the packed deltas directly from the checked body, leaving at least
+   one byte for the external record. */
+static bool
+decodeDirectory(qlf_page_reader *r, const unsigned char *data, size_t len,
+		term_t directory)
+{ const unsigned char *end = data+len;
+  int64_t pos = 0;
+
+  for(size_t i=1; i<=r->count; i++)
+  { uint64_t delta = 0;
+    for(unsigned int shift=0; ; shift+=7)
+    { if ( shift >= 63 || data >= end-1 )
+	return false;
+      unsigned int c = *data++;
+      delta |= (uint64_t)(c&0x7f)<<shift;
+      if ( c&0x80 )
+      { if ( c == 0x80 || delta >= (uint64_t)(r->start-pos) )
+	  return false;
+	break;
+      }
+    }
+    pos += (int64_t)delta;
+    r->positions[i] = pos;
+  }
+  return end-data <= INT_MAX &&
+	 PL_recorded_external_len((const char *)data, end-data, directory);
+}
+
+/* Read the QLF directory only if we recognise its footer.
+   Its outer term and all indexing policy belong to library(qlf_lazy). */
+static bool
+readDirectory(wic_state *state, term_t directory)
+{ IOSTREAM *s = state->wicFd;
+  int64_t size = Ssize(s);
+  uint32_t marks, magic, abi, count;
+  uint64_t checksum, start;
+
+  if ( size < 0 )
+    return qlfLoadError(state);
+  if ( size < 8 || s->close_hook || s->closure )
+    return false;
+  int64_t footer = sourceMarkOffset(s, &marks);
+  if ( footer < 4 )
+    return false;
+  if ( Sseek64(s, footer-4, SIO_SEEK_SET) < 0 || !qlfGet4BytesInt(s, &magic) )
+    return qlfLoadError(state);
+  if ( magic != QLF_DIRECTORY_MAGIC )
+    return false;
+
+  footer -= 20;
+  if ( footer <= 8 || Sseek64(s, footer, SIO_SEEK_SET) < 0 ||
+       !getPageWord(s, &checksum) || !getPageWord(s, &start) ||
+       !start || start >= (uint64_t)(footer-8) ||
+       Sseek64(s, (int64_t)start, SIO_SEEK_SET) < 0 ||
+       !qlfGet4BytesInt(s, &abi) || !qlfGet4BytesInt(s, &count) )
+    return qlfError(state, "Invalid QLF directory header");
+  if ( abi != pageRecordABI() )
+  { atom_t file = fileNameStream(s);
+    bool printed = printMessage(ATOM_warning,
+				PL_FUNCTOR_CHARS, "qlf", 1,
+				PL_FUNCTOR_CHARS, "incompatible_directory", 1,
+				  PL_ATOM, file ? file : ATOM_stream);
+    (void)printed;
+    return false;
+  }
+
+  uint64_t bytes = footer-start-8;
+  uint64_t storage = sizeof(qlf_page_reader)+((uint64_t)count+1)*sizeof(int64_t);
+  if ( !count || count >= start || bytes <= count || bytes > SIZE_MAX ||
+       bytes > (uint64_t)count*9+INT_MAX || storage > SIZE_MAX )
+    return qlfError(state, "Invalid QLF directory size");
+  qlf_page_reader *r = calloc(1, (size_t)storage);
+  char *data = malloc((size_t)bytes);
+  if ( !r || !data )
+  { free(r);
+    free(data);
+    return PL_no_memory();
+  }
+  r->start = (int64_t)start;
+  r->count = count;
+  bool ok = Sfread(data, 1, bytes, s) == bytes &&
+	    hashBytes(hashPageHeader(abi, count), data, bytes) == checksum &&
+	    decodeDirectory(r, (const unsigned char *)data, bytes, directory);
+  free(data);
+  free(r);
+  return ok || qlfError(state, "Invalid QLF directory or checksum");
+}
+
+static
+PRED_IMPL("$qlf_directory", 2, qlf_directory, 0)
+{ PRED_LD
+  wic_state state = {0};
+  term_t dir = PL_new_term_ref();
+  if ( !dir || !PL_get_stream_handle(A1, &state.wicFd) )
+    return false;
+  bool ok = readDirectory(&state, dir);
+  if ( Sseek64(state.wicFd, 0, SIO_SEEK_SET) < 0 )
+    ok = qlfError(&state, "Cannot rewind QLF file");
+  return releaseQLFStream(state.wicFd) && ok && PL_unify(A2, dir);
 }
 
 
@@ -4643,8 +4960,7 @@ PRED_IMPL("$close_wic", 0, close_wic, 0)
   { writeWicTrailer(state);
 
     LD->qlf.write_state = state->parent;
-    free_part_modules(state);
-    freeHeap(state, sizeof(*state));
+    freeWriteState(state);
 
     succeed;
   }
@@ -4756,7 +5072,7 @@ PRED_IMPL("$unmap_id", 1, unmap_id, 0)
 
 
 static
-PRED_IMPL("$add_directive_wic", 1, add_directive_wic, PL_FA_TRANSPARENT)
+PRED_IMPL("$add_directive_wic", va, add_directive_wic, PL_FA_TRANSPARENT)
 { PRED_LD
   wic_state *state;
 
@@ -4769,6 +5085,18 @@ PRED_IMPL("$add_directive_wic", 1, add_directive_wic, PL_FA_TRANSPARENT)
       return false;
     if ( !(PL_is_callable(term)) )
       return PL_error(NULL, 0, NULL, ERR_TYPE, ATOM_callable, A1);
+
+    qlf_page_writer *w = state->page_writer;
+    if ( w && !w->disabled )
+    { atom_t action = ATOM_eager;
+      if ( CTX_ARITY == 2 && !PL_get_atom_ex(A2, &action) )
+	return false;
+      if ( action == ATOM_reset )
+      { closePredicateWic(state);
+	seekBuffer(&w->pages, 0, qlf_page);
+      } else if ( action != ATOM_keep )
+	w->disabled = action != ATOM_begin || state->currentPred || !isEmptyBuffer(&w->pages);
+    }
 
     if ( !PL_unify_term(qterm,
 			PL_FUNCTOR, FUNCTOR_colon2,
@@ -5092,8 +5420,7 @@ compileFileList(IOSTREAM *fd, int argc, char **argv)
     rc = writeWicTrailer(state);
 
   LD->qlf.write_state = NULL;
-  free_part_modules(state);
-  freeHeap(state, sizeof(*state));
+  freeWriteState(state);
 
   return rc;
 }
@@ -5122,8 +5449,7 @@ qlfCleanup(void)
     }
 
     LD->qlf.write_state = state->parent;
-    free_part_modules(state);
-    freeHeap(state, sizeof(*state));
+    freeWriteState(state);
   }
 
   if ( (buf=LD->qlf.getstr_buffer) )
@@ -5235,7 +5561,11 @@ BeginPredDefs(wic)
   PRED_DEF("$file_hash",	    2, file_hash,	     0)
   PRED_DEF("$qlf_module",	    2, qlf_module,	     0)
   PRED_DEF("$qlf_load",		    2, qlf_load,	     PL_FA_TRANSPARENT)
-  PRED_DEF("$add_directive_wic",    1, add_directive_wic,    PL_FA_TRANSPARENT)
+  PRED_DEF("$qlf_page_candidates",   3, qlf_page_candidates, 0)
+  PRED_DEF("$qlf_write_directory",   1, qlf_write_directory, 0)
+  PRED_DEF("$qlf_directory",         2, qlf_directory,       0)
+  PRED_SHARE("$add_directive_wic",   1, add_directive_wic,   PL_FA_TRANSPARENT)
+  PRED_SHARE("$add_directive_wic",   2, add_directive_wic,   PL_FA_TRANSPARENT)
   PRED_DEF("$qlf_start_module",	    1, qlf_start_module,     0)
   PRED_DEF("$qlf_start_sub_module", 1, qlf_start_sub_module, 0)
   PRED_DEF("$qlf_start_file",	    1, qlf_start_file,	     0)
@@ -5243,7 +5573,8 @@ BeginPredDefs(wic)
   PRED_DEF("$qlf_include",          5, qlf_include,          0)
   PRED_DEF("$qlf_dependency",       1, $qlf_dependency,      0)
   PRED_DEF("$qlf_end_part",	    0, qlf_end_part,	     0)
-  PRED_DEF("$qlf_open",		    1, qlf_open,	     0)
+  PRED_SHARE("$qlf_open",	    1, qlf_open,	     0)
+  PRED_SHARE("$qlf_open",	    2, qlf_open,	     0)
   PRED_DEF("$qlf_close",	    0, qlf_close,	     0)
   PRED_DEF("$qlf_assert_clause",    2, qlf_assert_clause,    0)
   PRED_DEF("$open_wic",		    2, open_wic,	     0)

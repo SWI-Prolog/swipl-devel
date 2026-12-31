@@ -1745,12 +1745,26 @@ compiling/0.
 Source references (source_file/2) in the Quick Load File refer to
 the Prolog source file from which the compiled code originates.
 
+By default, qcompile/1 and qcompile/2 write an ordinary Quick Load File.
+Use \exam{qcompile(File, [directory(true)])} to request a directory
+that lets Prolog find individual predicates.
+Readers that ignore the directory can still load the file normally.
+
     \predicate{qcompile}{2}{:File, +Options}
 As qcompile/1, but processes additional options as defined by
 load_files/2.  \arg{Options} are passed to load_files/2.  In addition
 the following options are processed:
 
     \begin{description}
+	\termitem{directory}{+Boolean}
+If \const{true}, the compiler adds a directory when at least one
+predicate is worth loading separately. It compares the size of the
+compiled data and the estimated memory needed for the clauses with
+the cost of reading them separately. There is no minimum clause count.
+The default, \const{false}, skips collecting this information.
+Request the directory again when recompiling the file. This option
+does not change how the file is loaded.
+
 	\termitem{include}{+Include}
 What to include into the QLF file. Currently accepts only a single
 value: the atom \const{user}. When specified, files loaded indirectly

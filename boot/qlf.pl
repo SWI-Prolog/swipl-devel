@@ -52,22 +52,25 @@
     qinclude/1.
 
 %!  qcompile(:Files) is det.
+%!  qcompile(:Files, +Options) is det.
 %
 %   Compile Files as consult/1 and generate   a  Quick Load File for
-%   each compiled file.
+%   each compiled file. Use directory(true) to request a directory
+%   for loading predicates on demand. The default is directory(false).
 
 qcompile(M:Files) :-
     qcompile_(Files, M, []).
 qcompile(M:Files, Options) :-
-    '$option'(include(Incl), Options),
-    !,
-    '$must_be'(oneof(atom, include, [user]), Incl),
-    setup_call_cleanup(
-        asserta(qinclude(Incl), Ref),
-        qcompile_(Files, M, Options),
-        erase(Ref)).
-qcompile(M:Files, Options) :-
-    qcompile_(Files, M, Options).
+    '$option'(directory(Directory), Options, false),
+    '$must_be'(boolean, Directory),
+    (   '$option'(include(Incl), Options)
+    ->  '$must_be'(oneof(atom, include, [user]), Incl),
+        setup_call_cleanup(
+            asserta(qinclude(Incl), Ref),
+            qcompile_(Files, M, Options),
+            erase(Ref))
+    ;   qcompile_(Files, M, Options)
+    ).
 
 qcompile_([], _, _) :- !.
 qcompile_([H|T], M, Options) :-
@@ -97,6 +100,38 @@ qcompile_(FileName, _Module, _Options) :-
     throw(error(permission_error(compile, qlf, Absolute),
                 context(qcompile/1, 'No Prolog source file'))).
 
+% An import may call back through initialization, so keep the prefix
+% eager (reset). Unknown immediate goals require ordinary loading of
+% the entire file. The writer only needs the resulting action.
+'$write_directive'(Qualified) :-
+    strip_module(Qualified, _, Goal),
+    (   nonvar(Goal), directive_action(Goal, Action)
+    ->  '$add_directive_wic'(Qualified, Action)
+    ;   '$add_directive_wic'(Qualified)
+    ).
+
+directive_action(use_module(_), reset).
+directive_action(use_module(_,_), reset).
+directive_action(set_prolog_flag(_,_), begin).
+directive_action(dynamic(_), keep).
+directive_action(public(_), keep).
+directive_action(discontiguous(_), keep).
+directive_action(multifile(_), keep).
+directive_action(volatile(_), keep).
+directive_action(thread_local(_), keep).
+directive_action(meta_predicate(_), keep).
+directive_action(module_transparent(_), keep).
+directive_action(det(_), keep).
+directive_action(style_check(_), keep).
+directive_action(op(_,_,_), keep).
+directive_action(initialization(_), keep).
+directive_action(initialization(Goal, When), keep) :-
+    (   When == after_load
+    ;   When == now, nonvar(Goal),
+        % table/1 installs a wrapper. The tabled predicate stays eager.
+        ( Goal = '$wrap_tabled'(_,_) ; Goal = '$moded_wrap_tabled'(_,_,_,_,_) )
+    ).
+
 %!  '$qload_file'(+File, +Module, -Action, -LoadedModule, +Options)
 %
 %   Load predicate for .qlf files.  See init.pl
@@ -110,6 +145,16 @@ qcompile_(FileName, _Module, _Options) :-
                             Action, LoadedModule, Options),
             '$restore_lex_state'(LexState)),
         qclose(In, Ref)).
+
+lazy_library :-
+    current_predicate(qlf_lazy:save_directory/3),
+    !.
+lazy_library :-
+    load_files(library(qlf_lazy), [if(not_loaded), silent(true), imports([])]).
+
+'$save_page_directory'(Module, BufferBytes, Marks) :-
+    lazy_library,
+    qlf_lazy:save_directory(Module, BufferBytes, Marks).
 
 %!  qopen(+File, -Stream, -Ref) is det.
 %
