@@ -81,6 +81,29 @@ file_path(File, Path) :-
 
 :- begin_tests(qlf).
 
+test(module_conflict_output,
+     [ setup((tmp_file(qlf_current, A), file_name_extension(A, pl, Pl),
+              tmp_file(qlf_other, B), file_name_extension(B, pl, Other),
+              file_name_extension(B, qlf, Qlf))),
+       cleanup((unload_file(Pl), unload_file(Other), remove_files([Pl,Other,Qlf])))
+     ]) :-
+    write_source(Other, ":- module(qlf_conflict, [other/0]).\nother.\n"),
+    qcompile(Other, [imports([])]),
+    unload_file(Other),
+    write_source(Pl, ":- module(qlf_conflict, []).\noriginal.\n"),
+    load_files(Pl, [imports([])]),
+    current_prolog_flag(debug_on_error, Debug),
+    setup_call_cleanup(
+        ( set_prolog_flag(debug_on_error, false),
+          asserta(user:thread_message_hook(qlf(module_conflict(_,qlf_conflict,_)), error, _), R1),
+          asserta(user:thread_message_hook(qlf(missing_export(_,qlf_conflict,other/0)), error, _), R2)
+        ),
+        with_output_to(string(Out),
+                       (write(before), load_files(Qlf, [imports([])]), write(after))),
+        (erase(R2), erase(R1), set_prolog_flag(debug_on_error, Debug))),
+    Out == "beforeafter",
+    qlf_conflict:original.
+
 test(unicode,
      [ Found =@= Expected,
        setup(test_files(unicode, Prolog, Qlf)),
