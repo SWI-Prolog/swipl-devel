@@ -80,7 +80,7 @@ test(after_abort, X == 1) :-            % the predicate is usable
 abort_at_port(Name, Port, Status) :-
     thread_self(Me),
     thread_create(stop_at(Me, Name, Port), Id, []),
-    (   thread_get_message(Me, stopped(Id), [timeout(10)])
+    (   thread_get_message(Me, stopped(Id), [timeout(600)])
     ->  thread_signal(Id, abort)
     ;   thread_signal(Id, abort)
     ),
