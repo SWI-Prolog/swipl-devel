@@ -63,6 +63,35 @@ Known weaknesses:
     failed goals from clauses that do not matter.
   - One program is not enough to conclude that the rules are good.
 
+## Hide auxiliary predicates
+
+Proposed by Jan (2026-12-31), not implemented.  The overview of the call graph
+of a file hides predicates that only support another predicate.  P supports D
+if all calls from the entry points of the file to P go through D, i.e., D
+_dominates_ P.  The entry points are the exported and dynamic predicates and
+those that are not called in the file.  See `file_dominators/2` in
+`pce_call_graph.pl` (xpce).
+
+In the tree we can use this as we use tabling: skip goals for auxiliary
+predicates and show the goals they call, if these are not auxiliaries
+themselves.  The auxiliaries are visible after expanding a goal, as in the
+overview.
+
+  - This does not need tabling, so it applies to programs such as `chat80`.
+  - It adds little to showing only tabled goals, unless the auxiliaries are
+    tabled.
+  - The plain rule hides too much.  In `amb_metaprogram.pl` of DR-Prolog,
+    `overruled/2` is only called by `defeasibly/1` and `defeated/2` only by
+    `overruled/2`.  So `defeasibly/1` dominates both, while these are what
+    explains the result.  Tabled predicates must thus not be auxiliaries.
+    Possibly the same holds for predicates that (indirectly) call the
+    predicate they support, but this also keeps `defeasibly_provable/1`.
+  - It hides too little for predicates that are exported to be used in one
+    other file, such as `supportive_rule/3` and `negation/2`.  This needs
+    the dominators of the program rather than those of the file.
+  - `file_dominators/2` is not exported and uses the model of the xpce tool.
+    The algorithm must move to a library that does not need xpce.
+
 ## Programs that do not use tabling
 
 There are no goals that we know to be the concepts.  Candidates that can be
@@ -102,5 +131,7 @@ the requests of the user.
      for failed goals.
   2. Try the rules on more programs: win/1 on larger graphs, the programs in
      `tabling.md` and OpenRuleBench.  Compare to what a user needs to see.
-  3. If this holds, add the rules as a third way to show goals.
-  4. Do the LLM experiment on a program without tabling, e.g., `chat80`.
+  3. Move the dominators to a library and use them to hide auxiliaries.  Try
+     this on `chat80` and on the tabled programs.
+  4. If this holds, add the rules as a third way to show goals.
+  5. Do the LLM experiment on a program without tabling, e.g., `chat80`.
