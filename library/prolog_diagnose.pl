@@ -41,6 +41,7 @@
             dd_search/3,              % +Node, -Call, +Options
             dd_open_tabled/4,         % +Node, -Open, -Why, +Options
             dd_clause/2,              % +Node, -ClauseRef
+            dd_clauses/4,             % +Node, +Children, -Clauses, +Options
             dd_location/2,            % +Node, -Location
             dd_call_site/3,           % +Node, -ClauseRef, -PC
             dd_call_location/2,       % +Node, -Location
@@ -115,11 +116,14 @@ selected or combined from all results of the clauses.
     answers of the table, they are judged separately.
 */
 
-:- autoload(library(apply), [exclude/3, include/3, maplist/3]).
+:- autoload(library(apply), [convlist/3, exclude/3, include/3, maplist/3]).
 :- autoload(library(error), [domain_error/2, existence_error/2]).
-:- autoload(library(lists), [append/2, last/2, list_to_set/2, member/2, memberchk/2]).
+:- autoload(library(lists),
+            [ append/2, last/2, list_to_set/2, max_list/2, member/2, memberchk/2
+            ]).
 :- autoload(library(option), [option/3]).
-:- autoload(library(pairs), [group_pairs_by_key/2, pairs_keys_values/3]).
+:- autoload(library(pairs),
+            [group_pairs_by_key/2, pairs_keys/2, pairs_keys_values/3]).
 :- autoload(library(prolog_code), [comma_list/2, is_control_goal/1]).
 :- autoload(library(prolog_clause), [clause_info/5]).
 :- autoload(library(prolog_proof),
@@ -133,8 +137,10 @@ selected or combined from all results of the clauses.
               search_negated/3, proof_search/3, answer_undefined/1,
               answer_children/3,
               answer_call/2, answer_clause/2, search_call_pc/3,
-              search_property/2
+              search_property/2, search_answers/2, search_started/2,
+              search_status/2
             ]).
+:- autoload(library(solution_sequences), [limit/2]).
 :- autoload(library(prolog_stack), [clause_goal_lines/4]).
 :- autoload(library(wfs), [delays_residual_program/2]).
 
@@ -278,6 +284,128 @@ dd_clause(proof, Node, Clause) :-
     proof_clause(Node, Clause).
 dd_clause(answer, Node, Clause) :-
     answer_clause(Node, Clause).
+
+%!  dd_clauses(+Node, +Children, -Clauses, +Options) is semidet.
+%
+%   Tells for each clause of the predicate called by Node, which must be of
+%   kind `call`, what happened.  Children are the children of Node as
+%   provided by dd_children/3.  Does not run goals.  Clauses is a list of
+%   terms clause(ClauseRef,Status), where Status is one of
+%
+%     - no_match
+%       The head does not unify with the goal.  This includes unifications
+%       at the start of the body that are moved into the head.
+%     - answers(Count)
+%       The clause gave Count answers.
+%     - undefined(Count)
+%       The clause gave Count answers, which are all undefined.
+%     - failed(PC)
+%       The clause gave no answers.  The goal that returns to PC is the last
+%       one that was called and it has no answers.  See dd_call_site/3.
+%     - raised(PC)
+%       As failed(PC), but the goal raised an exception.
+%     - stopped(PC)
+%       The clause gave no answers.  The goal that returns to PC is the last
+%       one that was called and it has answers.  Thus, something that is not
+%       recorded failed after it, such as a unification.
+%     - match
+%       The head unifies and the clause gave no answers.  There is no
+%       recorded goal.  Either a goal that is not recorded failed or
+%       the clause was not used because an earlier clause has a cut.
+%
+%   This uses the current clauses, so the result may be wrong for a dynamic
+%   predicate that was changed.  The _last_ goal is the last one in the
+%   clause.  Options:
+%
+%     - max_clauses(+Count)
+%       If the predicate has more than Count clauses, do not include those
+%       that have status `no_match` and stop after Count.  Default is 100.
+%
+%   Fails if there are no clauses we can access.
+
+dd_clauses(Node, Children, Clauses, Options) :-
+    dd_kind(Node, call),
+    dd_goal(Node, Goal0),
+    callable_goal(Goal0),
+    predicate_property(Goal0, implementation_module(M)),
+    \+ module_property(M, class(system)),
+    strip_module(Goal0, _, Goal1),
+    copy_term_nat(Goal1, Goal),
+    predicate_property(M:Goal, number_of_clauses(Total)),
+    Total > 0,
+    option(max_clauses(Max), Options, 100),
+    clause_answers(Node, Children, Answers),
+    findall(Clause-(PC-Child),
+            ( member(Child, Children),
+              node_call(Child, Clause-PC)
+            ), Calls),
+    (   predicate_property(M:Goal, ssu)
+    ->  Match = subsumes
+    ;   Match = unify
+    ),
+    functor(Goal, Name, Arity),
+    functor(General, Name, Arity),
+    catch(findall(clause(Clause,Status),
+                  limit(Max,
+                        ( clause(M:General, _, Clause),
+                          clause_status(Match, Goal, General, Clause,
+                                        Answers, Calls, Status),
+                          \+ ( Status == no_match, Total > Max )
+                        )),
+                  Clauses),
+          error(permission_error(_,_,_), _), fail).
+
+%   Answers is a list Clause-Truth, where Truth is `true` or `undefined`, for
+%   the clauses that gave an answer.  The answers of a
+%   tabled goal come from its table and have no clause.  In this case the
+%   children are from running the clauses.
+
+clause_answers(Node, Children, Clauses) :-
+    (   dd_property(Node, tabled),
+        Children = [Child|_],
+        dd_kind(Child, call)
+    ->  search_started(Child, Call)
+    ;   Call = Node
+    ),
+    search_answers(Call, Answers),
+    convlist(clause_answer, Answers, Clauses).
+
+clause_answer(Answer, Clause-Truth) :-
+    answer_clause(Answer, Clause),
+    (   answer_undefined(Answer)
+    ->  Truth = undefined
+    ;   Truth = true
+    ).
+
+clause_status(_, _, _, Clause, Answers, _, Status),
+    findall(Truth, member(Clause-Truth, Answers), Truths),
+    Truths = [_|_] =>
+    length(Truths, Count),
+    (   memberchk(true, Truths)
+    ->  Status = answers(Count)
+    ;   Status = undefined(Count)
+    ).
+clause_status(_, _, _, Clause, _, Calls, Status),
+    findall(PC-Child, member(Clause-(PC-Child), Calls), Called),
+    Called = [_|_] =>
+    pairs_keys(Called, PCs),
+    max_list(PCs, Last),
+    findall(Child, member(Last-Child, Called), LastCalls),
+    (   member(Call, LastCalls),
+        search_status(Call, raised)
+    ->  Status = raised(Last)
+    ;   member(Call, LastCalls),
+        \+ dd_property(Call, answer_count(0))
+    ->  Status = stopped(Last)
+    ;   Status = failed(Last)
+    ).
+clause_status(unify, Goal, Head, _, _, _, Status), Goal \= Head =>
+    Status = no_match.
+clause_status(subsumes, Goal, Head, _, _, _, Status),
+    \+ subsumes_term(Head, Goal) =>
+    Status = no_match.
+clause_status(_, _, _, _, _, _, Status) =>
+    Status = match.
 
 %!  dd_location(+Node, -Location) is semidet.
 %

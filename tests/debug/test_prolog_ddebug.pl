@@ -62,6 +62,41 @@ test_prolog_ddebug :-
 
 :- if(current_predicate(system:'$search_new'/2)).
 
+%   Predicates for testing dd_clauses/4.
+
+c(1).
+c(2).
+
+cl(1) :- !, c(1).
+cl(X) :- X > 1, c(X).
+cl(_).
+
+cl2(a) :- c(1).
+cl2(b) :- c(1).
+cl2(_) :- c(1), c(3), c(1).
+cl2(X) :- X = c.
+
+cl_stop(X) :- c(Y), Y = f(X).
+
+cl_ssu(f(_)) => true.
+cl_ssu(_) => c(1).
+
+cl_raise(X) :- c(1), _ is X+1.
+
+:- table cl_tab/1.
+cl_tab(X) :- c(X).
+cl_tab(X) :- c(4), X = 4.
+cl_tab(5).
+
+:- table cl_undef/1.
+cl_undef(1) :- tnot(cl_undef(1)).
+cl_undef(2).
+
+cl_dyn(1).
+cl_dyn(2).
+cl_dyn(3).
+cl_dyn(X) :- c(X).
+
 :- begin_tests(diagnose).
 
 test(wrong, Bug == bug(insert2(4,[2,3],[2,4,3]))) :-
@@ -114,7 +149,73 @@ relative_line(_, _, -, -).
 relative_line(File, Line0, File:Line, Rel) :-
     Rel is Line-Line0.
 
+test(clauses, L =@= [answers(1), match, match]) :-
+    clauses(cl(1), L).
+test(clauses, L =@= [no_match, answers(1), failed(c(3),b), no_match]) :-
+    clauses(cl2(b), L).
+test(clauses, L =@= [no_match, no_match, failed(c(3),z), no_match]) :-
+    clauses(cl2(z), L).
+test(clauses, L =@= [stopped(c(_),1)]) :-
+    clauses(cl_stop(1), L).
+test(clauses, L =@= [no_match, answers(1)]) :-
+    clauses(cl_ssu(_), L).
+test(clauses, L =@= [raised(_ is a+1,a)]) :-
+    clauses(cl_raise(a), L).
+test(clauses, [ cleanup(abolish_all_tables),
+                L =@= [answers(2), failed(c(4),_), answers(1)] ]) :-
+    clauses(cl_tab(_), L).
+test(clauses, [ cleanup(abolish_all_tables),
+                L =@= [undefined(1), answers(1)] ]) :-
+    clauses(cl_undef(_), L).
+test(clauses, L =@= [failed(c(7),7)]) :-
+    clauses(cl_dyn(7), L, [max_clauses(2)]).
+test(clauses, fail) :-
+    clauses(atom_length(a, 2), _).
+
 :- end_tests(diagnose).
+
+%   clauses(:Goal, -Status, +Options)
+%
+%   Replace the PC by the goal called there and the argument of Goal.
+
+clauses(Goal, Status) :-
+    clauses(Goal, Status, []).
+
+clauses(Goal, Status, Options) :-
+    catch(record_search(Goal, Root), _, true),
+    (   var(Root)
+    ->  record_search(catch(Goal, _, true), Root)
+    ;   true
+    ),
+    dd_children(Root, Calls),
+    member(Call, Calls),
+    find_call(Call, Goal, Node),
+    !,
+    dd_children(Node, Children),
+    dd_clauses(Node, Children, Clauses, Options),
+    maplist(clause_status(Goal, Children), Clauses, Status).
+
+find_call(Node, Goal, Node) :-
+    dd_goal(Node, _:Goal1),
+    Goal1 =@= Goal,
+    !.
+find_call(Node, Goal, Call) :-
+    dd_children(Node, Children),
+    member(Child, Children),
+    find_call(Child, Goal, Call),
+    !.
+
+clause_status(Goal, Children, clause(Clause,Status0), Status) :-
+    (   Status0 =.. [Type,PC],
+        memberchk(Type, [failed,raised,stopped])
+    ->  member(Child, Children),
+        dd_call_site(Child, Clause, PC),
+        !,
+        dd_goal(Child, _:Called),
+        arg(1, Goal, Arg),
+        Status =.. [Type,Called,Arg]
+    ;   Status = Status0
+    ).
 
 :- begin_tests(ddebug).
 

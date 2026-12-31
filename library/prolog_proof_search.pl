@@ -45,6 +45,7 @@
             search_children/3,          % +Call, -Calls, +Options
             search_open/3,              % +Call0, -Call, +Options
             search_negated/3,           % +Goal, -Call, +Options
+            search_started/2,           % +Call0, -Call
             search_before/2,            % +Call, -Answers
             answer_children/2,          % +Answer, -Answers
             answer_children/3,          % +Answer, -Answers, +Options
@@ -226,6 +227,15 @@ goal_call(Root, Call) :-
     ->  Call = Call0
     ;   Call = Root
     ).
+
+%!  search_started(+Call0, -Call) is det.
+%
+%   Call is the call for the goal for which the search that holds Call0 was
+%   started.  If Call0 is a child of the result of search_open/3 this gives
+%   the call that has the answers with their clauses.
+
+search_started('$search'(S, _), Call) :-
+    goal_call('$search'(S, 1), Call).
 
 %   call_field(+Field, +Search, +Index, -Value) is det.
 %

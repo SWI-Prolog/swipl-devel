@@ -235,6 +235,17 @@ tree.  Closing the window or using \const{q} accepts the answer that is
 being shown.  This window only allows for browsing the goals.  Use ddebug/1
 to find a bug by judging goals.
 
+The source shows the clause that was used to prove the goal.  If there is no
+such clause, e.g., because the goal failed, it shows what happened to the
+clauses of the predicate.  Clauses whose head does not match the goal are
+grey.  If a clause matches but gave no answer, the last goal that was called is
+marked.  This is red if that goal failed.  It is marked as \emph{redo} if the
+goal succeeded, but something after it failed.  Clauses that gave an answer
+have their head marked.  The line above the source tells what is shown.
+Click \textsf{Called from} or use \const{c} to see the goal in the clause that
+called it.  This is also shown if the predicate has no source, e.g., for
+built-in predicates.
+
 Type in the field above the goals or use \const{/} to filter the goals.  This
 highlights the text in the goals that match and also shows the goals that
 called them.  The text

@@ -45,6 +45,11 @@ line that asks the question.
   - **Source** shows the clause, with each goal of the body marked by its
     result: succeeded, failed, raised or not reached.  Clicking a goal goes
     to its node.
+    Implemented: the clause of a proof.  For a call, the predicate, where
+    `dd_clauses/4` tells what happened to each clause.  `c` switches to the
+    call and back.  Not yet: marking all goals of the clause and clicking them.
+    Next: show the bindings behind the lines.  This needs an editor that can
+    draw text that is not in the buffer.
   - **Bindings** shows the variables of the clause.  For a call from a
     search, there is a choice list for the answers.
   - **Question line**: the text of the terminal version, and the bug if we
