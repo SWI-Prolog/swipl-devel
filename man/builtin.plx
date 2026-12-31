@@ -429,13 +429,17 @@ demand. The following restrictions apply:
     \const{prolog} or into a module of class \const{system} or
     \const{library} (see module_property/2).
     \item The only directives accepted are encoding/1, op/3, dynamic/1,
-    thread_local/1, style_check/1 and set_prolog_flag/2 for the flags
+    thread_local/1, discontiguous/1, multifile/1, mode/1, style_check/1
+    and set_prolog_flag/2 for the flags
     \prologflag{back_quotes}, \prologflag{character_escapes},
     \prologflag{double_quotes}, \prologflag{rational_syntax} and
     \prologflag{var_prefix}.  Predicates and operators may not be
     module-qualified.  These flags are restored after loading the file.
-    \item Clauses may not be module-qualified.  Quasi quotations are
-    not supported.
+    Note that \const{mode} is not an operator by default, i.e., use
+    \exam{:- mode(p(+,-)).}
+    \item Clauses may not be module-qualified.  This ensures that the
+    caller rather than the file decides on the module that is modified.
+    Quasi quotations are not supported.
     \item The file cannot define a module, \fileext{qlf} files are not
     used and the file cannot be compiled using qcompile/1.
 \end{itemize}

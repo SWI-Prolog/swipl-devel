@@ -362,6 +362,15 @@ data_directive(dynamic(Spec), _, data(Type,Module,_)),
 data_directive(thread_local(Spec), _, data(_,Module,_)),
     unqualified(Spec) =>
     '$set_pattr'(Spec, Module, pred, thread_local(true)).
+data_directive(discontiguous(Spec), _, data(_,Module,_)),
+    unqualified(Spec) =>
+    '$set_pattr'(Spec, Module, pred, discontiguous(true)).
+data_directive(multifile(Spec), _, data(_,Module,_)),
+    unqualified(Spec) =>
+    '$set_pattr'(Spec, Module, pred, multifile(true)).
+data_directive(mode(Heads), _, data(_,Module,_)),
+    unqualified(Heads) =>
+    @(mode(Heads), Module).
 data_directive(style_check(Style), _, _) =>
     style_check(Style).
 data_directive(set_prolog_flag(Flag, Value), _, _),

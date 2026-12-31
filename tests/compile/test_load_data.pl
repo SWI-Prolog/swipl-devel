@@ -101,6 +101,26 @@ add_error(error(Formal, _)) :-
     nb_getval(load_data_errors, L),
     nb_setval(load_data_errors, [Formal|L]).
 
+%!  messages(:Goal, -Messages)
+%
+%   Run Goal silently, collecting the printed errors and warnings.
+
+:- meta_predicate messages(0, -).
+
+messages(Goal, Messages) :-
+    nb_setval(load_data_messages, []),
+    setup_call_cleanup(
+        asserta((user:thread_message_hook(Term, Kind, _) :-
+                     test_load_data:add_message(Kind, Term)), Ref),
+        once(Goal),
+        erase(Ref)),
+    nb_getval(load_data_messages, Messages).
+
+add_message(Kind, Term) :-
+    memberchk(Kind, [error,warning]),
+    nb_getval(load_data_messages, L),
+    nb_setval(load_data_messages, [Term|L]).
+
 :- begin_tests(load_data).
 
 test(static, Xs-Line == [1,2]-2) :-
@@ -206,6 +226,46 @@ test(syntax_error, Xs-N == [1,3]-1) :-
                 length(Errors, N)
               )).
 
+test(discontiguous, Xs-Msgs == [1,2]-[]) :-
+    with_file(":- discontiguous p/1, r/1.\np(1).\nq(1).\np(2).\n", File,
+              ( messages(load_files(ld_discont:File, [format(data)]), Msgs),
+                findall(X, ld_discont:p(X), Xs)
+              )).
+test(multifile, L == [[1,2],[2,3],[2]]) :-
+    with_file(":- multifile p/1.\np(1).\n", File1,
+              with_file(":- multifile p/1.\np(2).\n", File2,
+                        ( load_files(ld_multi:File1, [format(data)]),
+                          load_files(ld_multi:File2, [format(data)]),
+                          findall(X, ld_multi:p(X), L1),
+                          rewrite(File1, ":- multifile p/1.\np(3).\n"),
+                          load_files(ld_multi:File1,
+                                     [format(data), if(changed)]),
+                          findall(X, ld_multi:p(X), L2),
+                          unload_file(File1),
+                          findall(X, ld_multi:p(X), L3),
+                          msort(L2, L2s),
+                          L = [L1,L2s,L3]
+                        ))).
+test(multifile_dynamic, Xs == [1,2]) :-
+    with_file(":- multifile p/1.\np(1).\np(2).\n", File,
+              ( load_files(ld_multi_dyn:File,
+                           [format(data), all_dynamic(true)]),
+                assertion(predicate_property(ld_multi_dyn:p(_), dynamic)),
+                assertion(predicate_property(ld_multi_dyn:p(_), multifile)),
+                findall(X, ld_multi_dyn:p(X), Xs)
+              )).
+test(mode, M1-M2 == p(+,-)-q(?)) :-
+    with_file(":- mode((p(+,-),q(?))).\np(1,a).\nq(1).\n", File,
+              ( load_files(ld_mode:File, [format(data)]),
+                predicate_property(ld_mode:p(_,_), mode(M1)),
+                predicate_property(ld_mode:q(_), mode(M2))
+              )).
+test(mode_op, M == p(+)) :-
+    with_file(":- op(1150, fx, mode).\n:- mode p(+).\np(1).\n", File,
+              ( load_files(ld_mode_op:File, [format(data)]),
+                predicate_property(ld_mode_op:p(_), mode(M))
+              )).
+
 %   The data is unloaded; syntax changes must not outlive the load.
 
 ld_flags_check(abc, Y, Z) :-
@@ -238,6 +298,12 @@ refused(":- dynamic([a/1|user:evil/1]).",       directive).
 refused(":- dynamic((user:evil/1 as incremental)).", directive).
 refused(":- dynamic(((a/1,user:evil/1) as incremental)).", directive).
 refused(":- thread_local([user:evil/1]).",      directive).
+refused(":- discontiguous(user:evil/1).",       directive).
+refused(":- multifile(user:evil/1).",           directive).
+refused(":- multifile((a/1,user:evil/1)).",     directive).
+refused(":- mode(user:evil(+)).",               directive).
+refused(":- mode((a(+),user:evil(+))).",        directive).
+refused(":- multifile(term_expansion/2).\nterm_expansion(_, []).", hook).
 refused(":- op(200, xfx, user:evil).",          directive).
 refused(":- op(200, xfx, [a,user:evil]).",      directive).
 refused(":- op(200, xfx, [user:evil]).",        directive).
@@ -466,6 +532,14 @@ test(private, L == [[1,2],[],[1,2,1,2]]) :-
                 values(ld_thr, L3),
                 L = [L1,L2,L3]
               )).
+test(declarations, Xs-Msgs == [1,2]-[]) :-
+    with_file(":- discontiguous p/1.\n:- multifile p/1.\n:- mode(p(+)).\n\c
+               p(1).\nq(1).\np(2).\n", File,
+              messages(load_files(ld_thr_decl:File,
+                                  [format(data), thread_local(true)]),
+                       Msgs)),
+    assertion(predicate_property(ld_thr_decl:p(_), thread_local)),
+    values(ld_thr_decl, Xs).
 test(concurrent, Ls == [10000,10000,10000,10000]) :-
     numlist(1, 10000, Nums),
     with_output_to(string(Text), forall(member(X, Nums),
