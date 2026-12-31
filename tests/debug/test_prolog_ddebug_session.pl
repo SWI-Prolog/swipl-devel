@@ -39,7 +39,7 @@
 :- use_module(library(prolog_diagnose)).
 :- use_module(library(prolog_ddebug_session)).
 :- autoload(library(apply), [exclude/3]).
-:- autoload(library(lists), [last/2, member/2]).
+:- autoload(library(lists), [last/2, member/2, nth1/3]).
 :- autoload(library(pairs), [pairs_keys/2]).
 
 /** <module> Test bindings and sessions for declarative debugging
@@ -439,6 +439,34 @@ test(undefined_describe, true) :-
                  G = C.goal
                ), Goals),
     assertion(Goals = [_]).
+
+test(describe_tabled, Tabled-Opened == []-true) :- % tnot(tb_win(2)) is not
+    tb_proof(tb_win(1), Node),
+    dd_session(Node, [], S),
+    dd_describe(S, Dict, []),
+    Opened = Dict.tabled,
+    findall(Goal, ( member(C, Dict.children),
+                    get_dict(tabled, C, true),
+                    Goal = C.goal
+                  ), Tabled).
+
+test(describe_undefined, Keys-Child == [1,1]-[1,1]) :- % a call
+    tb_proof(tb_win(1), Node),
+    dd_session(Node, [], S0),
+    dd_move(down(2), S0, S1),
+    dd_move(down(1), S1, S),
+    dd_describe(S, Dict, []),
+    Keys = [Dict.answer_count, Dict.undefined_count],
+    last(Dict.children, C),
+    Child = [C.answer_count, C.undefined_count].
+test(describe_failed, Status-Count-Tabled == failed-0-true) :-
+    tb_proof(tn_unreachable(1,_), Node),
+    dd_session(Node, [], S0),
+    once(( nth1(I, S0.children, Child), dd_goal(Child, _:tnot(_)) )),
+    dd_move(down(I), S0, S1),
+    dd_move(down(1), S1, S),
+    dd_describe(S, Dict, []),
+    Status-Count-Tabled = Dict.status-Dict.answer_count-Dict.tabled.
 
 test(tnot, Kind-Goal-Count == call-tn_reach(1,3)-0) :-
     tb_proof(tn_unreachable(1,_), Node),

@@ -85,7 +85,7 @@ For example, `2.s.1` is the first call made while running the second goal
 of the clause.
 */
 
-:- autoload(library(apply), [exclude/3, maplist/3, foldl/4]).
+:- autoload(library(apply), [exclude/3, include/3, maplist/3, foldl/4]).
 :- autoload(library(error), [must_be/2, existence_error/2]).
 :- autoload(library(lists), [last/2, member/2, nth1/3, reverse/2, append/3]).
 :- autoload(library(solution_sequences), [limit/2]).
@@ -662,6 +662,11 @@ goal_matches(Term, _:Goal) :-
 %     - undefined
 %       `true` if this is a proof or answer that is undefined according to
 %       the well-founded semantics.
+%     - tabled
+%       `true` if this is a goal for a tabled predicate.
+%     - undefined_count
+%       Number of answers of a call that are undefined.  Not present if
+%       there are none.
 %     - combined
 %       `true` if this is an answer that combines the results in `children`.
 %     - location, called_from
@@ -675,7 +680,7 @@ goal_matches(Term, _:Goal) :-
 %       List of dicts with keys `name` and `value`.
 %     - children
 %       List of dicts with keys `step`, `goal`, `verdict`, `undefined`,
-%       `trusted`, `status` and `answer_count`.
+%       `trusted`, `tabled`, `status`, `answer_count` and `undefined_count`.
 %     - no_children
 %       Reasons for not being allowed to find the children.
 %     - hides_goals
@@ -756,17 +761,22 @@ description(hides_goals, _, Node, true, _) :-
 description(Key, S, Node, Value, Options) :-
     child_description(Key, S, Node, Value, Options).
 
+%   Enumerates the keys, so these clauses must not use a cut.
+
 child_description(goal, _, Node, Text, Options) :-
     goal_text(Node, Text, Options).
 child_description(kind, _, Node, Kind, _) :-
     dd_kind(Node, Kind).
 child_description(undefined, _, Node, true, _) :-
-    dd_property(Node, undefined),
-    !.
+    is_undefined(Node).
+child_description(tabled, _, Node, true, _) :-
+    dd_goal(Node, Goal),                % the property is lost if we open it
+    Goal = _:Plain,
+    callable(Plain),
+    \+ \+ predicate_property(Goal, tabled).
 child_description(combined, _, Node, true, _) :-
     dd_kind(Node, proof),
-    dd_property(Node, combined),
-    !.
+    \+ \+ dd_property(Node, combined).
 child_description(verdict, S, Node, Verdict, _) :-
     dd_verdict(S, Node, Verdict0),
     (   dd_property(Node, undefined)
@@ -779,8 +789,17 @@ child_description(status, _, Node, Status, _) :-
 child_description(answer_count, _, Node, Count, _) :-
     dd_kind(Node, call),
     dd_property(Node, answer_count(Count)).
+child_description(undefined_count, _, Node, Count, _) :-
+    dd_kind(Node, call),
+    search_answers(Node, Answers),
+    include(is_undefined, Answers, Undefined),
+    length(Undefined, Count),
+    Count > 0.
 child_description(trusted, _, Node, true, _) :-
     \+ \+ dd_property(Node, trusted).
+
+is_undefined(Node) :-
+    \+ \+ dd_property(Node, undefined).
 
 %!  dd_question(+Node, -Question:string) is det.
 %
