@@ -92,6 +92,43 @@ overview.
   - `file_dominators/2` is not exported and uses the model of the xpce tool.
     The algorithm must move to a library that does not need xpce.
 
+## Mutual recursion
+
+Also proposed by Jan (2026-12-31), not implemented.  Dominators do not hide
+all auxiliaries of a loop: if a loop can be entered at two predicates, neither
+dominates the other.  So, consider the loop (SCC of the call graph) as a unit
+that is represented by one or more of its predicates and skip goals for the
+others.
+
+Not all loops are the same.  In DR-Prolog `defeasibly/1`,
+`defeasibly_provable/1`, `overruled/2` and `defeated/2` are one SCC.  Hiding
+all but one hides the explanation.  The difference is negation:
+
+  1. Compute the loops using only calls that are _not_ below negation.  Now
+     the only loop is `defeasibly/1` with `defeasibly_provable/1`.
+  2. A predicate that is called through negation is an entry point, as is an
+     exported one.  So `definitely/1`, `overruled/2` and `defeated/2` are not
+     auxiliaries.
+  3. A loop is represented by its predicates that are entry points or are
+     tabled, here `defeasibly/1`.  If there are none, by the predicate through
+     which it is entered.
+
+By hand, this leaves `defeasibly/1`, `definitely/1`, `overruled/2` and
+`defeated/2`, which is what we want, and it does not use that they are tabled.
+
+`library(prolog_call_cycles)` computes the call graph and the SCCs without xpce,
+also for all predicates that can be reached from a goal.  That graph is what we
+need for exported predicates that are only used in one other file.  Its edges
+hold the goal, which `library(prolog_auto_table)` uses to find calls through
+tnot/1.  To check: how it reports calls through `\+` and not_exists/1.
+
+Open: what to do with recursive goals for the predicate that represents the
+loop.  For `defeasibly/1` each is a new question and must be shown.  For a loop
+over a list, such as `isort/2`, one wants to see the first and expand it if this
+is where the problem is.  Possibly: hide a recursive goal if its result is the
+same (true, failed) and it was called without negation, but show the first
+that failed.
+
 ## Programs that do not use tabling
 
 There are no goals that we know to be the concepts.  Candidates that can be
@@ -131,7 +168,7 @@ the requests of the user.
      for failed goals.
   2. Try the rules on more programs: win/1 on larger graphs, the programs in
      `tabling.md` and OpenRuleBench.  Compare to what a user needs to see.
-  3. Move the dominators to a library and use them to hide auxiliaries.  Try
-     this on `chat80` and on the tabled programs.
+  3. Compute the predicates to show from the call graph: dominators and loops
+     without negation.  Try this on `chat80` and on the tabled programs.
   4. If this holds, add the rules as a third way to show goals.
   5. Do the LLM experiment on a program without tabling, e.g., `chat80`.
