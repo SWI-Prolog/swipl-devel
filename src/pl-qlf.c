@@ -292,6 +292,7 @@ typedef struct wic_state
   qlf_state *load_state;		/* current load-state */
 
   xr_table *XR;				/* external references */
+  bool read_error;			/* distinguish a failed read from a null XR */
 
   struct
   { int		invalid_wide_chars;	/* Cannot represent due to UCS-2 */
@@ -321,11 +322,12 @@ static void	saveWicClause(wic_state *state, Clause cl);
 static void	closePredicateWic(wic_state *state);
 static word	loadXRc(wic_state *state, int c);
 static atom_t	getBlob(wic_state *state);
-static atom_t	getAtom(IOSTREAM *fd, PL_blob_t *type);
+static atom_t	getAtom(wic_state *state, PL_blob_t *type);
 static bool	loadStatement(wic_state *state, int c, int skip);
 static bool	loadPart(wic_state *state, Module *module, int skip);
 static bool	loadInModule(wic_state *state, int skip);
 static bool	loadInclude(wic_state *state, int skip);
+static COLD bool qlfError(wic_state *state, const char *error, ...);
 static bool	qlfVersion(wic_state *state, const char *magic, int *vp);
 static atom_t	qlfFixSourcePath(wic_state *state, const char *raw);
 static bool	pushPathTranslation(wic_state *state, const char *loadname, int flags);
@@ -403,7 +405,8 @@ lookupXrId(wic_state *state, unsigned int id)
 { XrTable t = state->XR;
   unsigned int idx = MSB(id);
 
-  DEBUG(CHK_SECURE, assert(t->blocks[idx]));
+  if ( unlikely(!t->blocks[idx]) )
+    return qlfError(state, "Undeclared QLF symbol %u", id);
   return t->blocks[idx][id];
 }
 
@@ -418,6 +421,8 @@ storeXrId(wic_state *state, unsigned int id, word value)
     Word newblock;
 
     newblock = allocHeapOrHalt(bs*sizeof(word));
+    /* A nested definition may fail before its enclosing XR was stored. */
+    memset(newblock, 0, bs*sizeof(word));
     t->blocks[idx] = newblock-bs;
   }
 
@@ -431,15 +436,18 @@ storeXrId(wic_state *state, unsigned int id, word value)
 
 #define PATH_ISDIR	0x1		/* pushPathTranslation() flags */
 
-static bool
-qlfLoadError_ctx(wic_state *state, char *file, int line)
-{ fatalError("%s: QLF format error at index = %ld (%s:%d)",
-	     state->wicFile, Stell(state->wicFd), file, line);
+#define qlfLoadError(state) qlfError(state, "Invalid QLF record at %" PRId64, \
+				    Stell64((state)->wicFd))
 
-  return false;
+/* Primitive readers are also used by blob callbacks and the public QLF
+   API.  Latch a short read on the stream, preserving any original I/O
+   error or exception. Never interpret EOF (-1) as a final packed byte. */
+static COLD int
+qlfReadError(IOSTREAM *s)
+{ if ( !Sferror(s) )
+    Sseterr(s, SIO_FERR, "Invalid or truncated QLF data");
+  return 0;
 }
-
-#define qlfLoadError(state) qlfLoadError_ctx(state, __FILE__, __LINE__)
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 Load a string from the input stream.   There are two cases: 0-terminated
@@ -454,42 +462,38 @@ Returns NULL if the string is too large.
 char *
 qlfGetString(IOSTREAM *fd, size_t *length)
 { GET_LD
-  char *s;
-  size_t len = (size_t)qlfGetInt64(fd);
-  size_t i;
+  int64_t n = qlfGetInt64(fd);
 
-  if ( !length && len > PATH_MAX )
+  if ( n < 0 || (uint64_t)n > SIZE_MAX-1024 )
+  { qlfReadError(fd);
     return NULL;
-  if ( length && len > globalStackLimit() )
+  }
+  if ( Sferror(fd) )
+    return NULL;
+  size_t len = (size_t)n;
+  if ( len > (length ? globalStackLimit() : PATH_MAX) )
     return NULL;
 
   if ( LD->qlf.getstr_buffer_size < len+1 )
   { size_t size = ((len+1+1023)/1024)*1024;
+    char *tmp = realloc(LD->qlf.getstr_buffer, size);
 
-    if ( LD->qlf.getstr_buffer )
-      LD->qlf.getstr_buffer = realloc(LD->qlf.getstr_buffer, size);
-    else
-      LD->qlf.getstr_buffer = malloc(size);
-
-    if ( LD->qlf.getstr_buffer )
-      LD->qlf.getstr_buffer_size = size;
-    else
-      outOfCore();
+    if ( !tmp )
+    { PL_no_memory();
+      return NULL;
+    }
+    LD->qlf.getstr_buffer = tmp;
+    LD->qlf.getstr_buffer_size = size;
   }
 
-  for( i=0, s = LD->qlf.getstr_buffer; i<len; i++ )
-  { int c = Qgetc(fd);
-
-    if ( c == EOF )
-      fatalError("Unexpected EOF on QLF file at offset %d",
-		 Stell(fd));
-
-    *s++ = (char)c;
+  if ( Sfread(LD->qlf.getstr_buffer, 1, len, fd) != len )
+  { qlfReadError(fd);
+    return NULL;
   }
-  *s = EOS;
+  LD->qlf.getstr_buffer[len] = EOS;
 
   if ( length )
-    *length = (unsigned) len;
+    *length = len;
 
   return LD->qlf.getstr_buffer;
 }
@@ -502,15 +506,21 @@ a buffer of wchar_t objects.
 
 void
 qlfGetStringW(IOSTREAM *fd, Buffer buf)
-{ size_t i, len = (size_t)qlfGetInt64(fd);
+{ int64_t len = qlfGetInt64(fd);
   IOENC oenc = fd->encoding;
 
+  if ( len < 0 || (uint64_t)len > SIZE_MAX/sizeof(wchar_t) )
+  { qlfReadError(fd);
+    return;
+  }
   fd->encoding = ENC_UTF8;
-  for(i=0; i<len; i++)
+  for(int64_t i=0; i<len; i++)
   { int c = Sgetcode(fd);
 
     if ( c < 0 )
-      fatalError("Unexpected EOF in UCS atom");
+    { qlfReadError(fd);
+      break;
+    }
 
 #if SIZEOF_WCHAR_T == 2
     if ( c <= 0xffff )
@@ -531,28 +541,22 @@ qlfGetStringW(IOSTREAM *fd, Buffer buf)
 
 
 static atom_t
-getAtom(IOSTREAM *fd, PL_blob_t *type)
+getAtom(wic_state *state, PL_blob_t *type)
 { GET_LD
+  IOSTREAM *fd = state->wicFd;
   char buf[1024];
-  char *tmp, *s;
-  size_t len = (size_t)qlfGetInt64(fd);
-  size_t i;
+  char *tmp = buf;
+  int64_t n = qlfGetInt64(fd);
   atom_t a;
 
-  if ( len < sizeof(buf) )
-    tmp = buf;
-  else
-    tmp = allocHeapOrHalt(len);
-
-  for(s=tmp, i=0; i<len; i++)
-  { int c = Qgetc(fd);
-
-    if ( c == EOF )
-      fatalError("Unexpected EOF on intermediate code file at offset %d",
-		 Stell(fd));
-    *s++ = (char)c;
-  }
-  if ( type )
+  if ( n < 0 || (uint64_t)n > SIZE_MAX-1 || Sferror(fd) )
+    return qlfError(state, "Invalid QLF atom size");
+  size_t len = (size_t)n;
+  if ( len >= sizeof(buf) && !(tmp = malloc(len)) )
+    return PL_no_memory();
+  if ( Sfread(tmp, 1, len, fd) != len )
+    a = qlfError(state, "Truncated QLF atom");
+  else if ( type )
   { bool new;
 
     a = lookupBlob(tmp, len, type, &new);
@@ -561,7 +565,7 @@ getAtom(IOSTREAM *fd, PL_blob_t *type)
   }
 
   if ( tmp != buf )
-    freeHeap(tmp, len);
+    free(tmp);
 
   return a;
 }
@@ -572,7 +576,7 @@ getBlobType(IOSTREAM *fd)
 { const char *name;
 
   if ( !(name = qlfGetString(fd, NULL)) )
-    fatalError("Invalid blob type in QLF");
+    return NULL;
 
   return PL_find_blob_type(name);
 }
@@ -611,6 +615,8 @@ static int64_t
 qlfGetInt64(IOSTREAM *fd)
 { int c = Qgetc(fd);
 
+  if ( unlikely(c == EOF) )
+    return qlfReadError(fd);
   if ( c&0x80 )
   { DEBUG(MSG_QLF_INTEGER, Sdprintf("%" PRId64 "\n", zigzag_decode(c&0x7f)));
     return zigzag_decode(c&0x7f);
@@ -621,6 +627,8 @@ qlfGetInt64(IOSTREAM *fd)
     for(;;)
     { c = Qgetc(fd);
 
+      if ( unlikely(c == EOF || (shift == 63 && c != 0x81)) )
+	return qlfReadError(fd);
       if ( c&0x80 )
       { uint64_t l = (c&0x7f);
 	v |= l<<shift;
@@ -640,36 +648,37 @@ int32_t
 qlfGetInt32(IOSTREAM *fd)
 { int64_t val = qlfGetInt64(fd);
 
+  /* The VM signature can be an unsigned 32-bit bit pattern. */
+  if ( unlikely(val < INT32_MIN || val > UINT32_MAX) )
+    return qlfReadError(fd);
   return (int)val;
 }
 
 
+/* Most opcodes, flags and small references fit in a single byte. Keep
+   this path inline, without treating EOF as a terminal packed byte. */
 static unsigned int
-qlfGetUInt32(IOSTREAM *fd)
-{ unsigned int c = Qgetc(fd);
-
-  if ( c&0x80 )
-  { DEBUG(MSG_QLF_INTEGER, Sdprintf("%d\n", c&0x7f));
-    return c&0x7f;
-  } else
-  { unsigned int v = c&0x7f;
-    int shift = 7;
-
-    for(;;)
-    { c = Qgetc(fd);
-
-      if ( c&0x80 )
-      { unsigned int l = (c&0x7f);
-	v |= l<<shift;
-	DEBUG(MSG_QLF_INTEGER, Sdprintf("%d\n", v));
-	return v;
-      } else
-      { unsigned int b = c;
-	v |= b<<shift;
-	shift += 7;
-      }
-    }
+qlfGetUInt32Tail(IOSTREAM *fd, unsigned int v)
+{ if ( unlikely(v > 0x7f) )
+    return qlfReadError(fd);
+  for(unsigned int shift=7; shift<=28; shift+=7)
+  { int c = Qgetc(fd);
+    if ( unlikely(c == EOF || (shift == 28 && (c < 0x80 || c > 0x8f))) )
+      return qlfReadError(fd);
+    v |= (unsigned int)(c&0x7f) << shift;
+    if ( c&0x80 )
+      return v;
   }
+  return qlfReadError(fd);
+}
+
+static inline unsigned int
+qlfGetUInt32(IOSTREAM *fd)
+{ int c = Qgetc(fd);
+  unsigned int v = c >= 0x80 ? c-0x80 : qlfGetUInt32Tail(fd, c);
+
+  DEBUG(MSG_QLF_INTEGER, Sdprintf("%u\n", v));
+  return v;
 }
 
 
@@ -690,8 +699,8 @@ qlfGetDouble(IOSTREAM *fd)
   for(i=0; i<BYTES_PER_DOUBLE; i++)
   { int c = Qgetc(fd);
 
-    if ( c == -1 )
-      fatalError("Unexpected end-of-file in QLT file");
+    if ( c == EOF )
+      return qlfReadError(fd);
     cl[double_byte_order[i]] = (unsigned char)(c&0xff);
   }
 
@@ -739,9 +748,9 @@ loadXRc(DECL_LD wic_state *state, int c)
   { case XR_REF:
     { unsigned int xr = qlfGetUInt32(fd);
       DEBUG(MSG_QLF_XR, Sdprintf("Reuse XR(%d)\n", (long)xr));
-      word val = lookupXrId(state, xr);
-
-      return val;
+      if ( !xr || xr > state->XR->id || Sferror(fd) )
+	return qlfLoadError(state);
+      return lookupXrId(state, xr);
     }
     case XR_NIL:
       return ATOM_nil;
@@ -749,33 +758,43 @@ loadXRc(DECL_LD wic_state *state, int c)
       return ATOM_dot;
     case XR_ATOM:
     { id = ++state->XR->id;
-      xr = getAtom(fd, NULL);
+      if ( !(xr=getAtom(state, NULL)) )
+	return 0;
       DEBUG(MSG_QLF_XR, Sdprintf("XR(%d) = '%s'\n", id, stringAtom(xr)));
       break;
     }
     case XR_BLOB:
     { id = ++state->XR->id;
       xr = getBlob(state);
+      if ( !xr || Sferror(fd) )
+      { if ( xr )
+	  PL_unregister_atom(word2atom(xr));
+	return qlfError(state, "Cannot load QLF blob");
+      }
       DEBUG(MSG_QLF_XR, Sdprintf("XR(%d) = <blob>\n", id));
       break;
     }
     case XR_BLOB_TYPE:
     { id = ++state->XR->id;
-      xr = ptr2word(getBlobType(fd));
+      PL_blob_t *bt = getBlobType(fd);
+      if ( !bt )
+	return qlfLoadError(state);
+      xr = ptr2word(bt);
       DEBUG(MSG_QLF_XR,
 	    Sdprintf("XR(%d) = <blob-type>%s", id, word2ptr(PL_blob_t*, xr)->name));
       break;
     }
     case XR_FUNCTOR:
     { atom_t name;
-      size_t arity;
+      int64_t arity;
 
       id = ++state->XR->id;
       name = word2atom(loadXR(state));
-      arity = (size_t)qlfGetInt64(fd);
-      xr = (word) lookupFunctorDef(name, arity);
+      if ( !name || (arity=qlfGetInt64(fd)) < 0 || arity > INT_MAX || Sferror(fd) )
+	return qlfError(state, "Invalid QLF functor");
+      xr = (word) lookupFunctorDef(name, (size_t)arity);
       DEBUG(MSG_QLF_XR,
-	    Sdprintf("XR(%d) = %s/%d\n", id, stringAtom(name), arity));
+	    Sdprintf("XR(%u) = %s/%" PRId64 "\n", id, stringAtom(name), arity));
       break;
     }
     case XR_PRED:
@@ -784,7 +803,9 @@ loadXRc(DECL_LD wic_state *state, int c)
 
       id = ++state->XR->id;
       f = word2functor(loadXR(state));
-      m = word2ptr(Module, loadXR(state));
+      if ( !isFunctor(f) || arityFunctor(f) > MAXARITY ||
+	   !(m=word2ptr(Module, loadXR(state))) )
+	return qlfError(state, "Invalid QLF procedure");
       xr = ptr2word(lookupProcedure(f, m));
       DEBUG(MSG_QLF_XR,
 	    Sdprintf("XR(%d) = proc %s\n", id, procedureName(word2ptr(Procedure, xr))));
@@ -795,6 +816,8 @@ loadXRc(DECL_LD wic_state *state, int c)
       atom_t name;
       id = ++state->XR->id;
       name = word2atom(loadXR(state));
+      if ( !name )
+	return 0;
       xr = ptr2word(lookupModule(name));
       DEBUG(MSG_QLF_XR, Sdprintf("XR(%d) = module %s\n", id, stringAtom(name)));
       break;
@@ -803,7 +826,7 @@ loadXRc(DECL_LD wic_state *state, int c)
     { int64_t i = qlfGetInt64(fd);
       word w;
 
-      if ( !put_int64(&w, i) )
+      if ( Sferror(fd) || !put_int64(&w, i) )
 	return 0;
 
       return w;
@@ -812,7 +835,7 @@ loadXRc(DECL_LD wic_state *state, int c)
     { word w;
       double f = qlfGetDouble(fd);
 
-      if ( !put_double(&w, f) )
+      if ( Sferror(fd) || !put_double(&w, f) )
 	return 0;
 
       return w;
@@ -825,7 +848,9 @@ loadXRc(DECL_LD wic_state *state, int c)
       if ( (s = qlfGetString(fd, &len)) )
       { return globalString(len, s);
       } else
-      { raiseStackOverflow(GLOBAL_OVERFLOW);
+      { if ( Sferror(fd) )
+	  return qlfLoadError(state);
+	raiseStackOverflow(GLOBAL_OVERFLOW);
 	return 0;
       }
     }
@@ -835,8 +860,8 @@ loadXRc(DECL_LD wic_state *state, int c)
 
       initBuffer(&buf);
       qlfGetStringW(fd, (Buffer)&buf);
-      s = globalWString(entriesBuffer(&buf, wchar_t),
-			baseBuffer(&buf, wchar_t));
+      s = Sferror(fd) ? 0 : globalWString(entriesBuffer(&buf, wchar_t),
+					  baseBuffer(&buf, wchar_t));
       discardBuffer(&buf);
 
       return s;
@@ -857,11 +882,16 @@ loadXRc(DECL_LD wic_state *state, int c)
 	  PL_chars_t text;
 	  SourceFile sf;
 
+	  if ( !name || Sferror(fd) )
+	    return qlfError(state, "Invalid QLF source reference");
+	  atom_t path;
 	  PL_STRINGS_MARK();
-	  get_atom_text(name, &text);
-	  PL_mb_text(&text, REP_UTF8);
-	  sf = lookupSourceFile(qlfFixSourcePath(state, text.text.t), true);
+	  path = (get_atom_text(name, &text) && PL_mb_text(&text, REP_UTF8))
+	       ? qlfFixSourcePath(state, text.text.t) : 0;
 	  PL_STRINGS_RELEASE();
+	  if ( !path )
+	    return qlfError(state, "Invalid QLF source path");
+	  sf = lookupSourceFile(path, true);
 
 	  if ( sf->mtime == 0.0 )
 	  { sf->mtime  = time;
@@ -877,8 +907,7 @@ loadXRc(DECL_LD wic_state *state, int c)
 	  xr = 0;
 	  break;
 	default:
-	  xr = 0;			/* make gcc happy */
-	  fatalError("Illegal XR file index %d: %c", Stell(fd)-1, c);
+	  return qlfError(state, "Invalid QLF source file tag %d", c);
       }
 
       break;
@@ -886,9 +915,7 @@ loadXRc(DECL_LD wic_state *state, int c)
     case XR_NULL:
       return 0;
     default:
-    { xr = 0;				/* make gcc happy */
-      fatalError("Illegal XR entry at index %ld: %d", Stell(fd)-1, c);
-    }
+      return qlfError(state, "Illegal QLF symbol tag %d", c);
   }
 
   storeXrId(state, id, xr);
@@ -901,16 +928,19 @@ static atom_t
 getBlob(DECL_LD wic_state *state)
 { PL_blob_t *type = word2ptr(PL_blob_t*, loadXR(state));
 
+  if ( !type )
+    return 0;
   if ( type->load )
   { atom_t a;
+    wic_state *save = LD->qlf.read_state;
 
     LD->qlf.read_state = state;
     a = (*type->load)(state->wicFd);
-    LD->qlf.read_state = NULL;
+    LD->qlf.read_state = save;
 
     return a;
   } else
-  { return getAtom(state->wicFd, type);
+  { return getAtom(state, type);
   }
 }
 
@@ -982,10 +1012,10 @@ loadQlfTerm(DECL_LD wic_state *state, term_t term)
   term_t *vars;
   int rc;
 
-  DEBUG(MSG_QLF_TERM, Sdprintf("Loading from %ld ...", (long)Stell(fd)));
+  DEBUG(MSG_QLF_TERM, Sdprintf("Loading from %" PRId64 " ...", Stell64(fd)));
 
   nvars = qlfGetInt32(fd);
-  if ( nvars < 0 )
+  if ( nvars < 0 || (uint64_t)nvars*sizeof(*vars) > SIZE_MAX || Sferror(fd) )
     return qlfLoadError(state);
   if ( nvars <= (int)(sizeof(fast)/sizeof(*fast)) )
   { vars = fast;
@@ -1002,7 +1032,7 @@ loadQlfTerm(DECL_LD wic_state *state, term_t term)
   DEBUG(MSG_QLF_TERM,
 	Sdprintf("Loaded ");
 	PL_write_term(Serror, term, 1200, 0);
-	Sdprintf(" to %ld\n", (long)Stell(fd)));
+	Sdprintf(" to %" PRId64 "\n", Stell64(fd)));
   return rc;
 }
 
@@ -1064,21 +1094,23 @@ loadWicFd(wic_state *state)
 	popPathTranslation(state);
 	succeed;
       case 'W':
-	{ char *name = store_string(qlfGetString(fd, NULL) );
-
-	  if ( (name=qlfGetString(fd, NULL)) )
-	  { name = store_string(name);
-	    loadWicFile(name);
-	    continue;
-	  } else
-	  { fatalError("Invalid QLF: bad string");
-	    return false;
+	{ char *name;
+	  if ( !qlfGetString(fd, NULL) || !(name=qlfGetString(fd, NULL)) )
+	  { popPathTranslation(state);
+	    return qlfError(state, "Invalid WIC file name");
 	  }
+	  name = store_string(name);
+	  loadWicFile(name);
+	  remove_string(name);
+	  continue;
 	}
       case 'X':
 	break;
       default:
-	{ loadStatement(state, c, false);
+	{ if ( !loadStatement(state, c, false) && state->read_error )
+	  { popPathTranslation(state);
+	    return false;
+	  }
 	  continue;
 	}
     }
@@ -1099,6 +1131,8 @@ loadStatement(DECL_LD wic_state *state, int c, int skip)
       Module om = LD->modules.source;
       bool rval;
 
+      if ( !mname )
+	return false;
       LD->modules.source = lookupModule(mname);
       rval = loadPredicate(state, skip);
       LD->modules.source = om;
@@ -1121,8 +1155,12 @@ loadStatement(DECL_LD wic_state *state, int c, int skip)
 						 : NULL_ATOM);
 	source_line_no   = qlfGetInt32(fd);
 
-	if ( !loadQlfTerm(state, goal) )
-	  return false;
+	if ( !goal || !loadQlfTerm(state, goal) )
+	{ PL_discard_foreign_frame(cid);
+	  source_file_name = osf;
+	  source_line_no = oln;
+	  return qlfError(state, "Invalid QLF directive");
+	}
 	DEBUG(MSG_QLF_DIRECTIVE,
 	      if ( source_file_name )
 	      { Sdprintf("%s:%d: Directive: ",
@@ -1222,31 +1260,45 @@ mp_cpsign(ssize_t hdrsize, int mpsize)
 { return hdrsize >= 0 ? mpsize : -mpsize;
 }
 
-static void
-qlf_mpz_load(IOSTREAM *fd, Buffer buf)
-{ ssize_t hdrsize = (size_t)qlfGetInt64(fd);
+/* Reject signed-size overflow and impossible limb counts before allocating
+   the temporary byte string or importing a truncated number. */
+static bool
+qlf_mp_size(IOSTREAM *fd, ssize_t *size)
+{ int64_t n = qlfGetInt64(fd);
+  int64_t max = (int64_t)INT_MAX*sizeof(mp_limb_t);
+  if ( !n || n < -max || n > max ||
+       (uint64_t)ABS(n) > wsizeofInd(~(word)0)/2*sizeof(word)-8*sizeof(word) )
+    return false;
+  *size = (ssize_t)n;
+  return true;
+}
+
+static bool
+qlf_mpz_load(wic_state *state, Buffer buf)
+{ IOSTREAM *fd = state->wicFd;
+  ssize_t hdrsize;
   size_t wsize;			/* limb size in words */
   word m;
   Word p;
   char fast[1024];
-  char *cbuf;
-  size_t i;
+  char *cbuf = fast;
+
+  if ( !qlf_mp_size(fd, &hdrsize) )
+    return false;
   size_t bytes = ABS(hdrsize);
 
-  if ( bytes < sizeof(fast) )
-    cbuf = fast;
-  else
-    cbuf = PL_malloc(bytes);
-
-  for(i=0; i<bytes; i++)
-    cbuf[i] = (char)Qgetc(fd);
+  if ( bytes >= sizeof(fast) && !(cbuf = malloc(bytes)) )
+    return PL_no_memory();
+  if ( Sfread(cbuf, 1, bytes, fd) != bytes || !cbuf[0] )
+    goto error;
 
 #if O_BF
   bf_t bf;
   bf_import_dimension(&bf, (const unsigned char*)cbuf, bytes);
   wsize = BF_WSIZE(bf);
   m = mkIndHdr(wsize+2, TAG_INTEGER);
-  p = allocFromBuffer(buf, sizeof(word)*(wsize+3));
+  if ( !(p = allocFromBuffer(buf, sizeof(word)*(wsize+3))) )
+    goto error;
   *p++ = m;
   *p++ = mpz_size_stack(mp_cpsign(hdrsize, bf.len));
   *p++ = bf.expn;
@@ -1257,7 +1309,8 @@ qlf_mpz_load(IOSTREAM *fd, Buffer buf)
   mpz_t mpz;
   mpz_hdr_size(hdrsize, mpz, &wsize);
   m = mkIndHdr(wsize+1, TAG_INTEGER);
-  p = allocFromBuffer(buf, sizeof(word)*(wsize+2));
+  if ( !(p = allocFromBuffer(buf, sizeof(word)*(wsize+2))) )
+    goto error;
 
   *p++ = m;
   *p++ = mpz_size_stack(mp_cpsign(hdrsize, mpz->_mp_size));
@@ -1268,29 +1321,35 @@ qlf_mpz_load(IOSTREAM *fd, Buffer buf)
 #endif
 
   if ( cbuf != fast )
-    PL_free(cbuf);
+    free(cbuf);
+  return true;
+error:
+  if ( cbuf != fast )
+    free(cbuf);
+  return false;
 }
 
-static void
-qlf_mpq_load(IOSTREAM *fd, Buffer buf)
-{ ssize_t num_hdrsize = (ssize_t)qlfGetInt64(fd);
-  ssize_t den_hdrsize = (ssize_t)qlfGetInt64(fd);
+static bool
+qlf_mpq_load(wic_state *state, Buffer buf)
+{ IOSTREAM *fd = state->wicFd;
+  ssize_t num_hdrsize, den_hdrsize;
+  if ( !qlf_mp_size(fd, &num_hdrsize) || !qlf_mp_size(fd, &den_hdrsize) ||
+       den_hdrsize < 0 )
+    return false;
   size_t num_bytes = ABS(num_hdrsize);
   size_t den_bytes = ABS(den_hdrsize);
+  size_t bytes = num_bytes+den_bytes;
   char fast[1024];
-  char *nbuf, *dbuf;
+  char *nbuf = fast, *dbuf;
   size_t wsize, num_wsize, den_wsize;
   word m;
   Word p;
 
-  if ( num_bytes+den_bytes < sizeof(fast) )
-    nbuf = fast;
-  else
-    nbuf = PL_malloc(num_bytes+den_bytes);
+  if ( bytes >= sizeof(fast) && !(nbuf = malloc(bytes)) )
+    return PL_no_memory();
   dbuf = nbuf+num_bytes;
-
-  for(size_t i=0; i<num_bytes+den_bytes; i++)
-    nbuf[i] = (char)Qgetc(fd);
+  if ( Sfread(nbuf, 1, bytes, fd) != bytes || !nbuf[0] || !dbuf[0] )
+    goto error;
 
 #if O_BF
   bf_t nbf, dbf;
@@ -1300,7 +1359,8 @@ qlf_mpq_load(IOSTREAM *fd, Buffer buf)
   den_wsize = BF_WSIZE(dbf);
   wsize = num_wsize + den_wsize;
   m     = mkIndHdr(wsize+4, KIND_MPQ);
-  p     = allocFromBuffer(buf, sizeof(word)*(wsize+5));
+  if ( !(p = allocFromBuffer(buf, sizeof(word)*(wsize+5))) )
+    goto error;
 
   *p++ = m;
   *p++ = mpz_size_stack(mp_cpsign(num_hdrsize, nbf.len));
@@ -1321,7 +1381,8 @@ qlf_mpq_load(IOSTREAM *fd, Buffer buf)
   mpz_hdr_size(den_hdrsize, den, &den_wsize);
   wsize = num_wsize + den_wsize;
   m     = mkIndHdr(wsize+2, KIND_MPQ);
-  p     = allocFromBuffer(buf, sizeof(word)*(wsize+3));
+  if ( !(p = allocFromBuffer(buf, sizeof(word)*(wsize+3))) )
+    goto error;
 
   *p++ = m;
   *p++ = mpz_size_stack(mp_cpsign(num_hdrsize, num->_mp_size));
@@ -1336,7 +1397,12 @@ qlf_mpq_load(IOSTREAM *fd, Buffer buf)
 #endif
 
   if ( nbuf != fast )
-    PL_free(nbuf);
+    free(nbuf);
+  return true;
+error:
+  if ( nbuf != fast )
+    free(nbuf);
+  return false;
 }
 
 #endif /*O_BIGNUM*/
@@ -1380,7 +1446,7 @@ push_rlabel(vm_rlabel_state *state, unsigned int id, size_t offset)
   prev->offset = offset;
 }
 
-static void
+static bool
 resolve_rlabel(vm_rlabel_state *state, unsigned int id, Code base, Clause clause)
 { vm_rlabel *top    = topBuffer(&state->buf, vm_rlabel);
   vm_rlabel *bottom = baseBuffer(&state->buf, vm_rlabel);
@@ -1389,8 +1455,9 @@ resolve_rlabel(vm_rlabel_state *state, unsigned int id, Code base, Clause clause
   DEBUG(MSG_QLF_LABEL,
 	Sdprintf("%s: V_LABEL %d\n", predicateName(clause->predicate), id));
 
-  for(--top; top >= bottom; top--)
-  { if ( top->id < id )
+  while(top > bottom)
+  { --top;
+    if ( top->id < id )
     { copy++;
       continue;
     }
@@ -1400,7 +1467,8 @@ resolve_rlabel(vm_rlabel_state *state, unsigned int id, Code base, Clause clause
       size_t jmp;
 
       pc = stepPC(pc);				/* end of instruction */
-      assert(base[top->offset] == (code)id);
+      if ( base[top->offset] != (code)id )
+	return false;
       jmp = &base[state->soi] - pc;
       base[top->offset] = jmp;
       DEBUG(MSG_QLF_LABEL,
@@ -1424,6 +1492,7 @@ resolve_rlabel(vm_rlabel_state *state, unsigned int id, Code base, Clause clause
       break;
     }
   }
+  return true;
 }
 
 
@@ -1459,6 +1528,8 @@ loadPredicate(DECL_LD wic_state *state, int skip)
   Definition def;
   Clause clause;
   functor_t f = (functor_t) loadXR(state);
+  if ( !isFunctor(f) || arityFunctor(f) > MAXARITY )
+    return qlfLoadError(state);
   SourceFile csf = NULL;
 
   proc = skip ? lookupProcedure(f, LD->modules.source)
@@ -1509,14 +1580,13 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 	clause->line_no	     = qlfGetUInt32(fd);
 
 	{ SourceFile of = word2ptr(SourceFile, loadXR(state));
+	  if ( state->read_error )
+	    goto bad_clause;
 	  SourceFile sf = word2ptr(SourceFile, loadXR(state));
+	  if ( state->read_error || (!!sf != !!of) )
+	    goto bad_clause;
 	  srcindex_t ono = (of ? of->index : 0);
 	  srcindex_t sno = (sf ? sf->index : 0);
-	  if ( sf )
-	  { acquireSourceFile(sf);
-	    if ( of != sf )
-	      acquireSourceFile(of);
-	  }
 	  clause->owner_no = ono;
 	  clause->source_no = sno;
 	  /* Registering a skipped clause lets endConsult() delete the
@@ -1540,12 +1610,15 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 	  const char *ats;
 	  int n = 0;
 
+	  if ( unlikely(ison(fd, SIO_FERR|SIO_FEOF)) )
+	    goto bad_clause;
 	  lstate.soi = entriesBuffer(&buf, code);
 	  switch(op)
 	  { case V_LABEL:
 	    { unsigned lbl = qlfGetUInt32(fd);
-	      resolve_rlabel(&lstate, lbl, baseBuffer(&buf, code),
-			     baseBuffer(&buf, struct clause));
+	      if ( !resolve_rlabel(&lstate, lbl, baseBuffer(&buf, code),
+				   baseBuffer(&buf, struct clause)) )
+		goto bad_clause;
 	      continue;
 	    }
 	    case V_H_INTEGER:
@@ -1570,7 +1643,7 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 	  }
 
 	  if ( op >= I_HIGHEST )
-	    fatalError("Illegal op-code (%d) at %ld", op, Stell(fd));
+	    goto bad_clause;
 
 	  ats = VM_ARGTYPES(&codeTable[op]);
 	  DEBUG(MSG_QLF_VMI,
@@ -1597,21 +1670,30 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 	    { case CA1_LPROC:
 	      { if ( state->saved_version >= 71 )
 		{ functor_t f = word2functor(loadXR(state));
+		  if ( !isFunctor(f) || arityFunctor(f) > MAXARITY )
+		    goto bad_clause;
 		  Procedure proc = isCurrentProcedure(f, MODULE_system);
 
 		  if ( !proc || isoff(proc->definition, P_ISO) )
 		    proc = lookupProcedure(f, ctx);
+		  if ( !proc )
+		    goto bad_clause;
 		  addCode(ptr2code(proc));
 		  break;
 		}
 	      }
 	      /*FALLTHROUGH*/
 	      case CA1_PROC:
-	      { addCode(loadXR(state));
+	      { word w = loadXR(state);
+		if ( !w )
+		  goto bad_clause;
+		addCode(w);
 		break;
 	      }
 	      case CA1_FUNC:
 	      { word w = loadXR(state);
+		if ( !isFunctor(w) )
+		  goto bad_clause;
 		FunctorDef fd = valueFunctor(w);
 		if ( fd->name == ATOM_dict )
 		  has_dicts++;
@@ -1620,19 +1702,26 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 		break;
 	      }
 	      case CA1_DATA:
-	      { word w = loadXR(state);	/* see register_clause_symbols() */
+	      { word w = loadXR(state);
+		if ( !isAtom(w) && !isTaggedInt(w) )
+		  goto bad_clause;
 		addCode(w);
 		break;
 	      }
 	      case CA1_AFUNC:
 	      { functor_t f = word2functor(loadXR(state));
+		if ( !isFunctor(f) )
+		  goto bad_clause;
 		int  i = indexArithFunction(f);
-		assert(i>0);
+		if ( i <= 0 )
+		  goto bad_clause;
 		addCode(i);
 		break;
 	      }
 	      case CA1_MODULE:
 	      { Module m = word2ptr(Module, loadXR(state));
+		if ( state->read_error || (!m && op == I_CONTEXT) )
+		  goto bad_clause;
 		addCode(m);
 		if ( op == I_CONTEXT )
 		  ctx = m;
@@ -1651,8 +1740,12 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 	      case CA1_VAR:
 	      case CA1_FVAR:
 	      case CA1_CHP:
-		addCode((code)OFFSET_VAR(qlfGetInt64(fd)));
+	      { int64_t var = qlfGetInt64(fd);
+		if ( var < INT32_MIN || var > UINT32_MAX )
+		  goto bad_clause;
+		addCode((code)OFFSET_VAR(var));
 		break;
+	      }
 	      case CA1_WORD:
 	      { sword val = qlfGetInt64(fd);
 
@@ -1666,9 +1759,15 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 		break;
 	      }
 	      case CA1_STRING:		/* <n> chars */
-	      { size_t l = (size_t)qlfGetInt64(fd);
+	      { int64_t len = qlfGetInt64(fd);
 		int   c0 = Qgetc(fd);
 
+		size_t max = wsizeofInd(~(word)0)*sizeof(word);
+		if ( len < 0 || (c0 != 'B' && c0 != 'W') ||
+		     (c0 == 'B' && (!len || (uint64_t)len >= max)) ||
+		     (c0 == 'W' && (uint64_t)len+1 >= max/sizeof(pl_wchar_t)) )
+		  goto bad_clause;
+		size_t l = (size_t)len;
 		if ( c0 == 'B' )
 		{ size_t lw = (l+sizeof(word))/sizeof(word);
 		  size_t pad = (lw*sizeof(word) - l);
@@ -1676,15 +1775,18 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 		  char *s;
 
 		  DEBUG(MSG_QLF_VMI, Sdprintf("String of %ld bytes\n", l));
-		  bp = allocFromBuffer(&buf, sizeof(word)*(lw+1));
+		  if ( !(bp=allocFromBuffer(&buf, sizeof(word)*(lw+1))) )
+		  { PL_no_memory();
+		    goto bad_clause;
+		  }
 		  s = (char *)&bp[1];
 		  *bp = mkBlobHdr(lw, pad, TAG_STRING);
 		  bp += lw;
 		  *bp++ = 0L;
 		  *s++ = 'B';
 		  l--;
-		  while(l-- > 0)
-		    *s++ = (char)Qgetc(fd);
+		  if ( Sfread(s, 1, l, fd) != l )
+		    goto bad_clause;
 		} else
 		{ size_t i;
 		  size_t  bs = (l+1)*sizeof(pl_wchar_t);
@@ -1697,8 +1799,6 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 			Sdprintf("Wide string of %zd chars; lw=%zd; pad=%d\n",
 				 l, lw, pad));
 
-		  assert(c0 == 'W');
-
 		  addWord(m);		/* The header */
 		  addBuffer(&buf, 'W', char);
 		  for(i=1; i<sizeof(pl_wchar_t); i++)
@@ -1709,6 +1809,10 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 		  { int code = Sgetcode(fd);
 		    pl_wchar_t c = code;
 
+		    if ( code < 0 )
+		    { fd->encoding = oenc;
+		      goto bad_clause;
+		    }
 		    if ( (int)c != code )
 		    { state->errors.invalid_wide_chars++;
 		      c = UTF8_MALFORMED_REPLACEMENT;
@@ -1725,20 +1829,21 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 	      }
 #ifdef O_BIGNUM
 	      case CA1_MPZ:
-		DEBUG(MSG_QLF_VMI, Sdprintf("Loading MPZ from %ld\n", Stell(fd)));
-		qlf_mpz_load(fd, (Buffer)&buf);
+		DEBUG(MSG_QLF_VMI, Sdprintf("Loading MPZ from %" PRId64 "\n", Stell64(fd)));
+		if ( !qlf_mpz_load(state, (Buffer)&buf) )
+		  goto bad_clause;
 
-		DEBUG(MSG_QLF_VMI, Sdprintf("Loaded MPZ to %ld\n", Stell(fd)));
+		DEBUG(MSG_QLF_VMI, Sdprintf("Loaded MPZ to %" PRId64 "\n", Stell64(fd)));
 		break;
 	      case CA1_MPQ:
-		DEBUG(MSG_QLF_VMI, Sdprintf("Loading MPQ from %ld\n", Stell(fd)));
-		qlf_mpq_load(fd, (Buffer)&buf);
-		DEBUG(MSG_QLF_VMI, Sdprintf("Loaded MPQ to %ld\n", Stell(fd)));
+		DEBUG(MSG_QLF_VMI, Sdprintf("Loading MPQ from %" PRId64 "\n", Stell64(fd)));
+		if ( !qlf_mpq_load(state, (Buffer)&buf) )
+		  goto bad_clause;
+		DEBUG(MSG_QLF_VMI, Sdprintf("Loaded MPQ to %" PRId64 "\n", Stell64(fd)));
 		break;
 #endif
 	      default:
-		fatalError("No support for VM argtype %d (arg %d of %s)",
-			   ats[n], n, codeTable[op].name);
+		goto bad_clause;
 	    }
 	  }
 	  switch(op)
@@ -1749,14 +1854,14 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 	}
 
       done:
-	exit_rlabels(&lstate);
-
 	if ( !skip )
 	{ size_t csize  = sizeOfBuffer(&buf);
 	  size_t ncodes = (csize-sizeofClause(0))/sizeof(code);
 	  Clause bcl    = baseBuffer(&buf, struct clause);
 
-	  bcl->code_size = ncodes;
+	  if ( ncodes > UINT32_MAX )
+	    goto bad_clause;
+	  bcl->code_size = (clsize_t)ncodes;
 	  clause = (Clause)PL_malloc_atomic(csize);
 	  memcpy(clause, bcl, csize);
 	  register_clause_symbols(clause, false);
@@ -1771,12 +1876,23 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 	  if ( csf )
 	    csf->current_procedure = proc;
 
-	  GD->statistics.codes += clause->code_size;
+	  /* Take source references only for a complete, installed clause. */
+	  countNewClause(clause);
 	  assertProcedureSource(csf, proc, clause);
 	}
 
+	exit_rlabels(&lstate);
 	discardBuffer(&buf);
+	break;
+
+      bad_clause:
+	exit_rlabels(&lstate);
+	discardBuffer(&buf);
+	return qlfError(state, "Invalid or truncated QLF clause at %" PRId64,
+			Stell64(fd));
       }
+      default:
+	return qlfLoadError(state);
     }
   }
 }
@@ -1811,6 +1927,8 @@ loadImport(DECL_LD wic_state *state, int skip)
 { Procedure proc = word2ptr(Procedure, loadXR(state));
   int flags = qlfGetInt32(state->wicFd);
 
+  if ( !proc || Sferror(state->wicFd) )
+    return qlfError(state, "Invalid QLF import");
   if ( !skip )
     return importDefinitionModule(LD->modules.source, proc->definition, flags);
 
@@ -1830,16 +1948,14 @@ qlfFixSourcePath(wic_state *state, const char *raw)
     const char *tail = &raw[lensave];
 
     if ( strlen(state->load_state->load_dir)+1+strlen(tail)+1 > PATH_MAX )
-      fatalError("Path name too long: %s", raw);
+      return qlfError(state, "Path name too long: %s", raw);
 
     strcpy(buf, state->load_state->load_dir);
     s = &buf[strlen(buf)];
     strcpy(s, tail);
   } else
   { if ( strlen(raw)+1 > PATH_MAX )
-    { fatalError("Path name too long: %s", raw);
-      return NULL_ATOM;
-    }
+      return qlfError(state, "Path name too long: %s", raw);
     strcpy(buf, raw);
   }
 
@@ -1857,9 +1973,7 @@ qlfFixSourcePath(wic_state *state, const char *raw)
 
     return translated;
   } else
-  { fatalError("Path name too long: %s", buf);
-    return NULL_ATOM;
-  }
+    return qlfError(state, "Path name too long: %s", buf);
 }
 
 
@@ -1877,10 +1991,10 @@ static atom_t
 loadFileName(wic_state *state)
 { char *str = qlfGetString(state->wicFd, NULL);
   if ( !str )
-  { fatalError("Invalid QLF: illegal string");
-    return 0;
-  }
+    return qlfError(state, "Invalid QLF file name");
   atom_t fname = qlfFixSourcePath(state, str);
+  if ( !fname )
+    return 0;
 
   DEBUG(MSG_QLF_PATH,
 	if ( !streq(stringAtom(fname), str) )
@@ -1976,10 +2090,16 @@ static bool
 qlfLoadSource(wic_state *state, SourceFile sf)
 { IOSTREAM *fd = state->wicFd;
   atom_t fname = loadFileName(state);
+  if ( !fname )
+    return false;
   (void)qlfLoadFileHash(state);
   double time = qlfGetDouble(fd);
   int ftype = Qgetc(fd);
 
+  if ( Sferror(fd) || (ftype != 'u' && ftype != 's' && ftype != 'U' && ftype != 'S') )
+  { PL_unregister_atom(fname);
+    return qlfError(state, "Invalid QLF source record");
+  }
   memset(sf, 0, sizeof(*sf));
   sf->name   = fname;
   sf->mtime  = time;
@@ -2005,7 +2125,7 @@ qlfActivateSource(wic_state *state)
   if ( GD->bootsession )		/* (**) */
     state->currentSource->count++;
   else
-    startConsult(state->currentSource);
+    return startConsult(state->currentSource);
 
   return true;
 }
@@ -2023,6 +2143,8 @@ loadModuleProperties(DECL_LD wic_state *state, Module m, int skip)
     { case 'C':
       { atom_t cname = word2atom(loadXR(state));
 
+	if ( !cname )
+	  return false;
 	if ( !skip )
 	  m->class = cname;
 
@@ -2030,6 +2152,8 @@ loadModuleProperties(DECL_LD wic_state *state, Module m, int skip)
       }
       case 'S':
       { atom_t sname = word2atom(loadXR(state));
+	if ( !sname )
+	  return false;
 	Module s = lookupModule(sname);
 
 	if ( !skip )
@@ -2040,6 +2164,8 @@ loadModuleProperties(DECL_LD wic_state *state, Module m, int skip)
       case 'E':
       { functor_t f = (functor_t) loadXR(state);
 
+	if ( !isFunctor(f) || arityFunctor(f) > MAXARITY )
+	  return qlfError(state, "Invalid QLF export");
 	if ( !skip )
 	{ Procedure proc = lookupProcedure(f, LD->modules.source);
 
@@ -2077,12 +2203,15 @@ loadPart(DECL_LD wic_state *state, Module *module, int skip)
   SourceFile of		= state->currentSource;
   int stchk		= debugstatus.styleCheck;
   access_level_t alevel = LD->prolog_flag.access_level;
+  bool rc = false;
 
   switch(Qgetc(fd))
   { case 'M':
     { atom_t mname = word2atom(loadXR(state));
       int c = Qgetc(fd);
 
+      if ( !mname )
+	return false;
       DEBUG(MSG_QLF_SECTION,
 	    Sdprintf("Loading module %s\n", PL_atom_chars(mname)));
 
@@ -2097,8 +2226,13 @@ loadPart(DECL_LD wic_state *state, Module *module, int skip)
 	{ Module m;
 	  int line;
 
-	  qlfActivateSource(state);
+	  if ( !qlfActivateSource(state) )
+	    return false;
 	  line = qlfGetInt32(fd);
+	  if ( Sferror(fd) )
+	  { qlfLoadError(state);
+	    goto out;
+	  }
 	  DEBUG(MSG_QLF_SECTION,
 		Sdprintf("\tSource = %s:%d\n",
 			 PL_atom_chars(state->currentSource->name), line));
@@ -2117,7 +2251,7 @@ loadPart(DECL_LD wic_state *state, Module *module, int skip)
 	  } else
 	  { if ( !declareModule(mname, NULL_ATOM, NULL_ATOM,
 				state->currentSource, line, false) )
-	      return false;
+	      goto out;
 	  }
 
 	  if ( module )
@@ -2126,17 +2260,17 @@ loadPart(DECL_LD wic_state *state, Module *module, int skip)
 	  break;
 	}
 	default:
-	  qlfLoadError(state);
-	  break;
+	  return qlfLoadError(state);
       }
 
       if ( !loadModuleProperties(state, LD->modules.source, skip) )
-	return false;
+	goto out;
 
       break;
     }
     case 'F':
-    { qlfActivateSource(state);
+    { if ( !qlfActivateSource(state) )
+	return false;
 
       if ( module )
 	*module = NULL;
@@ -2147,27 +2281,25 @@ loadPart(DECL_LD wic_state *state, Module *module, int skip)
       return qlfLoadError(state);
   }
 
-  for(;;)
-  { int c = Qgetc(fd);
-
-    switch(c)
-    { case 'X':
-      { if ( !GD->bootsession  )
-	{ runInitialization(state->currentSource);
-	  if ( state->currentSource )
-	    endConsult(state->currentSource);
-	}
-	LD->modules.source = om;
-	state->currentSource  = of;
-	debugstatus.styleCheck = stchk;
-	setAccessLevel(alevel);
-
-	succeed;
-      }
-      default:
-	loadStatement(state, c, skip);
-    }
+  int c;
+  while ( (c=Qgetc(fd)) != 'X' )
+  { if ( !loadStatement(state, c, skip) && (state->read_error || Sferror(fd)) )
+      goto out;
   }
+  rc = true;
+out:
+  if ( !GD->bootsession )
+  { if ( rc )
+      runInitialization(state->currentSource);
+    if ( state->currentSource && !endConsult(state->currentSource) )
+      rc = false;
+  }
+  LD->modules.source = om;
+  state->currentSource = of;
+  debugstatus.styleCheck = stchk;
+  setAccessLevel(alevel);
+
+  return rc;
 }
 
 
@@ -2177,6 +2309,8 @@ loadInModule(DECL_LD wic_state *state, int skip)
   atom_t mname = word2atom(loadXR(state));
   Module om = LD->modules.source;
 
+  if ( !mname )
+    return false;
   LD->modules.source = lookupModule(mname);
 
   for(;;)
@@ -2188,7 +2322,11 @@ loadInModule(DECL_LD wic_state *state, int skip)
 	succeed;
       }
       default:
-	loadStatement(state, c, skip);
+	if ( !loadStatement(state, c, skip) &&
+	     (state->read_error || Sferror(fd)) )
+	{ LD->modules.source = om;
+	  return false;
+	}
     }
   }
 }
@@ -2204,8 +2342,8 @@ loadInclude(DECL_LD wic_state *state, int skip)
   term_t t = PL_new_term_ref();
   sourceloc loc;
 
-  DEBUG(MSG_QLF_INCLUDE, Sdprintf("Loading include from %ld ",
-				  Stell(state->wicFd)));
+  DEBUG(MSG_QLF_INCLUDE, Sdprintf("Loading include from %" PRId64 " ",
+				  Stell64(state->wicFd)));
 
   if ( state->saved_version >= 70 )
   { fn    = loadFileName(state);
@@ -2222,6 +2360,10 @@ loadInclude(DECL_LD wic_state *state, int skip)
     time  = qlfGetDouble(fd);
   }
 
+  if ( !owner || !pn || !fn || Sferror(fd) )
+  { PL_discard_foreign_frame(fid);
+    return qlfError(state, "Invalid QLF include");
+  }
   DEBUG(MSG_QLF_INCLUDE, Sdprintf("(%s)\n ", PL_atom_chars(fn)));
 
   if ( !skip )
@@ -2247,7 +2389,7 @@ loadInclude(DECL_LD wic_state *state, int skip)
 
 #define qlfLoadIncludes(state, skip) LDFUNC(qlfLoadIncludes, state, skip)
 
-static void
+static bool
 qlfLoadIncludes(DECL_LD wic_state *state, bool skip)
 { IOSTREAM *fd = state->wicFd;
 
@@ -2256,16 +2398,15 @@ qlfLoadIncludes(DECL_LD wic_state *state, bool skip)
 
     switch(c)
     { case 'Q':
-	break;
+	return true;
       case 'I':			/* load version 68 files */
       case 'L':
-	loadInclude(state, skip);
+	if ( !loadInclude(state, skip) )
+	  return false;
 	continue;
       default:
-	qlfLoadError(state);
+	return qlfLoadError(state);
     }
-
-    break;
   }
 }
 
@@ -3426,7 +3567,17 @@ qlfError(wic_state *state, const char *error, ...)
   va_list args;
   char message[LINESIZ];
   const char *file = state->wicFile;
+  atom_t name = 0;
 
+  state->read_error = true;
+  if ( PL_exception(0) )
+    return false;
+  if ( state->wicFd && state->wicFd->exception )
+  { reportStreamError(state->wicFd);
+    return false;
+  }
+  if ( !file && state->wicFd )
+    name = fileNameStream(state->wicFd);
   if ( !file )
     file = "<unknown>";
 
@@ -3437,7 +3588,8 @@ qlfError(wic_state *state, const char *error, ...)
   term_t ex, fn;
   return ( (ex=PL_new_term_ref()) &&
 	   (fn=PL_new_term_ref()) &&
-	   PL_unify_chars(fn, PL_ATOM|REP_FN, (size_t)-1, file) &&
+	   (name ? PL_put_atom(fn, name)
+		 : PL_unify_chars(fn, PL_ATOM|REP_FN, (size_t)-1, file)) &&
 	   PL_unify_term(ex,
 			 PL_FUNCTOR, FUNCTOR_error2,
 			   PL_FUNCTOR_CHARS, "qlf_format_error", 2,
@@ -3470,6 +3622,8 @@ qlfSourceInfo(DECL_LD wic_state *state, int64_t offset, term_t list)
   }
   fname = loadFileName(state);		/* the hash follows the name in */
   uint64_t hash = qlfLoadFileHash(state); /* every one of the three */
+  if ( !fname || Sferror(s) )
+    return qlfError(state, "Invalid QLF source mark");
 
   term_t av = PL_new_term_refs(2);
   bool rc = ( PL_put_atom(av+0, fname) &&
@@ -3504,7 +3658,8 @@ static bool
 qlfModuleInfo(DECL_LD wic_state *state, term_t minfo)
 { IOSTREAM *fd = state->wicFd;
 
-  qlfLoadIncludes(state, true);	/* Skip {'L' <include>} */
+  if ( !qlfLoadIncludes(state, true) )	/* Skip {'L' <include>} */
+    return false;
 
   switch(Qgetc(fd))
   { case 'M':
@@ -3516,7 +3671,7 @@ qlfModuleInfo(DECL_LD wic_state *state, term_t minfo)
       term_t head;		/* tmp for building exports */
       size_t dlen = 3;		/* #used dict keys */
 
-      if ( !(av      = PL_new_term_refs(4)) ||
+      if ( !mname || !(av = PL_new_term_refs(4)) ||
 	   !(exports = av+2) ||
 	   !(head    = PL_new_term_ref()) ||
 	   !(extail  = PL_copy_term_ref(exports)) )
@@ -3549,18 +3704,19 @@ qlfModuleInfo(DECL_LD wic_state *state, term_t minfo)
       { switch(Qgetc(fd))
 	{ case 'C':		/* module class */
 	  { atom_t class = word2atom(loadXR(state));
-	    if ( !PL_unify_atom(av+1, class) )
+	    if ( !class || !PL_unify_atom(av+1, class) )
 	      return false;
 	    continue;
 	  }
 	  case 'S':		/* super */
-	  { (void)loadXR(state);
+	  { if ( !loadXR(state) )
+	      return false;
 	    continue;
 	  }
 	  case 'E':
 	  { functor_t f = (functor_t) loadXR(state);
 
-	    if ( PL_unify_list(extail, head, extail) &&
+	    if ( isFunctor(f) && PL_unify_list(extail, head, extail) &&
 		 unify_functor(head, f, GP_NAMEARITY) )
 	      continue;
 	    return false;
@@ -3657,6 +3813,10 @@ qlfInfo(DECL_LD const char *file,
       goto out;
 
     vm_signature = qlfGetInt32(s);
+    if ( Sferror(s) )
+    { qlfError(&state, "Invalid QLF VM signature");
+      goto out;
+    }
     if ( !PL_unify_int64(fsig, (unsigned int)vm_signature) )
       goto out;
   } else
@@ -3915,7 +4075,8 @@ qlfVersion(wic_state *state, const char *exp_magic, int *vp)
     return qlfError(state, "Not a %s", exp_magic);
 
   *vp = qlfGetInt32(s);
-
+  if ( Sferror(s) )
+    return qlfError(state, "Invalid QLF version");
   return true;
 }
 
@@ -4029,6 +4190,8 @@ qlfIsCompatible(wic_state *state, const char *magic)
   state->saved_version = lversion;
 
   vm_signature = qlfGetInt32(state->wicFd);
+  if ( Sferror(state->wicFd) )
+    return qlfError(state, "Invalid QLF VM signature");
   if ( vm_signature != (int)VM_SIGNATURE )
     return qlfError(state, "incompatible VM-signature (file: 0x%x; Prolog: 0x%x)",
 		    (unsigned int)vm_signature, (unsigned int)VM_SIGNATURE);
@@ -4066,11 +4229,12 @@ qlfLoad(DECL_LD wic_state *state, Module *module)
     return false;
 
   if ( !pushPathTranslation(state, absloadname, 0) )
+  { popPathTranslation(state);
     return false;
+  }
 
   pushXrIdTable(state);
-  qlfLoadIncludes(state, false);
-  rval = loadPart(state, module, false);
+  rval = qlfLoadIncludes(state, false) && loadPart(state, module, false);
   popXrIdTable(state);
   popPathTranslation(state);
 
@@ -4409,9 +4573,12 @@ PRED_IMPL("$qlf_load", 2, qlf_load, PL_FA_TRANSPARENT)
 
   if ( state.wicFile )
     remove_string(state.wicFile);
-  PL_release_stream(fd);
+  if ( PL_exception(0) )
+  { PL_release_stream_noerror(fd);
+    return false;
+  }
 
-  if ( rval )
+  if ( PL_release_stream(fd) && rval )
   { if ( m )
       return PL_unify_atom(module, m->name);
 
@@ -5025,9 +5192,7 @@ PL_qlf_get_atom(IOSTREAM *s, atom_t *a)
 
   w = loadXR(LD->qlf.read_state);
   if ( !isAtom(w) )
-  { fatalError("PL_qlf_get_atom(): atom expected at index %ld", Stell(s));
-    return false;
-  }
+    return qlfError(LD->qlf.read_state, "Expected atom in QLF blob");
 
   *a = word2atom(w);
   return true;

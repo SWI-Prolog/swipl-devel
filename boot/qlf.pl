@@ -118,6 +118,7 @@ qcompile_(FileName, _Module, _Options) :-
 
 qopen(File, In, Ref) :-
     open(File, read, In, [type(binary)]),
+    set_stream(In, record_position(false)), % makes Sfread() use memcpy()
     asserta(system:'$load_input'(File, In), Ref).
 
 qclose(In, Ref) :-
