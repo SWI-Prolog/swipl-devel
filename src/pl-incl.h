@@ -319,7 +319,8 @@ these need more than word alignment.
 
 /* VMI_TAILCALL: VMI functions continue with a guaranteed tail call to
    the next instruction (musttail: Clang >= 13, GCC >= 15).  See pl-wam.c
-   WebAssembly needs the tail-call feature (-mtail-call).
+   WebAssembly needs the tail-call feature (-mtail-call).  For MSVC, this
+   is defined by CMake.
 */
 #if O_VMI_FUNCTIONS && !defined(VMI_TAILCALL) && defined(__has_attribute)
 #if __has_attribute(musttail) && \

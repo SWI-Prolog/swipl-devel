@@ -3581,7 +3581,8 @@ typedef enum
 VMI_TAILCALL (see pl-incl.h): using VMI functions, instructions and
 helpers continue with a guaranteed tail call (musttail) to the next
 instruction rather than returning the next PC to the dispatch loop in
-PL_next_solution().  This requires musttail (Clang >= 13, GCC >= 15).
+PL_next_solution().  This requires musttail (Clang >= 13, GCC >= 15, MSVC
+>= 19.50 for x64 using optimization and /std:clatest).
 Compilers without it use the dispatch loop.  Helper arguments are passed in the register file, so
 all VMI and VMH functions have the same signature, as Clang requires
 for musttail.
@@ -3590,10 +3591,17 @@ VMI_CC is the calling convention of the VMI functions.  preserve_none
 (Clang >= 19, GCC >= 15) passes up to 12 arguments in registers and has
 no callee-saved registers, which avoids saving registers in each VMI.
 MinGW GCC (16) accepts it, but the result crashes while compiling the
-boot file: a VMI is entered with LD == NULL.
+boot file: a VMI is entered with LD == NULL.  MSVC passes the first five
+in registers that ordinary C functions preserve.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-#if VMI_TAILCALL
+#if VMI_TAILCALL && defined(_MSC_VER)
+#define VMI_MUSTTAIL [[msvc::musttail]]
+#define VMI_NOINLINE __declspec(noinline)
+#ifndef VMI_CC
+#define VMI_CC __preserve_none
+#endif
+#elif VMI_TAILCALL
 #define VMI_MUSTTAIL __attribute__((musttail))
 /* noinline: GCC 16 silently turns the musttail calls of an inlined
    VMI into normal calls, overflowing the C stack.  Inlining one VMI in
@@ -3611,6 +3619,13 @@ boot file: a VMI is entered with LD == NULL.
 #if O_VMI_FUNCTIONS
 struct register_file;
 #define VMI_RETTYPE Code
+#ifdef _MSC_VER				/* MSVC wants type convention name */
+#define VMI_CC_RETTYPE VMI_RETTYPE VMI_CC
+#define VMI_CC_PTR(name) VMI_RETTYPE (VMI_CC *name)
+#else
+#define VMI_CC_RETTYPE VMI_CC VMI_RETTYPE
+#define VMI_CC_PTR(name) VMI_CC VMI_RETTYPE (*name)
+#endif
 # if VMI_USE_REGISTER_VARIABLES
 #  define VMI_ARG_DECL Code PC
 #  define VMI_ARG_PASS PC
@@ -3646,7 +3661,7 @@ struct register_file;
 #  endif
 #  define VMI_REGISTER_ARGS 1
 # endif
-typedef VMI_CC VMI_RETTYPE (*vmi_instr)(VMI_ARG_DECL);
+typedef VMI_CC_PTR(vmi_instr)(VMI_ARG_DECL);
 # if VMI_REGISTER_VARIABLES
 register struct register_file *__reg_registers asm(REGFILE_REGISTER);
 register PL_local_data_t *__reg_ld asm(LD_REGISTER);
@@ -3779,8 +3794,8 @@ typedef struct register_file
 
 #if VMI_TAILCALL
 #define HELPER_ARGS(n)			REGISTERS.helper_args.n
-#define _VMI_DECLARATION(Name,na,at,an)	static VMI_NOINLINE VMI_CC VMI_RETTYPE instr_ ## Name(VMI_ARG_DECL)
-#define _VMH_DECLARATION(Name,na,at,an)	static VMI_NOINLINE VMI_CC VMI_RETTYPE helper_ ## Name(VMI_ARG_DECL)
+#define _VMI_DECLARATION(Name,na,at,an)	static VMI_NOINLINE VMI_CC_RETTYPE instr_ ## Name(VMI_ARG_DECL)
+#define _VMH_DECLARATION(Name,na,at,an)	static VMI_NOINLINE VMI_CC_RETTYPE helper_ ## Name(VMI_ARG_DECL)
 #define _NEXT_INSTRUCTION		DbgPrintInstruction(FR, PC); \
 					VMI_MUSTTAIL return VMI_ADDR(*PC)(VMI_ARG_PASS)
 #define _VMI_GOTO(n)			PC--; VMI_MUSTTAIL return instr_ ## n(VMI_ARG_PASS)
@@ -3797,7 +3812,10 @@ typedef struct register_file
 					return helper_ ## n(VMI_ARG_PASS, __args)
 #define _VMI_GOTO_CODE(c)		PC--; return VMI_ADDR(c)(VMI_ARG_PASS)
 #endif
-#if O_THROW
+/* Using tail calls there is only one VMI function on the C stack, so we
+   can simply return to PL_next_solution_guarded().  This is faster than
+   longjmp(), notably on Windows, where longjmp() unwinds the stack. */
+#if O_THROW && !VMI_TAILCALL
 #define _SOLUTION_RETURN(val)		LD->vm.return_code = (val); \
 					PL_LONGJMP(LD->exception.throw_environment->exception_jmp_env, 2)
 #else
@@ -3857,9 +3875,11 @@ static vmi_instr jmp_table[] =
 #undef VMH_GOTO
 #define NEXT_INSTRUCTION (void)0
 #if VMI_TAILCALL
+/* The chain of tail calls only returns if we are done: do not continue */
 #define VMH_GOTO(n) do { REGISTERS.helper_args.n = \
 			   (VMH_ARGSTRUCT(n))VMH_INIT_ARGSTRUCT(); \
-			 PC = helper_##n(VMI_ARG_PASS); \
+			 (void)helper_##n(VMI_ARG_PASS); \
+			 return LD->vm.return_code; \
 		       } while(0)
 #else
 #define VMH_GOTO(n) PC = helper_##n(VMI_ARG_PASS, \
@@ -4154,7 +4174,12 @@ initialised properly.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 #if O_VMI_FUNCTIONS
   for (;;)
-  { DbgPrintInstruction(FR, PC);
+  {
+#if VMI_TAILCALL || !O_THROW
+    if ( !PC )				/* see _SOLUTION_RETURN() */
+      return LD->vm.return_code;
+#endif
+    DbgPrintInstruction(FR, PC);
 #if VMI_REGISTER_VARIABLES && !VMI_USE_REGISTER_VARIABLES
     DEBUG(0,
       assert(__reg_registers == &REGISTERS);
@@ -4162,10 +4187,6 @@ initialised properly.
     );
 #endif
     PC = VMI_ADDR(*PC)(VMI_ARG_PASS);
-#if !O_THROW
-    if ( !PC )
-      return SOLUTION_RET;
-#endif
   }
 #else /* O_VMI_FUNCTIONS */
 #if !VMCODE_IS_ADDRESS			/* no goto *ptr; use a switch */

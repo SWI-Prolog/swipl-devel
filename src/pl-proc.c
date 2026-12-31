@@ -6187,7 +6187,7 @@ setThreadLocalDefinition(Definition def, bool val)
     MEMORY_RELEASE();
     set(def, P_DYNAMIC|P_TRANSACT|P_VOLATILE|P_THREAD_LOCAL);
     MCALL_CACHE_INVALIDATE();
-    def->codes = SUPERVISOR(thread_local);
+    def->codes = SUPERVISOR(thread_local_pred);
 
     UNLOCKDEF(def);
     return true;

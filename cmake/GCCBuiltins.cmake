@@ -10,7 +10,10 @@ check_c_source_compiles(
     "int i=0; int main() { return __builtin_expect(i, 0) ? 0 : 1; }"
     HAVE___BUILTIN_EXPECT)
 check_c_source_compiles(
-    "__thread int i=0; int main() { return 0; }"
+    "#ifdef _MSC_VER
+#define __thread __declspec(thread)
+#endif
+__thread int i=0; int main() { return 0; }"
     HAVE___THREAD)
 check_c_source_compiles(
     "volatile int i=0; int main() { return 0; }"
