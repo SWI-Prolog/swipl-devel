@@ -135,6 +135,37 @@ is where the problem is.  Possibly: hide a recursive goal if its result is the
 same (true, failed) and it was called without negation, but show the first
 that failed.
 
+### Results on two programs
+
+Computed with a prototype (2026-12-31) from the call graph of a goal, without
+running it.  All variants use the goal and the predicates that are called
+through negation as entry points and handle loops as above.  They differ in how
+they treat exported predicates.
+
+| Exported predicates are entry points | chat80 (329) | DR-Prolog (29) |
+|--------------------------------------|--------------|----------------|
+| yes                                  | 79           | 14             |
+| only if called from two other files  | 3            | 11             |
+| yes, but hide predicates with only facts | 25       | 14             |
+
+  - For `chat_process/2` of chat80 the last includes one predicate for each
+    phase: `sentence/5`, `i_sentence/2`, `clausify/2`, `qplan/2` and
+    `satisfy/4`.  The rest are mostly small helpers such as `conc/3`,
+    `my_plus/3` and `terminal/5`.
+  - The grammar is one loop of 30 predicates (`newg`) that is entered from
+    `sentence/5`.  All of it is hidden, so this gives the phase that is wrong,
+    but not the phrase.  Inside a phase we need something else.
+  - Using the dominators of the whole program does not work for chat80, because
+    most modules are used from one place.  It hides all phases.
+  - For DR-Prolog all variants keep `defeasibly/1`, `definitely/1`,
+    `overruled/2` and `defeated/2` without using that they are tabled.
+    The other predicates are the access to the theory, e.g.,
+    `supportive_rule/3`.
+
+So, exported predicates that have rules are good candidates.  This depends on
+the program using modules.  Not yet tried on recorded trees, so we do not know
+how many _goals_ this shows.
+
 ## Programs that do not use tabling
 
 There are no goals that we know to be the concepts.  Candidates that can be
@@ -174,7 +205,7 @@ the requests of the user.
      for failed goals.
   2. Try the rules on more programs: win/1 on larger graphs, the programs in
      `tabling.md` and OpenRuleBench.  Compare to what a user needs to see.
-  3. Compute the predicates to show from the call graph: dominators and loops
-     without negation.  Try this on `chat80` and on the tabled programs.
+  3. Done for `chat80` and DR-Prolog, see _Results on two programs_.  Next:
+     count the goals that remain in recorded trees.
   4. If this holds, add the rules as a third way to show goals.
   5. Do the LLM experiment on a program without tabling, e.g., `chat80`.
