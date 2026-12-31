@@ -1177,7 +1177,10 @@ formatInteger(PL_locale *locale, int div, int radix, bool smll, Number i,
 	negative = (n < 0);
 
 	while( n != 0 || div >= 0 )
-	{ if ( div-- == 0 && !before )
+	{ bool at_point = (div == 0);	/* MSVC 19.52 miscompiles */
+
+	  div--;			/* div-- == 0 && !before */
+	  if ( at_point && !before )
 	  { if ( !isEmptyBuffer(out) )
 	      lappend(locale->decimal_point, '.', out);
 	    before = true;
@@ -1247,7 +1250,10 @@ formatInteger(PL_locale *locale, int div, int radix, bool smll, Number i,
 	char *e = buf+strlen(buf)-1;
 
 	while(e >= buf || div >= 0)
-	{ if ( div-- == 0 && !before )
+	{ bool at_point = (div == 0);	/* MSVC 19.52 miscompiles */
+
+	  div--;			/* div-- == 0 && !before */
+	  if ( at_point && !before )
 	  { if ( !isEmptyBuffer(out) )
 	      lappend(locale->decimal_point, '.', out);
 	    before = true;
