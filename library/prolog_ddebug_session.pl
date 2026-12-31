@@ -50,6 +50,8 @@
             dd_undo/2,                  % +Session0, -Session
             dd_verdict/3,               % +Session, +Node, -Verdict
             dd_find/3,                  % +Term, +Session, -Hits
+            dd_filter/4,                % +Term, +Session, -Dict, +Options
+            dd_text_matches/2,          % +Text, +String
             dd_question/2,              % +Node, -Question
             dd_named_bindings/2,        % +Node, -Bindings
             dd_describe/3,              % +Session, -Dict, +Options
@@ -90,6 +92,7 @@ of the clause.
 :- autoload(library(lists), [last/2, member/2, nth1/3, reverse/2, append/3]).
 :- autoload(library(solution_sequences), [limit/2]).
 :- autoload(library(option), [option/2, option/3, select_option/4]).
+:- autoload(library(pairs), [pairs_keys/2]).
 :- autoload(library(prolog_diagnose),
             [ dd_kind/2, dd_goal/2, dd_children/3, dd_open_tabled/4,
               dd_property/2,
@@ -597,24 +600,112 @@ dd_find(text(Text), Session, Hits) =>
     find_text(Text, Find),
     dd_find(Find, Session, Hits).
 dd_find(Term, Session, Hits) =>
-    hits(Session.children, 1, [], Term, Hits, []).
+    hits(Session.children, 1, [], Term, Hits0, []),
+    maplist(hit_steps, Hits0, Hits).
 
-%   Do not use findall/3: this copies the entire proof for each hit.
-%   Steps has the last step first, so the hits share the steps before it.
+hit_steps(At, Steps-Node) :-
+    At = [_-Node|_],
+    pairs_keys(At, Steps).
+
+%   Hits is a list of lists Step-Node, holding the hit and its callers.  Do
+%   not use findall/3: this copies the entire proof for each hit.   The hit
+%   is first, so the hits share their callers.
 
 hits([], _, _, _, Hits0, Hits) =>
     Hits = Hits0.
 hits([Node|T], I, Steps0, Term, Hits0, Hits) =>
-    Steps = [I|Steps0],
+    Steps = [I-Node|Steps0],
     (   dd_goal(Node, Goal),
         goal_matches(Term, Goal)
-    ->  Hits0 = [Steps-Node|Hits1]
+    ->  Hits0 = [Steps|Hits1]
     ;   Hits1 = Hits0
     ),
     dd_children(Node, Children, [expand(false)]),
     hits(Children, 1, Steps, Term, Hits1, Hits2),
     I2 is I+1,
     hits(T, I2, Steps0, Term, Hits2, Hits).
+
+%!  dd_filter(+Term, +Session, -Dict, +Options) is det.
+%
+%   Find goals below the current node  and   the  goals  between these and
+%   the current node, i.e., the part of the tree that leads to a match.  See
+%   dd_find/3 for Term.  Dict has these keys:
+%
+%     - count
+%       Number of goals that match.
+%     - shown
+%       Number of goals that match and are in `goals`.
+%     - goals
+%       List of dicts as `children` of dd_describe/3, with the additional
+%       keys `path` and, if the goal matches, `match:true`.  Callers are
+%       before the goals they call.
+%
+%   Options are the options of dd_describe/3 and
+%
+%     - max_goals(+Count)
+%       Maximum length of `goals`.  Default is 500.
+
+dd_filter(text(Text), Session, Dict, Options) =>
+    find_text(Text, Find),
+    dd_filter(Find, Session, Dict, Options).
+dd_filter(Term, Session, Dict, Options) =>
+    hits(Session.children, 1, [], Term, Hits, []),
+    length(Hits, Count),
+    option(max_goals(Max), Options, 500),
+    filtered(Hits, [], Max, 0, Shown, Session, Goals, Options),
+    Dict = #{count:Count, shown:Shown, goals:Goals}.
+
+%   Callers of a hit we already have are the callers it shares with the
+%   previous one.
+
+filtered([], _, _, Shown0, Shown, _, Goals, _) =>
+    Shown = Shown0,
+    Goals = [].
+filtered([Hit|Hits], Previous, Max, Shown0, Shown, S, Goals, Options) =>
+    reverse(Hit, Path),
+    new_steps(Path, Previous, [], New),
+    length(New, Len),
+    (   Len > Max
+    ->  Shown = Shown0,
+        Goals = []
+    ;   Left is Max-Len,
+        Shown1 is Shown0+1,
+        describe_steps(New, S, Goals, Tail, Options),
+        filtered(Hits, Path, Left, Shown1, Shown, S, Tail, Options)
+    ).
+
+%   New is a list of lists Step-Node, the last step first
+
+new_steps([I-_|T0], [I-Node|T], Above, New) :-
+    !,
+    new_steps(T0, T, [I-Node|Above], New).
+new_steps(Path, _, Above, New) :-
+    all_steps(Path, Above, New).
+
+all_steps([], _, []).
+all_steps([H|T], Above, [[H|Above]|New]) :-
+    all_steps(T, [H|Above], New).
+
+describe_steps([], _, Goals, Goals, _).
+describe_steps([At|T], S, [Dict|Goals], Tail, Options) :-
+    At = [I-Node|_],
+    pairs_keys(At, Steps),
+    dd_path_below(S, Steps, Path),
+    child_dict(S, I, Node, Dict0, Options),
+    (   T == []
+    ->  Dict = Dict0.put(#{path:Path, match:true})
+    ;   Dict = Dict0.put(path, Path)
+    ),
+    describe_steps(T, S, Goals, Tail, Options).
+
+%!  dd_text_matches(+Text, +String) is semidet.
+%
+%   True if String contains Text, comparing as dd_find/3 does.
+
+dd_text_matches(Text, String) :-
+    find_text(Text, find_text(Find, Case)),
+    normal_text(Case, String, Normal),
+    once(sub_string(Normal, _, _, _, Find)).
 
 find_text(Text, find_text(Normal, Case)) :-
     (   string_lower(Text, Lower),
@@ -746,9 +837,7 @@ description(children, S, _, Children, Options) :-
     option(max_children(Max), Options, 100),
     findall(Dict,
             ( limit(Max, nth1(I, S.children, Child)),
-              findall(K-V, child_description(K, S, Child, V, Options),
-                      Pairs),
-              dict_pairs(Dict, #, [step-I|Pairs])
+              child_dict(S, I, Child, Dict, Options)
             ), Children).
 description(child_count, S, _, Count, Options) :-
     option(max_children(Max), Options, 100),
@@ -760,6 +849,10 @@ description(hides_goals, _, Node, true, _) :-
     dd_hides_goals(Node).
 description(Key, S, Node, Value, Options) :-
     child_description(Key, S, Node, Value, Options).
+
+child_dict(S, I, Child, Dict, Options) :-
+    findall(K-V, child_description(K, S, Child, V, Options), Pairs),
+    dict_pairs(Dict, #, [step-I|Pairs]).
 
 %   Enumerates the keys, so these clauses must not use a cut.
 

@@ -4,6 +4,15 @@ Status: agreed as a start.  Step 1 is done: `library(prolog_ddebug_session)`
 and `dd_bindings/2`.  Step 2 is done: class `prolog_execution_view`.
 Step 3 is done: `gddebug/1`.
 
+Added to step 3 (2026-12-31):
+
+  - **Filter** above the goals, also for a sub-tree.  `dd_filter/4` finds the
+    goals in the thread that is debugged.  The tree combines this with the
+    goals it has seen, because the children of a tabled goal are not part of
+    the recorded data.
+  - **Residual program** of an undefined goal, in a term viewer that can be
+    pinned.  See `dd_residual_program/2`.
+
 The terminal version, `ddebug/1`, shows goals.  The GUI adds what a
 programmer looks at: the source, with the clause, the goal and the values
 of its variables.  This plan gives the GUI tracer a mode that shows a

@@ -207,6 +207,44 @@ test(diagnose, G == insb(3,[1],[3,3])) :-
     diagnose(Next, S1, S),
     dd_current(S, Node),
     dd_goal(Node, _:G).
+test(filter, Counts-Goals == (1-1)-['1'-false,'1.1'-false,'1.1.1'-true]) :-
+    session(srt([1,2,3],_), S),
+    dd_filter(srt([],_), S, Dict, []),
+    Counts = Dict.count-Dict.shown,
+    path_matches(Dict, Goals).
+test(filter_share, Counts-Goals == (3-3)-['1'-true,'1.1'-true,'1.1.1'-true]) :-
+    session(srt([1,2,3],_), S),
+    dd_filter(text("srt("), S, Dict, []),
+    Counts = Dict.count-Dict.shown,
+    path_matches(Dict, Goals).
+test(filter_below, Goals == ['1.1.1'-true]) :-
+    session(srt([1,2,3],_), S0),
+    dd_move(path('1.1'), S0, S),
+    dd_filter(text("srt("), S, Dict, []),
+    path_matches(Dict, Goals).
+test(filter_max, Counts-Goals == (3-2)-['1'-true,'1.1'-true]) :-
+    session(srt([1,2,3],_), S),
+    dd_filter(text("srt("), S, Dict, [max_goals(2)]),
+    Counts = Dict.count-Dict.shown,
+    path_matches(Dict, Goals).
+test(filter_none, Dict == #{count:0, shown:0, goals:[]}) :-
+    session(srt([1,2,3],_), S),
+    dd_filter(text("nomatch"), S, Dict, []).
+test(text_matches) :-
+    dd_text_matches("[1,2", "srt([1, 2], X)"),
+    dd_text_matches("srt", "Srt(x)"),
+    \+ dd_text_matches("Srt", "srt(x)").
+
+path_matches(Dict, Goals) :-
+    findall(Path-Match,
+            ( member(G, Dict.goals),
+              Path = G.path,
+              (   get_dict(match, G, true)
+              ->  Match = true
+              ;   Match = false
+              )
+            ), Goals).
+
 test(find, [Ps,H] == [['1.1.1'],true]) :-
     session(srt([1,2,3],_), S0),
     dd_find(srt([],_), S0, Hits),
@@ -262,6 +300,7 @@ tb_p(1).
 tb_q(X) :- tb_p(X).
 
 tb_win(X) :- tb_move(X, Y), tnot(tb_win(Y)).
+tb_no_win(X) :- member(X, [1,2]), tnot(tb_win(X)).
 tb_move(1, 2).
 tb_move(2, 1).
 
@@ -449,6 +488,36 @@ test(describe_tabled, Tabled-Opened == []-true) :- % tnot(tb_win(2)) is not
                     get_dict(tabled, C, true),
                     Goal = C.goal
                   ), Tabled).
+
+test(residual, Clauses == [ (tb_win(1):-tnot(tb_win(2))),
+                            (tb_win(2):-tnot(tb_win(1)))
+                          ]) :-
+    tb_proof(tb_win(1), Node),
+    dd_residual_program(Node, Clauses).
+test(residual_tnot, Clauses == [ (tb_win(2):-tnot(tb_win(1))),
+                                 (tb_win(1):-tnot(tb_win(2)))
+                               ]) :-
+    tb_proof(tb_win(1), Node),
+    dd_children(Node, [_,TNot]),
+    dd_residual_program(TNot, Clauses).
+test(residual_not_tabled, Clauses == [ (tb_no_win(1):-tnot(tb_win(1))),
+                                       (tb_win(1):-tnot(tb_win(2))),
+                                       (tb_win(2):-tnot(tb_win(1)))
+                                     ]) :-
+    tb_proof(tb_no_win(1), Node),
+    dd_residual_program(Node, Clauses).
+test(residual_answers, Heads == [tb_no_win(1),tb_no_win(2),tb_win(1),tb_win(2)]) :-
+    record_search(tb_no_win(_), Root, []),
+    dd_start(Root, Node),
+    dd_residual_program(Node, Clauses),
+    findall(H, member((H:-_), Clauses), Heads).
+test(residual_true, fail) :-            % not undefined
+    tb_proof(tb_path(_,_), Node),
+    dd_residual_program(Node, _).
+test(residual_no_table, error(existence_error(table, _:tb_win(1)))) :-
+    tb_proof(tb_win(1), Node),
+    abolish_all_tables,
+    dd_residual_program(Node, _).
 
 test(describe_undefined, Keys-Child == [1,1]-[1,1]) :- % a call
     tb_proof(tb_win(1), Node),

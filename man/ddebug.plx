@@ -231,6 +231,20 @@ all calls.  Closing the window or using \const{q} accepts the answer that is
 being shown.  This window only allows for browsing the goals.  Use ddebug/1
 to find a bug by judging goals.
 
+Type in the field above the goals or use \const{/} to filter the goals.  This
+shows the goals that match, in bold, and the goals that called them.  The text
+is compared as the command \const{/} of ddebug/1 does.  Return goes back to
+the goals, keeping the filter, and Escape removes it.  Use \textsf{Filter
+below this goal} from the popup menu of a goal to search only the goals below
+it.  The goals called by a tabled goal are only searched after going to this
+goal.
+
+If a goal or one of its answers is undefined, \const{r} or \textsf{Residual
+program} from the popup menu of the goal shows its residual program, i.e.,
+the clauses for the tabled goals that make it undefined.  See
+call_residual_program/2.  The program is replaced if one asks for another one,
+unless the window is pinned.
+
 \subsection{What to be aware of}
 \label{sec:ddebug-limits}
 

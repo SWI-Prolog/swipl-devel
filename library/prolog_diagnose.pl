@@ -47,6 +47,7 @@
             dd_call_locations/2,      % +Nodes, -Locations
             dd_property/2,            % +Node, ?Property
             dd_bindings/2,            % +Node, -Bindings
+            dd_residual_program/2,    % +Node, -Clauses
             dd_start/2,               % +Root, -Node
             dd_hides_goals/1,         % +Node
             dd_normal_verdict/3,      % +Node, +Verdict0, -Verdict
@@ -115,11 +116,11 @@ selected or combined from all results of the clauses.
 */
 
 :- autoload(library(apply), [exclude/3, include/3, maplist/3]).
-:- autoload(library(error), [domain_error/2]).
-:- autoload(library(lists), [append/2, last/2, member/2, memberchk/2]).
+:- autoload(library(error), [domain_error/2, existence_error/2]).
+:- autoload(library(lists), [append/2, last/2, list_to_set/2, member/2, memberchk/2]).
 :- autoload(library(option), [option/3]).
-:- autoload(library(pairs), [group_pairs_by_key/2]).
-:- autoload(library(prolog_code), [is_control_goal/1]).
+:- autoload(library(pairs), [group_pairs_by_key/2, pairs_keys_values/3]).
+:- autoload(library(prolog_code), [comma_list/2, is_control_goal/1]).
 :- autoload(library(prolog_clause), [clause_info/5]).
 :- autoload(library(prolog_proof),
             [ proof_goal/2, proof_children/3, proof_open/3, proof_leaf/2,
@@ -135,6 +136,7 @@ selected or combined from all results of the clauses.
               search_property/2
             ]).
 :- autoload(library(prolog_stack), [clause_goal_lines/4]).
+:- autoload(library(wfs), [delays_residual_program/2]).
 
 :- meta_predicate
     dd_next_question(+, +, 2, -, -, +),
@@ -387,6 +389,105 @@ dd_property(answer, Node, Property) :-
     search_property(Call, Property).
 dd_property(call, Node, Property) :-
     search_property(Node, Property).
+
+%!  dd_residual_program(+Node, -Clauses) is semidet.
+%
+%   Clauses is the residual program that explains why Node, or one or more
+%   of the answers of Node if this is a call, is undefined.  This is a list
+%   of clauses for the tabled goals involved.  If Node is not a tabled goal
+%   or its negation, the program starts with a clause for each undefined
+%   answer.  See delays_residual_program/2.  Does not run goals, but uses
+%   the current tables.  Fails if Node is not undefined.
+%
+%   @error existence_error(table, Goal) if the table for Goal was
+%   abolished.
+
+dd_residual_program(Node, Clauses) :-
+    dd_goal(Node, M:Goal),
+    (   is_delay(Node)
+    ->  once(undefined_node(Node, _)),
+        Delays = [Goal],
+        Clauses1 = []
+    ;   findall((Goal1:-Body)-Delays0,
+                ( undefined_node(Node, Undefined),
+                  dd_goal(Undefined, _:Goal1),
+                  node_delays(Undefined, M, Delays0),
+                  Delays0 \== [],
+                  comma_list(Body, Delays0)
+                ), Pairs),
+        Pairs \== [],
+        pairs_keys_values(Pairs, Clauses1, DelayLists),
+        append(DelayLists, Delays)
+    ),
+    maplist(must_have_table(M), Delays),
+    comma_list(Conj, Delays),
+    delays_residual_program(M:Conj, M:Clauses2),
+    append(Clauses1, Clauses2, Clauses3),
+    list_to_set(Clauses3, Clauses).
+
+undefined_node(Node, Undefined) :-
+    dd_kind(Node, call),
+    !,
+    search_answers(Node, Answers),
+    member(Undefined, Answers),
+    answer_undefined(Undefined).
+undefined_node(Node, Node) :-
+    \+ \+ dd_property(Node, undefined).
+
+%   Delays are the undefined tabled goals and their negation that were used
+%   to prove Node.
+
+node_delays(Node, M, Delays) :-
+    dd_children(Node, Children, [expand(false)]),
+    include(is_undefined_node, Children, Undefined),
+    maplist(child_delays(M), Undefined, Delays0),
+    append(Delays0, Delays1),
+    list_to_set(Delays1, Delays).
+
+child_delays(M, Node, Delays) :-
+    is_delay(Node),
+    !,
+    dd_goal(Node, M1:Goal),
+    (   M1 == M
+    ->  Delays = [Goal]
+    ;   qualify_delay(Goal, M1, Delay),
+        Delays = [Delay]
+    ).
+child_delays(M, Node, Delays) :-
+    findall(Node1, undefined_node(Node, Node1), Nodes),
+    maplist(node_delays_(M), Nodes, Delays0),
+    append(Delays0, Delays).
+
+node_delays_(M, Node, Delays) :-
+    node_delays(Node, M, Delays).
+
+is_undefined_node(Node) :-
+    once(undefined_node(Node, _)).
+
+is_delay(Node) :-
+    dd_goal(Node, M:Goal),
+    (   Goal = tnot(_)
+    ->  true
+    ;   predicate_property(M:Goal, tabled)
+    ->  true
+    ).
+
+qualify_delay(tnot(Goal), M, Delay) =>
+    Delay = tnot(M:Goal).
+qualify_delay(Goal, M, Delay) =>
+    Delay = M:Goal.
+
+must_have_table(M, tnot(Goal)) =>
+    must_have_table(M, Goal).
+must_have_table(M, Goal0) =>
+    strip_module(M:Goal0, M1, Goal),
+    (   predicate_property(M1:Goal, implementation_module(M2)),
+        M2:'$table_mode'(Goal, Variant, _),
+        current_table(M2:Variant1, _),
+        subsumes_term(Variant1, Variant)
+    ->  true
+    ;   existence_error(table, M1:Goal)
+    ).
 
 %!  dd_start(+Root, -Node) is det.
 %
