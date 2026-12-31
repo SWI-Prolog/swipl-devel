@@ -365,7 +365,8 @@ path_sep -->
 %
 %     - If we find ``--`` all remaining options must go to `argv`
 %     - If we find *.pl files, these are added to Files and possibly
-%       remaining arguments are "script" arguments.
+%       remaining arguments are "script" arguments.  This includes
+%       XSB *.P files, for which we load library(dialect/xsb/source).
 %     - If we find an existing file, this is Files and possibly
 %       remaining arguments are "script" arguments.
 %     - File we find [search:]name, find search(name) as Prolog file,
@@ -417,7 +418,7 @@ no_option_files([Opt|_], _, _, ScriptMode) :-
     halt(1).
 no_option_files([OsFile|Argv0], Argv, [File|T], ScriptMode) :-
     file_name_extension(_, Ext, OsFile),
-    user:prolog_file_type(Ext, prolog),
+    prolog_script_extension(Ext),
     !,
     ScriptMode = prolog,
     prolog_to_os_filename(File, OsFile),
@@ -439,6 +440,19 @@ no_option_files(Argv, Argv, [], ScriptMode) :-
     ->  true
     ;   true
     ).
+
+%!  prolog_script_extension(+Ext) is semidet.
+%
+%   True when Ext is the extension of a  Prolog file. This is called before
+%   loading the user init file.  Therefore, we must load the support for
+%   XSB ``.P`` files here.
+
+prolog_script_extension(Ext) :-
+    user:prolog_file_type(Ext, prolog),
+    !.
+prolog_script_extension('P') :-
+    exists_source(library(dialect/xsb/source)),
+    use_module(library(dialect/xsb/source), []).
 
 cli_script(CLI, Script) :-
     (   sub_atom(CLI, Pre, _, Post, ':')

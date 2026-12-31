@@ -39,6 +39,9 @@
 :- use_module(library(lists)).
 :- use_module(library(filesex)).
 :- use_module(library(dialect/xsb/source)).
+:- if(exists_source(library(process))).
+:- use_module(library(process)).
+:- endif.
 
 /** <module> Test loading XSB .P files
 
@@ -89,5 +92,22 @@ test(export_in_data, Starts == []) :-
     findall(S, xsb_source:export_position(
                               "export(1).\nt('- export').\nt(-export).\n", S),
             Starts).
+
+:- if(current_predicate(process_create/3)).
+% `swipl file.P args` must activate the XSB dialect
+
+test(command_line, Out == "[1]-xsb-[a]") :-
+    module_property(test_xsb_load, file(Here)),
+    file_directory_name(Here, Dir),
+    directory_file_path(Dir, 'xsb_load/xsb_command_line.P', File),
+    process_create(prolog(swipl),
+                   [ '-f', none, '--no-packs', '-g', xsb_command_line,
+                     '-t', halt, file(File), a
+                   ],
+                   [ stdin(null),
+                     stdout(pipe(Stream))
+                   ]),
+    call_cleanup(read_string(Stream, _, Out), close(Stream)).
+:- endif.
 
 :- end_tests(xsb_load).
