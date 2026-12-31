@@ -156,6 +156,22 @@ test(rat,
              Expected, Found,
              [ optimise(true) ]),
     debug(qlf(result), '~q~n~q', [Expected, Found]).
+test(dynamic_transaction_flags,
+     [ setup((tmp_file(qlf_flags, Base),
+              file_name_extension(Base, pl, Pl),
+              file_name_extension(Base, qlf, Qlf))),
+       cleanup((unload_file(Pl), remove_files([Pl,Qlf])))
+     ]) :-
+    write_source(Pl, ":- module(qlf_flags, []).\n\c
+                      :- dynamic local/1, shared/1.\n\c
+                      :- '$notransact'(shared/1).\n\c
+                      local(1).\nshared(1).\n"),
+    qcompile(Pl),
+    unload_file(Pl),
+    load_files(Qlf, [imports([])]),
+    snapshot((assertz(qlf_flags:local(2)), assertz(qlf_flags:shared(2)))),
+    retract(qlf_flags:shared(2)),
+    \+ qlf_flags:local(2).
 test(many_vars,
      [ Len == 70000,
        setup(many_vars_file(Pl, Qlf)),
