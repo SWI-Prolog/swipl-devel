@@ -110,6 +110,29 @@ __builtin_popcount(size_t sz)
 #endif
 }
 
+/* Number of trailing zeros.  Undefined if i is 0 */
+
+static inline int
+__builtin_ctz(unsigned int i)
+{ unsigned long index;
+  _BitScanForward(&index, i);
+  return (int)index;
+}
+
+static inline int
+__builtin_ctzll(unsigned long long i)
+{ unsigned long index;
+#if SIZEOF_VOIDP == 8
+  _BitScanForward64(&index, i);
+#else
+  if ( !_BitScanForward(&index, (unsigned long)i) )
+  { _BitScanForward(&index, (unsigned long)(i>>32));
+    index += 32;
+  }
+#endif
+  return (int)index;
+}
+
 static inline bool
 __builtin_saddll_overflow(long long int a, long long int b, long long int *res)
 { long long int r = a + b;
@@ -152,15 +175,15 @@ MSB64(int64_t i)
 #endif
 
 #if !defined(__ATOMIC_ACQUIRE) && defined _MSC_VER
-/* Only used to read size_t under acquire semantics */
+/* Only used to read size_t or a pointer under acquire semantics */
 #define __ATOMIC_ACQUIRE 0
 static inline size_t
-__atomic_load_n(size_t *ptr, int memorder)
+__atomic_load_n(volatile void *ptr, int memorder)
 { assert(memorder == __ATOMIC_ACQUIRE);
 #if SIZEOF_VOIDP == 8
-  return InterlockedOr64Acquire(ptr, 0LL);
+  return InterlockedOr64Acquire((volatile LONG64*)ptr, 0LL);
 #else
-  return InterlockedOrAcquire(ptr, 0L);
+  return InterlockedOrAcquire((volatile LONG*)ptr, 0L);
 #endif
 }
 #endif
@@ -168,7 +191,8 @@ __atomic_load_n(size_t *ptr, int memorder)
 #ifdef O_PLMT
 #ifdef _MSC_VER
 #define ATOMIC_ADD(ptr, v)	_InterlockedExchangeAdd64(ptr, v)
-#define ATOMIC_SUB(ptr, v)	ATOMIC_ADD(ptr, -(v))
+/* The cast is needed if v is unsigned and smaller than 64 bits */
+#define ATOMIC_SUB(ptr, v)	ATOMIC_ADD(ptr, -(__int64)(v))
 #define ATOMIC_INC(ptr)		_Generic((*ptr), \
 					 int: _InterlockedIncrement((long*)ptr), \
 					 unsigned int: _InterlockedIncrement((long*)ptr), \
