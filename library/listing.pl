@@ -345,7 +345,7 @@ declaration(Pred, Source, Decl) :-
     ->  decl_term(Pred, Source, Funct),
         table_options(Pred, Funct, TableDecl),
         Decl = table(TableDecl)
-    ;   comment('[% tabled using answer subsumption~n]'),
+    ;   comment(['% tabled using answer subsumption~n']),
         fail                                    % TBD
     ).
 declaration(Pred, Source, Decl) :-
@@ -519,7 +519,7 @@ list_clause(_Rule, Ref, _Source, Options) :-
     ;   decompiled
     ->  fail
     ;   asserta(decompiled),
-        comment('[% From database (decompiled)~n]'),
+        comment(['% From database (decompiled)~n']),
         fail                                    % try next clause
     ).
 list_clause(Module:(Head:-Body), Ref, Source, Options) :-
