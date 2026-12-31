@@ -1108,6 +1108,10 @@ keep_clause(DECL_LD p_reload *r, Clause clause)
 
   keep->generation.erased = GEN_MAX;
   copy_clause_source(keep, clause);
+  /* The compiler or QLF reader charged for the new copy, but this
+     clause never enters the predicate and will not be retracted. */
+  ATOMIC_SUB(&r->predicate->module->code_size,
+	     sizeofClause(clause->code_size) + SIZEOF_CREF_CLAUSE);
   freeClause(clause);
   advance_clause(r);
 
