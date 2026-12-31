@@ -262,13 +262,16 @@ SWI-Prolog loader in a \fileext{pl} file that contains e.g.,
 :- [main_file].
 \end{code}
 
-It is also possible to put the able use_module/1 directive in your
-personal initialization file (see \secref{initfile}), after which
-XSB files can be loaded as normal SWI-Prolog files using
+XSB files that are specified on the command line are loaded as normal
+SWI-Prolog files. This loads \pllib{dialect/xsb/source} automatically.
 
 \begin{code}
 % swipl file.P
 \end{code}
+
+It is also possible to put the above use_module/1 directive in your
+personal initialization file (see \secref{initfile}), after which XSB
+files can also be loaded from the toplevel and other Prolog files.
 
 \index{gpp,XSB proprocessor}%
 XSB code may depend on the \program{gpp} preprocessor.  We do not

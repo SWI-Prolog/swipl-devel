@@ -14,7 +14,8 @@ the xsb dialect is selected.
 
 ## Providing a transparent user experience
 
-The user may include the following   in ``<config>/init.pl`` to activate
-XSB dialect support simply by loading ``.P`` files.
+Running ``swipl file.P`` activates XSB dialect support automatically. The
+user may include the following in  ``<config>/init.pl`` to activate it for
+any ``.P`` file that is loaded.
 
     :- use_module(library(dialect/xsb/source)).

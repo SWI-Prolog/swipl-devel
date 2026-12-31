@@ -1,0 +1,17 @@
+% Loaded using `swipl xsb_command_line.P a`.  The index/2 directive and
+% the table options are only valid in the XSB dialect.
+
+:- index(xsb_cl_fact/2, [1,2]).
+:- table xsb_cl_p/1 as subsumptive, opaque.
+
+xsb_cl_p(X) :- xsb_cl_p(X).
+xsb_cl_p(1).
+
+:- dynamic(xsb_cl_dialect/1).
+:- prolog_load_context(dialect, D), assertz(xsb_cl_dialect(D)).
+
+xsb_command_line :-
+	findall(X, xsb_cl_p(X), Xs),
+	xsb_cl_dialect(D),
+	current_prolog_flag(argv, Argv),
+	print(Xs-D-Argv).
