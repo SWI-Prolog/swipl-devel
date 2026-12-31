@@ -42,7 +42,7 @@
 :- use_module(library(debug), [assertion/1]).
 :- autoload(library(apply), [exclude/3, maplist/3]).
 :- autoload(library(aggregate), [aggregate_all/3]).
-:- autoload(library(lists), [member/2, numlist/3]).
+:- autoload(library(lists), [member/2, memberchk/2, numlist/3, reverse/2]).
 :- autoload(library(wfs), [call_delays/2]).
 
 /** <module> Test declarative debugging
@@ -373,6 +373,38 @@ test(undone) :-                         % snapshot/1 handles the database
 test(plain) :-
     dd(\+ ddebug(se_plain), "q", Out),
     lacks(Out, "Run it again?").
+
+test(navigator, Seen == [proof,confirm,call]) :- % use another interface
+    nb_setval(ddebug_runs, 0),
+    nb_setval(ddebug_seen, []),
+    \+ ddebug(se1(_), [navigator(seen_node), confirm(seen_confirm)]),
+    nb_getval(ddebug_seen, Seen0),
+    reverse(Seen0, Seen).
+test(navigator_quit, X-Seen == 1-[proof]) :-
+    nb_setval(ddebug_runs, 0),
+    nb_setval(ddebug_seen, [quit]),
+    ddebug(se(X), [navigator(seen_node)]),
+    nb_getval(ddebug_seen, Seen0),
+    exclude(==(quit), Seen0, Seen).
+
+se1(X) :- count_run, X = 1.
+
+%   Navigator that asks for all answers or quits immediately.
+
+seen_node(Node, _Options, Action) :-
+    nb_getval(ddebug_seen, Seen),
+    dd_kind(Node, Kind),
+    nb_setval(ddebug_seen, [Kind|Seen]),
+    (   memberchk(quit, Seen)
+    ->  Action = quit
+    ;   Action = next
+    ).
+
+seen_confirm(Message) :-
+    message_to_string(Message, Text),
+    sub_string(Text, _, _, _, "again"),
+    nb_getval(ddebug_seen, Seen),
+    nb_setval(ddebug_seen, [confirm|Seen]).
 
 :- end_tests(ddebug_side_effects).
 

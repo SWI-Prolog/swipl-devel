@@ -211,6 +211,24 @@ number before a goal goes to this goal, the goal itself opens the source
 where it is called and the verdicts below a question judge the goal.  Use
 Control-click (MacOS: Command-click) to follow a link.
 
+\subsection{Browsing in a window}
+\label{sec:ddebug-gui}
+
+If \pllib{xpce} is available, gddebug/1 is the same as ddebug/1, but shows
+the goals in a window that is similar to the graphical debugger:
+
+\begin{code}
+?- gddebug(isort([2,1,3],L)).
+\end{code}
+
+The window shows a tree of goals, the source of the clause that was used to
+prove the selected goal and the variables of this clause.  Click a goal to
+select it or use the arrow keys.  The buttons tell their key.  The key
+\const{n} asks for the next answer and, if there are no more answers, shows
+all calls.  Closing the window or using \const{q} accepts the answer that is
+being shown.  This window only allows for browsing the goals.  Use ddebug/1
+to find a bug by judging goals.
+
 \subsection{What to be aware of}
 \label{sec:ddebug-limits}
 

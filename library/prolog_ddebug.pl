@@ -70,7 +70,9 @@ All output is printed using print_message/2 and a term ddebug(Message).
 :- autoload(library(edit), [edit/1]).
 :- autoload(library(listing), [listing/2]).
 :- autoload(library(lists), [nth1/3, append/3, member/2, select/3, list_to_set/2]).
-:- autoload(library(option), [select_option/4]).
+:- autoload(library(option), 
+            [ option/2, select_option/3, select_option/4, meta_options/3
+            ]).
 :- autoload(library(pairs), [pairs_values/2, pairs_keys_values/3]).
 :- autoload(library(prolog_ddebug_session),
             [ dd_no_children/2, dd_session/3,
@@ -114,7 +116,7 @@ All output is printed using print_message/2 and a term ddebug(Message).
 
 :- meta_predicate
     ddebug(0),
-    ddebug(0, +).
+    ddebug(0, :).
 
 %!  ddebug(:Goal) is nondet.
 %!  ddebug(:Goal, +Options) is nondet.
@@ -137,14 +139,29 @@ All output is printed using print_message/2 and a term ddebug(Message).
 %       Side effects for which we do not ask for confirmation. Default is
 %       `[database,output,random,unstable]`.  See proof_children/3.
 %
+%     - navigator(:Closure)
+%       Browse the recorded data using call(Closure, Node, Options, Action)
+%       instead of the terminal, where Node is a node as defined by
+%       library(prolog_diagnose).  Must unify Action with `next` to ask for
+%       the next answer or `quit`.
+%
+%     - confirm(:Closure)
+%       Call call(Closure, Message) instead of using the terminal to ask
+%       whether a goal that has side effects can be run again.  Message is
+%       a term for message_to_string/2 that explains the side effects.
+%
 %   Other options are passed to record_proof/3 and record_search/3.
 
 ddebug(Goal) :-
     ddebug(Goal, []).
 
-ddebug(Goal, Options) :-
+ddebug(Goal, QOptions) :-
+    meta_options(is_meta, QOptions, Options),
     select_option(mode(Mode), Options, Options1, auto),
     ddebug(Mode, Goal, Options1).
+
+is_meta(navigator).
+is_meta(confirm).
 
 ddebug(search, Goal, Options) :-
     !,
@@ -162,7 +179,7 @@ ddebug(Mode, Goal, Options) :-
             throw(Plain)
         ),
         dd_start(Proof, Node),
-        dd_navigate(Node, Options, Action),
+        navigate(Node, Options, Action),
         (   Action == next
         ->  fail
         ;   nb_setarg(1, Done, true)
@@ -194,7 +211,7 @@ no_more_answers(proof, _, _, _) :-
 no_more_answers(_, Goal, Recorder, Options) :-
     recorded_hazards(Recorder, Hazards),
     refused_hazards(Hazards, Refused, Options),
-    (   confirm_again(Refused, Goal)
+    (   confirm_again(Refused, Goal, Options)
     ->  search(Goal, Options)
     ;   true
     ).
@@ -202,12 +219,20 @@ no_more_answers(_, Goal, Recorder, Options) :-
 %   Ask whether we can run Goal again if it has side effects that we cannot
 %   undo.  At the end of the input, the answer is no.
 
-confirm_again([], _) :-
+confirm_again([], _, _) :-
     !.
-confirm_again(Hazards, Goal) :-
+confirm_again(Hazards, Goal, Options) :-
     Goal = M:_,
     display_goal(M, Goal, Goal1),
-    print_message(debug, ddebug(side_effects(Goal1, Hazards))),
+    Message = ddebug(side_effects(Goal1, Hazards)),
+    confirm_again_(Message, Options).
+
+confirm_again_(Message, Options) :-
+    option(confirm(Closure), Options),
+    !,
+    call(Closure, Message).
+confirm_again_(Message, _) :-
+    print_message(debug, Message),
     flag('$ddebug_navigate', Id, Id+1),
     ask_again(#{id:Id}).
 
@@ -229,7 +254,14 @@ search(Goal, Options) :-
     print_message(information, ddebug(recording)),
     replay(Goal, [], record_search(Goal, Root, Options), Options),
     dd_start(Root, Node),
-    dd_navigate(Node, Options, _).
+    navigate(Node, Options, _).
+
+navigate(Node, Options, Action) :-
+    select_option(navigator(Closure), Options, Options1),
+    !,
+    call(Closure, Node, Options1, Action).
+navigate(Node, Options, Action) :-
+    dd_navigate(Node, Options, Action).
 
 %!  dd_navigate(+Node, +Options) is det.
 %

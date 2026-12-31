@@ -42,6 +42,7 @@
             dd_open_tabled/4,         % +Node, -Open, -Why, +Options
             dd_clause/2,              % +Node, -ClauseRef
             dd_location/2,            % +Node, -Location
+            dd_call_site/3,           % +Node, -ClauseRef, -PC
             dd_call_location/2,       % +Node, -Location
             dd_call_locations/2,      % +Nodes, -Locations
             dd_property/2,            % +Node, ?Property
@@ -305,6 +306,14 @@ dd_location(Node, File:Line) :-
 
 callable_goal(_:Goal) :-
     callable(Goal).
+
+%!  dd_call_site(+Node, -ClauseRef, -PC) is semidet.
+%
+%   Node is called from ClauseRef and returns to PC.  Fails if there is no
+%   such clause, e.g., for the first node.
+
+dd_call_site(Node, Clause, PC) :-
+    node_call(Node, Clause-PC).
 
 %!  dd_call_location(+Node, -Location) is semidet.
 %

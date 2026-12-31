@@ -653,6 +653,13 @@ Utility defined as \exam{guitracer,debug}.
 
     \predicate{gspy}{1}{+Predicate}
 Utility defined as \exam{guitracer,spy(Predicate)}.
+
+    \predicate{gddebug}{1}{:Goal}
+Run \arg{Goal} and show how it was proved in a window.  See
+\secref{ddebug-gui}.
+
+    \predicate{gddebug}{2}{:Goal, +Options}
+As gddebug/1, passing \arg{Options} to ddebug/2.
 \end{description}
 
 \section{The Prolog Navigator}		\label{sec:navigator}
