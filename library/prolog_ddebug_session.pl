@@ -50,6 +50,10 @@
             dd_undo/2,                  % +Session0, -Session
             dd_verdict/3,               % +Session, +Node, -Verdict
             dd_find/3,                  % +Term, +Session, -Hits
+            dd_filter/4,                % +Term, +Session, -Dict, +Options
+            dd_query/3,                 % +Text, -Term, +Options
+            dd_query_prefix/3,          % +Text, -Compare, -Rest
+            dd_outline/4,                % +Session0, -Session, -Dict, +Options
             dd_question/2,              % +Node, -Question
             dd_named_bindings/2,        % +Node, -Bindings
             dd_describe/3,              % +Session, -Dict, +Options
@@ -85,18 +89,22 @@ For example, `2.s.1` is the first call made while running the second goal
 of the clause.
 */
 
-:- autoload(library(apply), [exclude/3, include/3, maplist/3, foldl/4]).
-:- autoload(library(error), [must_be/2, existence_error/2]).
-:- autoload(library(lists), [last/2, member/2, nth1/3, reverse/2, append/3]).
-:- autoload(library(solution_sequences), [limit/2]).
+:- use_module(library(ansi_term), []).          % flag ellipsis_term
+:- autoload(library(apply), [ exclude/3, include/3, maplist/3, foldl/4, foldl/6 ]).
+:- autoload(library(error), [must_be/2, existence_error/2, syntax_error/1]).
+:- autoload(library(lists),
+            [ last/2, member/2, nth1/3, reverse/2, append/3, append/2 ]).
+:- autoload(library(solution_sequences), [distinct/2, limit/2]).
 :- autoload(library(option), [option/2, option/3, select_option/4]).
+:- autoload(library(pairs), [pairs_keys/2]).
 :- autoload(library(prolog_diagnose),
             [ dd_kind/2, dd_goal/2, dd_children/3, dd_open_tabled/4,
               dd_property/2,
               dd_search/3, dd_normal_verdict/3,
               dd_must_search/2, dd_may_search/1,
               dd_start/2, dd_next_question/6, dd_location/2,
-              dd_call_location/2, dd_bindings/2, dd_hides_goals/1
+              dd_call_location/2, dd_bindings/2, dd_hides_goals/1,
+              dd_is_leaf/1
             ]).
 :- autoload(library(prolog_proof),
             [ record_proof/3, replay/4, proof_tables/1,
@@ -114,6 +122,11 @@ of the clause.
 %       List of at(Step, Node, Index, Count), the current node first
 %     - children
 %       Children of the current node
+%     - opened
+%       See opened/4
+%     - tables
+%       List of Goal-Path for the tables that are open in the tree of
+%       dd_outline/4.
 %     - judged
 %       List of judged(Key, Verdict, Reason), last one first.  Verdict is
 %       normalised, see dd_normal_verdict/3
@@ -132,7 +145,8 @@ dd_session(Node, Options0, Session) :-
         Options = [tables(Tables)|Options0]
     ),
     go([at(top,Node,1,1)],
-       #{ path:[], children:[], judged:[], options:Options },
+       #{ path:[], children:[], judged:[], opened:[], tables:[],
+          options:Options },
        Session).
 
 %!  dd_current(+Session, -Node) is det.
@@ -269,7 +283,10 @@ dd_move(top, S0, S) =>
     go([Top], S0, S).
 dd_move(search, S0, S) =>
     dd_current(S0, Node),
-    dd_search(Node, Call, S0.options),
+    (   opened([at(s,-,1,1)|S0.path], S0, Call, _)
+    ->  true
+    ;   dd_search(Node, Call, S0.options)
+    ),
     push(s, Call, 1, 1, S0, S1),
     (   not_correct(S0, Node, _)
     ->  add_verdict(Call, wrong, "", S1, S)
@@ -333,6 +350,14 @@ step_move(Step, answer(I)) :-
 %   a tabled goal, replace it by a node that has the clause and children.
 
 go(Path, S0, S) :-
+    opened(Path, S0, Node, Children),
+    !,
+    Path = [at(Step,_,I,Count)|Up],
+    S = S0.put(#{ path:[at(Step,Node,I,Count)|Up],
+                  children:Children,
+                  no_children:[]
+                }).
+go(Path, S0, S) :-
     Path = [at(Step,Node0,I,Count)|Up],
     dd_open_tabled(Node0, Node, WhyNot, S0.options),
     catch(dd_children(Node, Children, S0.options),
@@ -342,9 +367,35 @@ go(Path, S0, S) :-
     (   WhyNot \== []
     ->  S = S0.put(#{path:Path1, children:[], no_children:table(WhyNot)})
     ;   var(Why)
-    ->  S = S0.put(#{path:Path1, children:Children, no_children:[]})
+    ->  S1 = S0.put(#{path:Path1, children:Children, no_children:[]}),
+        (   (   Step == s
+            ;   Children \== [],
+                dd_children(Node0, [], [expand(false)])
+            )
+        ->  add_opened(Path1, Node, Children, S1, S)
+        ;   S = S1
+        )
     ;   S = S0.put(#{path:Path1, children:[], no_children:Why})
     ).
+
+%   The key `opened` of the session is a list Steps-open(Node,Children),
+%   where Steps are the steps from the first node.  It holds the nodes whose
+%   children are not part of what was recorded for the first node: the calls
+%   we get using the step `s` and goals for which we had to run something to
+%   get the children, such as tabled goals and their negation.  We keep these
+%   to find goals in them and to avoid that we must run these goals again.
+
+opened(Path, S, Node, Children) :-
+    path_down(Path, Steps),
+    memberchk(Steps-open(Node,Children), S.opened).
+
+add_opened(Path, Node, Children, S0, S) :-
+    path_down(Path, Steps),
+    S = S0.put(opened, [Steps-open(Node,Children)|S0.opened]).
+
+path_down(Path, Steps) :-
+    maplist(arg(1), Path, Steps0),
+    reverse(Steps0, [top|Steps]).
 
 push(Step, Node, I, Count, S0, S) :-
     go([at(Step,Node,I,Count)|S0.path], S0, S).
@@ -457,7 +508,12 @@ down_steps(Steps, S0, S) :-
     last(Steps, step(_,_,_,Children)),
     (   ( var(Children) ; Children == [] ) % [] if we cannot open it
     ->  go(Path, S0, S)
-    ;   S = S0.put(#{path:Path, children:Children, no_children:[]})
+    ;   S1 = S0.put(#{path:Path, children:Children, no_children:[]}),
+        (   Path = [at(s,Call,_,_)|_],
+            \+ opened(Path, S0, _, _)
+        ->  add_opened(Path, Call, Children, S1, S)
+        ;   S = S1
+        )
     ).
 
 add_step(step(s,Node,_,_), Path, [at(s,Node,1,1)|Path]) :-
@@ -588,33 +644,698 @@ is_contribution(Node) :-
 %!  dd_find(+Term, +Session, -Hits) is det.
 %
 %   Find goals below the current node.  Hits is a list Steps-Node.  Use
-%   dd_path_below/3 to get the path from Steps.  Term is text(Text) to find goals whose
-%   printed text contains Text.  This ignores white space and, if Text has
-%   no upper case characters, case.  Otherwise Term unifies with the goal or
-%   is an atom that is the name of the predicate.  Does not run goals.
+%   dd_path_below/3 to get the path from Steps.  Term is text(Text) to find
+%   goals whose printed text contains Text.  This ignores white space and,
+%   if Text has no upper case characters, case.  If Term is
+%   match(Compare,Pattern,Condition), find goals as described with
+%   dd_query/3.  Otherwise Term unifies with the goal or is an atom that is
+%   the name of the predicate.  Does not run goals, except for Condition.
+%   This includes the goals below a node for which the user asked for all
+%   calls (move `search`) and below tabled goals that have been visited.
 
 dd_find(text(Text), Session, Hits) =>
     find_text(Text, Find),
     dd_find(Find, Session, Hits).
 dd_find(Term, Session, Hits) =>
-    hits(Session.children, 1, [], Term, Hits, []).
+    session_hits(Term, Session, Hits0),
+    maplist(hit_steps, Hits0, Hits).
 
-%   Do not use findall/3: this copies the entire proof for each hit.
-%   Steps has the last step first, so the hits share the steps before it.
+session_hits(Term, Session, Hits) :-
+    path_down(Session.path, Steps),
+    findall(Below, ( member(Opened-_, Session.opened),
+                     append(Steps, Below, Opened)
+                   ), Belows),
+    opened_below(Belows, Steps, Session.opened, Opened),
+    hits(Session.children, 1, [], Opened, Term, Hits, Hits1),
+    search_hits(Opened, [], Term, Hits1, []).
 
-hits([], _, _, _, Hits0, Hits) =>
+%   Do not copy the nodes.
+
+opened_below([], _, _, []).
+opened_below([Below|T0], Steps, Opened, [Below-Node|T]) :-
+    append(Steps, Below, Key),
+    memberchk(Key-Node, Opened),
+    opened_below(T0, Steps, Opened, T).
+
+hit_steps(At, Steps-Node) :-
+    At = [_-Node|_],
+    pairs_keys(At, Steps).
+
+%   Hits is a list of lists Step-Node, holding the hit and its callers.  Do
+%   not use findall/3: this copies the entire proof for each hit.   The hit
+%   is first, so the hits share their callers.  Opened is a list Steps-Node
+%   with the nodes that have been opened, relative to the caller.
+
+hits([], _, _, _, _, Hits0, Hits) =>
     Hits = Hits0.
-hits([Node|T], I, Steps0, Term, Hits0, Hits) =>
-    Steps = [I|Steps0],
+hits([Node0|T], I, Steps0, Opened0, Term, Hits0, Hits) =>
+    opened_step(Opened0, I, Opened),
+    (   memberchk([]-open(Node1,Children1), Opened)
+    ->  Node = Node1,
+        Children = Children1
+    ;   Node = Node0,
+        dd_children(Node, Children, [expand(false)])
+    ),
+    Steps = [I-Node|Steps0],
     (   dd_goal(Node, Goal),
         goal_matches(Term, Goal)
-    ->  Hits0 = [Steps-Node|Hits1]
+    ->  Hits0 = [Steps|Hits1]
     ;   Hits1 = Hits0
     ),
-    dd_children(Node, Children, [expand(false)]),
-    hits(Children, 1, Steps, Term, Hits1, Hits2),
+    hits(Children, 1, Steps, Opened, Term, Hits1, Hits2),
+    search_hits(Opened, Steps, Term, Hits2, Hits3),
     I2 is I+1,
-    hits(T, I2, Steps0, Term, Hits2, Hits).
+    hits(T, I2, Steps0, Opened0, Term, Hits3, Hits).
+
+%   Find goals in the calls we got using the step `s`.  The goal of this node
+%   itself is the same as the goal of the node it is below.
+
+search_hits(Opened0, Steps0, Term, Hits0, Hits) :-
+    opened_step(Opened0, s, Opened),
+    (   memberchk([]-open(Call,Children), Opened)
+    ->  Steps = [s-Call|Steps0],
+        hits(Children, 1, Steps, Opened, Term, Hits0, Hits)
+    ;   Hits = Hits0
+    ).
+
+opened_step([], _, []).
+opened_step([Steps-Node|T0], Step, Opened) :-
+    (   Steps = [Step0|Below],
+        Step0 == Step
+    ->  Opened = [Below-Node|T]
+    ;   Opened = T
+    ),
+    opened_step(T0, Step, T).
+
+%!  dd_filter(+Term, +Session, -Dict, +Options) is det.
+%
+%   Find goals below the current node  and   the  goals  between these and
+%   the current node, i.e., the part of the tree that leads to a match.  See
+%   dd_find/3 for Term.  Dict has these keys:
+%
+%     - count
+%       Number of goals that match.
+%     - shown
+%       Number of goals that match and are in `goals`.
+%     - goals
+%       List of dicts as `children` of dd_describe/3, with the additional
+%       keys `path` and, if the goal matches, `match:true` and
+%       `hidden_match`.  Callers are before the goals they call.
+%
+%   Options are the options of dd_describe/3 and
+%
+%     - max_goals(+Count)
+%       Maximum length of `goals`.  Default is 500.
+
+dd_filter(text(Text), Session, Dict, Options) =>
+    find_text(Text, Find),
+    dd_filter(Find, Session, Dict, Options).
+dd_filter(Term, Session, Dict, Options) =>
+    session_hits(Term, Session, Hits),
+    length(Hits, Count),
+    option(max_goals(Max), Options, 500),
+    filtered(Hits, [], Max, 0, Shown, Term, Session, Goals, Options),
+    Dict = #{count:Count, shown:Shown, goals:Goals}.
+
+%   Callers of a hit we already have are the callers it shares with the
+%   previous one.
+
+filtered([], _, _, Shown0, Shown, _, _, Goals, _) =>
+    Shown = Shown0,
+    Goals = [].
+filtered([Hit|Hits], Previous, Max, Shown0, Shown, Term, S, Goals, Options) =>
+    reverse(Hit, Path),
+    new_steps(Path, Previous, [], New),
+    length(New, Len),
+    (   Len > Max
+    ->  Shown = Shown0,
+        Goals = []
+    ;   Left is Max-Len,
+        Shown1 is Shown0+1,
+        describe_steps(New, Term, S, Goals, Tail, Options),
+        filtered(Hits, Path, Left, Shown1, Shown, Term, S, Tail, Options)
+    ).
+
+%   New is a list of lists Step-Node, the last step first
+
+new_steps([I-_|T0], [I-Node|T], Above, New) :-
+    !,
+    new_steps(T0, T, [I-Node|Above], New).
+new_steps(Path, _, Above, New) :-
+    all_steps(Path, Above, New).
+
+all_steps([], _, []).
+all_steps([H|T], Above, [[H|Above]|New]) :-
+    all_steps(T, [H|Above], New).
+
+describe_steps([], _, _, Goals, Goals, _).
+describe_steps([At|T], Term, S, [Dict|Goals], Tail, Options) :-
+    At = [I-Node|_],
+    pairs_keys(At, Steps),
+    dd_path_below(S, Steps, Path),
+    child_dict(S, I, Node, Dict0, Options),
+    (   T == []
+    ->  Dict1 = Dict0.put(#{path:Path, match:true}),
+        (   hidden_match(Term, Node, Places, Options)
+        ->  Dict = Dict1.put(hidden_match, Places)
+        ;   Dict = Dict1
+        )
+    ;   Dict = Dict0.put(path, Path)
+    ),
+    describe_steps(T, Term, S, Goals, Tail, Options).
+
+%!  dd_outline(+Session0, -Session, -Dict, +Options) is det.
+%
+%   Get the tree of the _selected_ goals, leaving out the goals between them.
+%   By default, these are the tabled goals.  The root of this tree is the
+%   first node.  A goal is _open_ if we know the goals below it.  This opens
+%   the root and the selected goals on the path to the current node, unless
+%   they are open already.  Session has the same
+%   current node as Session0 and remembers which goals are open. Dict has
+%   these keys:
+%
+%     - goals
+%       Goals below the nodes in `opened` and the selected goals on the path
+%       to the current node.  This is a list of dicts as `children` of
+%       dd_describe/3, with these additional keys.  Goals are before the
+%       goals below them.
+%       - path, parent
+%         Path of the goal and the goal above it in the tree.
+%       - negated
+%         `true` if the goal above it depends on the negation of this goal.
+%       - seen
+%         Path of a variant of this goal that is open.  Such goals are not
+%         opened, unless this is on the path to the current node.  This is
+%         only used for tabled goals.
+%     - opened
+%       Paths of the nodes that have been opened.
+%     - more
+%       `true` if there are more goals than allowed by max_goals(Count).
+%
+%   Options are the options of dd_describe/3 and
+%
+%     - select(+Which)
+%       Goals to select.  One of `tabled` (default) or `predicates(PIs)` for
+%       goals of a predicate in the list PIs of Module:Name/Arity.  See also
+%       key_predicates/2.
+%     - open(+Which)
+%       Also open other goals, nearest to the root first.  Which is one of
+%       `path` (default, do not open other goals), `undefined`, `decisive`
+%       or `all`.  Using `decisive`, open the goals that decide the result
+%       of the goal above them:
+%       - If this is undefined, open the undefined goals.
+%       - If this is true, open the negated goals or, if there is only one
+%         goal, this goal.
+%       - If this has no answers, open the goals that are not true if
+%         some of the other goals are true or if there is only one goal.
+%         Close a goal again if it has no answers and there are several
+%         goals below it that all have no answers.
+%     - undefined(+Boolean)
+%       If `true`, only include goals that are undefined or have undefined
+%       answers.  Default is `false`.
+%     - reset(+Boolean)
+%       If `true`, forget which goals are open.  Default is `false`.
+%     - max_goals(+Count)
+%       Do not open more goals if `goals` has this length.  Default is 500.
+%
+%   Opening a tabled goal uses its clauses and the completed tables.  See
+%   proof_open/3.
+
+dd_outline(S0, S, Dict, Options) :-
+    (   option(reset(true), Options)
+    ->  S1 = S0.put(tables, [])
+    ;   S1 = S0
+    ),
+    option(max_goals(Max), Options, 500),
+    option(open(Which), Options, path),
+    reverse(S0.path, [Top|Down]),
+    (   memberchk(Which, [undefined,decisive])
+    ->  open_path([], [Top], top, S1, S2, Items0, [], Options),
+        count_goals(Items0, 0, Count0),
+        open_items(Items0, [], Count0, Max, S2, S3, Goals0, More0, Options)
+    ;   S3 = S1,
+        Goals0 = [],
+        More0 = false
+    ),
+    open_path(Down, [Top], top, S3, S4, Items, [], Options),
+    count_goals(Items, 0, Count1),
+    open_items(Items, [], Count1, Max, S4, S5, Goals1, More1, Options),
+    append(Goals0, Goals1, Goals2),
+    findall(Goal, distinct(Path, goal_path(Goals2, Goal, Path)), Goals),
+    findall(Path, ( member(_-Path, S5.tables),
+                    \+ memberchk(_-Path, S1.tables)
+                  ), Opened0),
+    reverse(Opened0, Opened),
+    (   memberchk(true, [More0,More1])
+    ->  More = true
+    ;   More = false
+    ),
+    S = S0.put(#{opened:S5.opened, tables:S5.tables}),
+    Dict = #{goals:Goals, opened:Opened, more:More}.
+
+goal_path(Goals, Goal, Path) :-
+    member(Goal, Goals),
+    Path = Goal.path.
+
+%   open_path(+Down, +At, +Path, +S0, -S, -Items, ?Tail, +Options)
+%
+%   Open the node At and the tabled goals that are below it on the path to
+%   the current node.  Items is a list of dicts for goals and open(At,Path)
+%   for goals that must be opened.  The latter is used to do the work
+%   breadth first.  We only do this for goals below the current node.
+
+open_path(Down, At, Path, S0, S, Items, Tail, Options) :-
+    next_on_path(Down, At, Below, Next, Options),
+    (   Next = [at(_,Node1,_,_)|_],
+        in_tree(Node1, S0, Options)
+    ->  open_node(At, Path, S0, S1, Items, [Dict|Tail1],
+                  [open(path)|Options]),
+        path_id(Next, [], NextPath),
+        table_dict(Next, NextPath, Path, false, S1, Dict, Options),
+        open_path(Below, Next, NextPath, S1, S, Tail1, Tail, Options)
+    ;   open_node(At, Path, S0, S, Items, Tail, Options)
+    ).
+
+open_node(_, Path, S0, S, Items, Tail, _),
+    memberchk(_-Path, S0.tables) =>
+    S = S0,
+    Items = Tail.
+open_node(At, Path, S0, S, Items, Tail, Options) =>
+    At = [at(_,Node,_,_)|_],
+    table_goal(Node, Goal),
+    claim(Goal, Path, S0, S1),
+    open_table(At, Path, S1, S, Items, Tail, Options).
+
+next_on_path([], _, [], [], _).
+next_on_path([H|T], At0, Down, Next, Options) :-
+    At = [H|At0],
+    H = at(_,Node,_,_),
+    (   selected(Node, Options)
+    ->  Down = T,
+        Next = At
+    ;   next_on_path(T, At, Down, Next, Options)
+    ).
+
+in_tree(Node, S, Options) :-
+    (   option(undefined(true), Options)
+    ->  child_dict(S, 0, Node, Dict, Options),
+        undefined_dict(Dict)
+    ;   true
+    ).
+
+undefined_dict(Dict) :-
+    (   get_dict(undefined, Dict, true)
+    ->  true
+    ;   get_dict(undefined_count, Dict, _)
+    ).
+
+%   Goal we use to find that a table is already open.  Other goals are not
+%   shared: their proofs may be different.
+
+table_goal(Node, Goal) :-
+    is_tabled(Node),
+    !,
+    dd_goal(Node, Goal).
+table_goal(_, -).
+
+claim(Goal, Path, S0, S) :-
+    S = S0.put(tables, [Goal-Path|S0.tables]).
+
+is_claimed(Goal, S) :-
+    Goal = _:_,
+    claimed(S.tables, Goal, _).
+
+%   Path is the first node for Goal that was opened.  Tables has the last
+%   one first.
+
+claimed([Goal1-Path1|T], Goal, Path) :-
+    (   claimed(T, Goal, Path0)
+    ->  Path = Path0
+    ;   Goal1 =@= Goal,
+        Path = Path1
+    ).
+
+%   Breadth first: Items are handled before Later, a reversed list of
+%   lists.
+
+open_items([], Later, Count, Max, S0, S, Goals, More, Options) =>
+    (   Later == []
+    ->  S = S0,
+        Goals = [],
+        More = false
+    ;   reverse(Later, Lists),
+        append(Lists, Items),
+        open_items(Items, [], Count, Max, S0, S, Goals, More, Options)
+    ).
+open_items([open(_,Path)|T], Later, Count, Max, S0, S, Goals, More, _),
+    Count >= Max =>
+    More = true,
+    unclaim([open(-,Path)|T], S0, S1),
+    foldl(unclaim, Later, S1, S),
+    phrase(goal_dicts(Later, T), Goals).
+open_items([open(At,Path)|T], Later, Count, Max, S0, S, Goals, More, Options) =>
+    open_table(At, Path, S0, S0a, Items0, [], Options),
+    (   option(open(decisive), Options),
+        no_support(At, Items0, S0a, Options)
+    ->  Items = [],
+        unclaim([open(At,Path)], S0a, S1)
+    ;   Items = Items0,
+        S1 = S0a
+    ),
+    count_goals(Items, Count, Count1),
+    open_items(T, [Items|Later], Count1, Max, S1, S, Goals, More, Options).
+open_items([Dict|T], Later, Count, Max, S0, S, Goals, More, Options) =>
+    Goals = [Dict|Goals1],
+    open_items(T, Later, Count, Max, S0, S, Goals1, More, Options).
+
+%   True if the node At failed and none of the goals below it tells why.
+
+no_support([at(_,Node,_,_)|_], Items, S, Options) :-
+    child_dict(S, 0, Node, Dict, Options),
+    goal_truth(Dict, false),
+    findall(-(-,Item), (member(Item, Items), is_dict(Item)), Goals),
+    Goals = [_,_|_],
+    goal_paths(Goals, _, true, []),
+    goal_paths(Goals, _, undefined, []).
+
+count_goals(Items, Count0, Count) :-
+    include(is_dict, Items, Goals),
+    length(Goals, New),
+    Count is Count0+New.
+
+unclaim(Items, S0, S) :-
+    findall(Path, member(open(_,Path), Items), Paths),
+    exclude(is_table(Paths), S0.tables, Tables),
+    S = S0.put(tables, Tables).
+
+is_table(Paths, _-Path) :-
+    memberchk(Path, Paths).
+
+goal_dicts(Later, Items) -->
+    { reverse(Later, Lists),
+      append([Items|Lists], All),
+      include(is_dict, All, Dicts)
+    },
+    Dicts.
+
+%   open_table(+At, +Path, +S0, -S, -Items, ?Tail, +Options) is det.
+%
+%   Items is the list of dicts for the selected goals nearest to the node At.
+%   A dict is followed by open(At,Path) if the goal must be opened.
+
+open_table(At, Path, S0, S, Items, Tail, Options) :-
+    go(At, S0, S1),
+    phrase(nearest(S1.children, S1.path, false, S1, S2, Options),
+           Nearest),
+    table_dicts(Nearest, [], Path, S2, Goals, Options),
+    option(open(Which), Options, path),
+    goals_to_open(Which, At, S2, Goals, Open, Options),
+    open_goals(Goals, Open, S2, S, Items, Tail).
+
+open_goals([], _, S0, S, Items, Tail) =>
+    S = S0,
+    Items = Tail.
+open_goals([At-Dict|T], Open, S0, S, Items, Tail) =>
+    At = [at(_,Node,_,_)|_],
+    table_goal(Node, Goal),
+    Path = Dict.path,
+    (   memberchk(Path, Open),
+        \+ is_claimed(Goal, S0)
+    ->  Items = [Dict,open(At,Path)|Items1],
+        claim(Goal, Path, S0, S1)
+    ;   Items = [Dict|Items1],
+        S1 = S0
+    ),
+    open_goals(T, Open, S1, S, Items1, Tail).
+
+%   goals_to_open(+Which, +At, +S, +Goals, -Paths, +Options)
+%
+%   Paths are the paths of the Goals below At that must be opened.
+
+goals_to_open(path, _, _, _, Paths, _) =>
+    Paths = [].
+goals_to_open(all, _, _, Goals, Paths, _) =>
+    goal_paths(Goals, _, _, Paths).
+goals_to_open(undefined, _, _, Goals, Paths, _) =>
+    goal_paths(Goals, _, undefined, Paths).
+goals_to_open(decisive, [at(_,Node,_,_)|_], S, Goals, Paths, Options) =>
+    child_dict(S, 0, Node, Dict, Options),
+    goal_truth(Dict, Truth),
+    decisive(Truth, Goals, Paths).
+
+decisive(undefined, Goals, Paths) =>
+    goal_paths(Goals, _, undefined, Paths).
+decisive(true, [Goal], Paths) =>
+    goal_paths([Goal], _, _, Paths).
+decisive(true, Goals, Paths) =>
+    goal_paths(Goals, true, true, Paths).
+decisive(false, Goals, Paths) =>
+    goal_paths(Goals, _, true, True),
+    (   (   True = [_|_]
+        ;   Goals = [_]
+        )
+    ->  goal_paths(Goals, _, false, False),
+        goal_paths(Goals, _, undefined, Undefined),
+        append(False, Undefined, Paths)
+    ;   Paths = []
+    ).
+
+%   goal_paths(+Goals, ?Negated, ?Truth, -Paths)
+%
+%   Truth is what the goal contributes to the goal above it, i.e., the truth
+%   of `not Goal` if Goal is negated.
+
+goal_paths(Goals, Negated, Truth, Paths) :-
+    findall(Path,
+            ( member(_-Dict, Goals),
+              goal_truth(Dict, Truth0),
+              (   get_dict(negated, Dict, true)
+              ->  Negated = true,
+                  negated_truth(Truth0, Truth)
+              ;   Negated = false,
+                  Truth = Truth0
+              ),
+              Path = Dict.path
+            ), Paths).
+
+negated_truth(true,      false).
+negated_truth(false,     true).
+negated_truth(undefined, undefined).
+
+goal_truth(Dict, Truth) :-
+    (   undefined_dict(Dict)
+    ->  Truth = undefined
+    ;   get_dict(answer_count, Dict, 0)
+    ->  Truth = false
+    ;   Truth = true
+    ).
+
+%   nearest(+Children, +At, +Negated, +S0, -S, +Options)// is det.
+%
+%   Produce the selected goals nearest to At as nearest(At, Node, Negated).
+
+nearest(Children, At, Negated, S0, S, Options) -->
+    { length(Children, Count) },
+    nearest(Children, 1, Count, At, Negated, S0, S, Options).
+
+nearest([], _, _, _, _, S, S, _) -->
+    [].
+nearest([Node|T], I, Count, At0, Negated, S0, S, Options) -->
+    { At = [at(I,Node,I,Count)|At0],
+      I2 is I+1
+    },
+    (   { selected(Node, Options) }
+    ->  [nearest(At, Node, Negated)],
+        { S1 = S0 }
+    ;   { below(At, Node, Children, Negated1, S0, S0a) },
+        nearest(Children, At, Negated1, S0a, S1, Options)
+    ),
+    nearest(T, I2, Count, At0, Negated, S1, S, Options).
+
+%   We must open a tabled negation to find its goal.
+
+below(At, Node, Children, Negated, S0, S) :-
+    dd_goal(Node, _:Goal),
+    negation(Goal, How),
+    !,
+    Negated = true,
+    (   How == tabled
+    ->  go(At, S0, S),
+        Children = S.children
+    ;   S = S0,
+        dd_children(Node, Children, [expand(false)])
+    ).
+below(_, Node, Children, false, S, S) :-
+    dd_children(Node, Children, [expand(false)]).
+
+negation(Goal, _), var(Goal) => fail.
+negation(tnot(_), How) => How = tabled.
+negation(not_exists(_), How) => How = tabled.
+negation(\+(_), How) => How = plain.
+negation(_, _) => fail.
+
+selected(Node, Options) :-
+    option(select(Which), Options, tabled),
+    selected_by(Which, Node).
+
+selected_by(tabled, Node) =>
+    is_tabled(Node).
+selected_by(predicates(PIs), Node) =>
+    dd_goal(Node, Goal),
+    goal_predicate(Goal, PI),
+    memberchk(PI, PIs).
+
+%   goal_predicate(+Goal, -PI) is semidet.
+%
+%   PI is the predicate Module:Name/Arity, where Module is where it is
+%   defined.
+
+goal_predicate(M0:Goal, PI) :-
+    callable(Goal),
+    (   predicate_property(M0:Goal, imported_from(M1))
+    ->  M = M1
+    ;   M = M0
+    ),
+    functor(Goal, Name, Arity),
+    PI = M:Name/Arity.
+
+%   positive(+Goal, -Positive)
+%
+%   Positive is the goal that is negated by Goal or Goal if this is not a
+%   negation.
+
+positive(M0:Goal0, Positive) :-
+    strip_module(M0:Goal0, M, Goal),
+    (   negation(Goal, _)
+    ->  arg(1, Goal, Goal1),
+        positive(M:Goal1, Positive)
+    ;   Positive = M:Goal
+    ).
+
+is_tabled(Node) :-
+    child_description(tabled, -, Node, true, []),
+    !.
+
+%   table_dicts(+Nearest, +Done, +Parent, +S, -Goals, +Options)
+%
+%   Goals is a list At-Dict.  Include the same tabled goal only once, e.g.,
+%   if several clauses call it.
+
+table_dicts([], _, _, _, Goals, _) =>
+    Goals = [].
+table_dicts([nearest(_,Node,Negated)|T], Done, Parent, S, Goals, Options),
+    table_goal(Node, Goal),
+    Goal = _:_,
+    member(Goal1-Negated, Done), Goal1 =@= Goal =>
+    table_dicts(T, Done, Parent, S, Goals, Options).
+table_dicts([nearest(At,Node,Negated)|T], Done, Parent, S, Goals, Options) =>
+    table_goal(Node, Goal),
+    path_id(At, [], Path),
+    table_dict(At, Path, Parent, Negated, S, Dict, Options),
+    (   option(undefined(true), Options),
+        \+ undefined_dict(Dict)
+    ->  Goals = Goals1
+    ;   Goals = [At-Dict|Goals1]
+    ),
+    table_dicts(T, [Goal-Negated|Done], Parent, S, Goals1, Options).
+
+table_dict([at(Step,Node,_,_)|_], Path, Parent, Negated, S, Dict, Options) :-
+    child_dict(S, Step, Node, Dict0, Options),
+    table_goal(Node, Goal),
+    findall(Key-Value,
+            (   Key = negated,
+                Negated == true,
+                Value = true
+            ;   Key = seen,
+                Goal = _:_,
+                claimed(S.tables, Goal, Value),
+                Value \== Path
+            ), Pairs),
+    dict_pairs(Extra, #, [path-Path,parent-Parent|Pairs]),
+    Dict = Dict0.put(Extra).
+
+%!  dd_query(+Text, -Term, +Options) is det.
+%
+%   Translate what a user typed to find goals into Term for dd_find/3.  If
+%   Text starts with `=`, `==` or `=@=` it is followed by a pattern that is
+%   compared to the goals, optionally followed by a condition.  For example,
+%   this finds calls to member/2 on a list with more than 1,000 elements:
+%
+%       = member(_,L), length(L,N), N > 1000
+%
+%   This is translated to match(Compare,Pattern,Condition):
+%
+%     - Compare is one of `=`, `==` or `=@=`.
+%     - Pattern is compared to the goal without its module, unless Pattern
+%       is a term `Module:Goal`.  In the latter case Module is the module
+%       that defines the predicate.
+%     - Condition is called after unifying Pattern with the goal.  The goal
+%       matches if the first solution of Condition does not instantiate the
+%       goal.  So, the above does not match a partial list.   A condition
+%       that raises an error because the goal is not sufficiently
+%       instantiated or has arguments of the wrong type is false.  Other
+%       errors, e.g., for a procedure that does not exist, are passed to the
+%       caller of dd_find/3.
+%
+%   Any other text is translated to text(Text).  This includes text that
+%   starts with white space and longer symbols such as ``=..`` and ``=:=``.
+%   Options:
+%
+%     - module(+Module)
+%       Module used for the syntax and for calling the condition.  Default
+%       is the typein module.
+%
+%   @error syntax_error(Message) if the pattern is not valid syntax.
+%   @error type_error(callable, Term) if Pattern or Condition is not
+%   callable.
+
+dd_query(Text, Term, Options) :-
+    (   dd_query_prefix(Text, Compare, Rest)
+    ->  (   option(module(M), Options)
+        ->  true
+        ;   '$current_typein_module'(M)
+        ),
+        read_query(Rest, M, Query),
+        query_condition(Query, Pattern, Condition),
+        (   var(Pattern)
+        ->  true
+        ;   must_be(callable, Pattern)
+        ),
+        must_be(callable, Condition),
+        Term = match(Compare, Pattern, M:Condition)
+    ;   text_to_string(Text, String),
+        Term = text(String)
+    ).
+
+%!  dd_query_prefix(+Text, -Compare, -Rest:string) is semidet.
+%
+%   True if dd_query/3 considers Text to be Compare, one of `=`, `==` or
+%   `=@=`, followed by the pattern Rest.  Does not check the syntax of Rest.
+
+dd_query_prefix(Text, Compare, Rest) :-
+    text_to_string(Text, String),
+    member(Compare, [=@=, ==, =]),
+    string_concat(Compare, Rest, String),
+    !,
+    \+ ( sub_string(Rest, 0, 1, _, Next),
+         char_type(Next, prolog_symbol)
+       ).
+
+read_query(Text, _, _),
+    split_string(Text, "", " \t\n", [""]) =>
+    syntax_error(end_of_file).
+read_query(Text, M, Query) =>
+    term_string(Query, Text, [module(M)]).
+
+query_condition(Query, Pattern, Condition), var(Query) =>
+    Pattern = Query,
+    Condition = true.
+query_condition((Pattern0,Condition0), Pattern, Condition) =>
+    Pattern = Pattern0,
+    Condition = Condition0.
+query_condition(Query, Pattern, Condition) =>
+    Pattern = Query,
+    Condition = true.
 
 find_text(Text, find_text(Normal, Case)) :-
     (   string_lower(Text, Lower),
@@ -633,21 +1354,76 @@ normal_text(Case, Text, Normal) :-
     ;   string_lower(Normal0, Normal)
     ).
 
-goal_matches(find_text(Text, Case), Goal) :-
-    !,
+%   goal_matches(+Term, +Goal) is semidet.
+%
+%   Term is as for dd_find/3 or the result of find_text/2.
+
+goal_matches(text(Text), Goal) =>
+    find_text(Text, Find),
+    goal_matches(Find, Goal).
+goal_matches(find_text(Text, Case), Goal) =>
     text_of_goal(Goal, String, [max_depth(0)]),
     normal_text(Case, String, Normal),
     once(sub_string(Normal, _, _, _, Text)).
-goal_matches(Term, Goal) :-
-    \+ Term \= Goal,
-    !.
-goal_matches(Term, _:Goal) :-
-    (   \+ Term \= Goal
-    ->  true
-    ;   atom(Term),
-        callable(Goal),
-        functor(Goal, Term, _)
+goal_matches(match(Compare, Pattern, Condition), Goal0) =>
+    pattern_goal(Pattern, Goal0, Goal),
+    \+ \+ ( compare_goal(Compare, Pattern, Goal),
+            goal_condition(Condition, Goal)
+          ).
+goal_matches(Term, Goal), \+ Term \= Goal =>
+    true.
+goal_matches(Term, _:Goal), \+ Term \= Goal =>
+    true.
+goal_matches(Term, _:Goal) =>
+    atom(Term),
+    callable(Goal),
+    functor(Goal, Term, _).
+goal_matches(_, _) =>
+    fail.
+
+pattern_goal(Pattern, Goal0, Goal), nonvar(Pattern), Pattern = _:_ =>
+    Goal = Goal0.
+pattern_goal(_, _:Goal0, Goal) =>
+    Goal = Goal0.
+pattern_goal(_, Goal0, Goal) =>
+    Goal = Goal0.
+
+compare_goal(=, Pattern, Goal) =>
+    Pattern = Goal.
+compare_goal(==, Pattern, Goal) =>
+    Pattern == Goal.
+compare_goal(=@=, Pattern, Goal) =>
+    Pattern =@= Goal,
+    Pattern = Goal.
+
+%   Using the first solution avoids that e.g., length/2 on a partial list
+%   keeps creating longer lists.
+
+goal_condition(_:true, _) =>
+    true.
+goal_condition(Condition, Goal) =>
+    term_variables(Goal, Vars),
+    catch(once(Condition), error(Error, Context),
+          condition_error(Error, Context)),
+    term_variables(Vars, After),
+    After == Vars.
+
+%   True if the error is raised because this goal has other arguments than
+%   the condition expects.  Fails as this means the condition is false.
+
+condition_error(Error, Context) :-
+    (   argument_error(Error)
+    ->  fail
+    ;   throw(error(Error, Context))
     ).
+
+argument_error(instantiation_error)          => true.
+argument_error(uninstantiation_error(_))     => true.
+argument_error(type_error(_, _))             => true.
+argument_error(domain_error(_, _))           => true.
+argument_error(representation_error(_))      => true.
+argument_error(evaluation_error(_))          => true.
+argument_error(_)                            => fail.
 
                 /*******************************
                 *         DESCRIPTION          *
@@ -664,11 +1440,25 @@ goal_matches(Term, _:Goal) :-
 %       the well-founded semantics.
 %     - tabled
 %       `true` if this is a goal for a tabled predicate.
+%     - predicate
+%       Predicate of the goal as Module:Name/Arity, where Module is where
+%       it is defined.  For a negated goal this is the predicate that is
+%       negated.  Only if the option predicate(true) is given, as this is
+%       a term.
+%     - match
+%       `true` if the goal matches the option match(Term).
+%     - hidden_match
+%       If `goal` is abbreviated and Term of the option match(Term) is
+%       text(Text), a list with the offsets in `goal` of the ellipses that
+%       hide (part of) a match.  Not present if there are none.
 %     - undefined_count
 %       Number of answers of a call that are undefined.  Not present if
 %       there are none.
 %     - combined
 %       `true` if this is an answer that combines the results in `children`.
+%     - leaf
+%       `true` if we know there are no children.  Not present if we must run
+%       the goal to find out.
 %     - location, called_from
 %       Text File:Line for the clause and the call.
 %     - question
@@ -680,7 +1470,8 @@ goal_matches(Term, _:Goal) :-
 %       List of dicts with keys `name` and `value`.
 %     - children
 %       List of dicts with keys `step`, `goal`, `verdict`, `undefined`,
-%       `trusted`, `tabled`, `status`, `answer_count` and `undefined_count`.
+%       `trusted`, `tabled`, `leaf`, `status`, `answer_count` and
+%       `undefined_count`.
 %     - no_children
 %       Reasons for not being allowed to find the children.
 %     - hides_goals
@@ -698,6 +1489,14 @@ goal_matches(Term, _:Goal) :-
 %     - max_children(+Count)
 %       Maximum number of children.  Default is 100.  If there are more,
 %       `child_count` is the number of children.
+%     - predicate(+Boolean)
+%       If `true` (default `false`), add the key `predicate` to the node and
+%       its children.  This option is also processed by dd_filter/4 and
+%       dd_outline/4.
+%     - match(+Term)
+%       Add the key `match` to the node and its children if they match Term.
+%       See dd_find/3 for Term.  This option is also processed by
+%       dd_outline/4.
 
 dd_describe(Session, Dict, Options) :-
     dd_current(Session, Node),
@@ -746,9 +1545,7 @@ description(children, S, _, Children, Options) :-
     option(max_children(Max), Options, 100),
     findall(Dict,
             ( limit(Max, nth1(I, S.children, Child)),
-              findall(K-V, child_description(K, S, Child, V, Options),
-                      Pairs),
-              dict_pairs(Dict, #, [step-I|Pairs])
+              child_dict(S, I, Child, Dict, Options)
             ), Children).
 description(child_count, S, _, Count, Options) :-
     option(max_children(Max), Options, 100),
@@ -760,6 +1557,10 @@ description(hides_goals, _, Node, true, _) :-
     dd_hides_goals(Node).
 description(Key, S, Node, Value, Options) :-
     child_description(Key, S, Node, Value, Options).
+
+child_dict(S, I, Child, Dict, Options) :-
+    findall(K-V, child_description(K, S, Child, V, Options), Pairs),
+    dict_pairs(Dict, #, [step-I|Pairs]).
 
 %   Enumerates the keys, so these clauses must not use a cut.
 
@@ -774,6 +1575,18 @@ child_description(tabled, _, Node, true, _) :-
     Goal = _:Plain,
     callable(Plain),
     \+ \+ predicate_property(Goal, tabled).
+child_description(predicate, _, Node, PI, Options) :-
+    option(predicate(true), Options),
+    dd_goal(Node, Goal),
+    positive(Goal, Positive),
+    goal_predicate(Positive, PI).
+child_description(match, _, Node, true, Options) :-
+    option(match(Term), Options),
+    dd_goal(Node, Goal),
+    goal_matches(Term, Goal).
+child_description(hidden_match, _, Node, Places, Options) :-
+    option(match(Term), Options),
+    hidden_match(Term, Node, Places, Options).
 child_description(combined, _, Node, true, _) :-
     dd_kind(Node, proof),
     \+ \+ dd_property(Node, combined).
@@ -795,6 +1608,8 @@ child_description(undefined_count, _, Node, Count, _) :-
     include(is_undefined, Answers, Undefined),
     length(Undefined, Count),
     Count > 0.
+child_description(leaf, _, Node, true, _) :-
+    dd_is_leaf(Node).
 child_description(trusted, _, Node, true, _) :-
     \+ \+ dd_property(Node, trusted).
 
@@ -829,10 +1644,111 @@ goal_text(Node, Text, Options) :-
     text_of_goal(Goal, Text, Options).
 
 text_of_goal(Goal0, Text, Options) :-
+    printable_goal(Goal0, Goal),
+    term_text(Goal, Text, Options).
+
+printable_goal(Goal0, Goal) :-
     strip_user(Goal0, Goal1),
     copy_term(Goal1, Goal, _),
-    numbervars(Goal, 0, _, [singletons(true)]),
-    term_text(Goal, Text, Options).
+    numbervars(Goal, 0, _, [singletons(true)]).
+
+%!  hidden_match(+Term, +Node, -Places, +Options) is semidet.
+%
+%   Places are the offsets of the ellipses in the text of the goal of Node
+%   (see goal_text/3) that hide at least a part of a match.  To find these we
+%   write the goal using the option soft_max_depth(Depth) of write_term/2,
+%   which includes the hidden text in the output.
+
+hidden_match(text(Text), Node, Places, Options) =>
+    find_text(Text, Find),
+    hidden_match(Find, Node, Places, Options).
+hidden_match(find_text(Find, Case), Node, Places, Options) =>
+    Find \== "",
+    dd_goal(Node, Goal0),
+    printable_goal(Goal0, Goal),
+    term_text(Goal, Text, Options),
+    soft_term_text(Goal, Soft, Options),
+    text_segments(Soft, Segments),
+    Segments = [_,_|_],                 % has an ellipsis
+    visible_text(Segments, Text),       % or we cannot use the offsets
+    foldl(normal_segment(Case), Segments, Normals, Placed, 0-0, _),
+    atomics_to_string(Normals, Full),
+    string_length(Find, Len),
+    findall(Place, ( member(hidden(Place,Start,End), Placed),
+                     From is max(0, Start-Len+1),
+                     Size is End+Len-1-From,
+                     sub_text(Full, From, Size, Window),
+                     once(sub_string(Window, _, _, _, Find))
+                   ), Places),
+    Places \== [].
+hidden_match(_, _, _, _) =>
+    fail.
+
+sub_text(String, From, Size, Sub) :-
+    string_length(String, Len),
+    Size1 is min(Size, Len-From),
+    sub_string(String, From, Size1, _, Sub).
+
+%   Segments is a list of visible(Text) and hidden(Text,Label), where Label is
+%   what is visible instead of Text.  See "Soft ellipses" in pl-write.c for the
+%   syntax.
+
+text_segments(Soft, Segments) :-
+    (   split_at(Soft, "\e]8230;", Before, Rest0)
+    ->  split_at(Rest0, "\e\\", Hidden0, Rest1),
+        split_at(Rest1, "\e]8230;\e\\", Label, Rest),
+        hidden_text(Hidden0, Hidden),
+        Segments = [visible(Before),hidden(Hidden,Label)|Segments1],
+        text_segments(Rest, Segments1)
+    ;   Segments = [visible(Soft)]
+    ).
+
+split_at(String, Separator, Before, After) :-
+    sub_string(String, B, _, A, Separator),
+    !,
+    sub_string(String, 0, B, _, Before),
+    sub_string(String, _, A, 0, After).
+
+%   An ellipsis in hidden text is SO <hidden> US <label> SI.  Delete the
+%   labels.  A label has no ellipses.
+
+hidden_text(Text0, Text) :-
+    split_string(Text0, "\x0F\", "", Parts0),
+    append(Parts1, [Last], Parts0),
+    maplist(delete_label, Parts1, Parts2),
+    append(Parts2, [Last], Parts3),
+    atomics_to_string(Parts3, Text1),
+    split_string(Text1, "\x0E\\x1F\", "", Parts),
+    atomics_to_string(Parts, Text).
+
+delete_label(Part, Text) :-
+    split_string(Part, "\x1F\", "", Parts0),
+    append(Parts, [_Label], Parts0),
+    atomics_to_string(Parts, Text).
+
+visible_text(Segments, Text) :-
+    maplist(segment_label, Segments, Labels),
+    atomics_to_string(Labels, Text).
+
+segment_label(visible(Text), Text).
+segment_label(hidden(_, Label), Label).
+
+%   Normal is the normalised text.  At and Pos are the offsets in the visible
+%   and the normalised text.  The ellipsis is the last character of Label.
+
+normal_segment(Case, Segment, Normal, Placed, At0-Pos0, At-Pos) :-
+    segment_label(Segment, Label),
+    string_length(Label, LabelLen),
+    At is At0+LabelLen,
+    arg(1, Segment, Text),
+    normal_text(Case, Text, Normal),
+    string_length(Normal, Len),
+    Pos is Pos0+Len,
+    (   Segment = hidden(_,_)
+    ->  Place is At-1,
+        Placed = hidden(Place, Pos0, Pos)
+    ;   Placed = visible
+    ).
 
 strip_user(user:Goal, Goal) :-
     !.
@@ -860,10 +1776,35 @@ name_variables([Name=Var|T]) :-
 
 term_text(Term, Text, Options) :-
     option(max_depth(Depth), Options, 10),
-    term_string(Term, Text,
-                [ quoted(true), portray(true), numbervars(true),
-                  max_depth(Depth), spacing(next_argument)
-                ]).
+    text_options(WriteOptions),
+    term_string(Term, Text, [max_depth(Depth)|WriteOptions]).
+
+text_options([ quoted(true), portray(true), numbervars(true),
+               spacing(next_argument)
+             ]).
+
+%   As term_text/3, but include what is hidden.  This is only supported for
+%   terminals and if the flag `ellipsis_term` is true.  This flag is created
+%   by library(ansi_term).  As flags are local to threads, this thread may not
+%   have it.
+
+soft_term_text(Term, Text, Options) :-
+    option(max_depth(Depth), Options, 10),
+    text_options(WriteOptions),
+    (   current_prolog_flag(ellipsis_term, Old)
+    ->  true
+    ;   Old = false,
+        create_prolog_flag(ellipsis_term, Old, [type(boolean)])
+    ),
+    setup_call_cleanup(
+        set_prolog_flag(ellipsis_term, true),
+        with_output_to(string(Text),
+                       write_soft(Term, [soft_max_depth(Depth)|WriteOptions])),
+        set_prolog_flag(ellipsis_term, Old)).
+
+write_soft(Term, Options) :-
+    set_stream(current_output, tty(true)),
+    write_term(Term, Options).
 
                 /*******************************
                 *        SHARED SESSIONS       *

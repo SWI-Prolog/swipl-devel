@@ -45,6 +45,7 @@
             search_children/3,          % +Call, -Calls, +Options
             search_open/3,              % +Call0, -Call, +Options
             search_negated/3,           % +Goal, -Call, +Options
+            search_started/2,           % +Call0, -Call
             search_before/2,            % +Call, -Answers
             answer_children/2,          % +Answer, -Answers
             answer_children/3,          % +Answer, -Answers, +Options
@@ -53,6 +54,7 @@
             answer_undefined/1,         % +Answer
             search_call_pc/3,           % +Call, -ClauseRef, -PC
             search_property/2,          % +Call, ?Property
+            search_is_leaf/1,           % +Call
             print_search/1,             % +Call
             print_search/2              % +Call, +Options
           ]).
@@ -227,6 +229,15 @@ goal_call(Root, Call) :-
     ;   Call = Root
     ).
 
+%!  search_started(+Call0, -Call) is det.
+%
+%   Call is the call for the goal for which the search that holds Call0 was
+%   started.  If Call0 is a child of the result of search_open/3 this gives
+%   the call that has the answers with their clauses.
+
+search_started('$search'(S, _), Call) :-
+    goal_call('$search'(S, 1), Call).
+
 %   call_field(+Field, +Search, +Index, -Value) is det.
 %
 %   Get data about a call.  The order is the one of '$search_call'/3.  Zero
@@ -343,6 +354,12 @@ calls(I, S, Calls) =>
     Calls = ['$search'(S, I)|Rest],
     call_field(next, S, I, Next),
     calls(Next, S, Rest).
+
+%   True if no children of Call are recorded.  Not a PlDoc comment as this is
+%   only exported for library(prolog_diagnose).
+
+search_is_leaf('$search'(S, I)) :-
+    call_field(first_child, S, I, 0).
 
 %!  search_open(+Call0, -Call, +Options) is det.
 %

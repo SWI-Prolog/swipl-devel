@@ -50,6 +50,7 @@
 test_prolog_ddebug_session :-
     run_tests([ dd_bindings,
                 dd_session,
+                dd_query,
                 dd_tabled,
                 dd_moded,
                 dd_shared_session
@@ -80,6 +81,15 @@ br(X, Y) :-
     ).
 
 % wrong: the last clause must insert H instead of X
+drv :- drv2(_).
+drv2(X) :- drvn(X), X > 2.
+drv2(_).
+drvn(1).
+drvn(2).
+
+hay(X, Y) :- hay2(X, Y).
+hay2(_, _).
+
 srt([], []).
 srt([H|T], L) :- srt(T, L0), insb(H, L0, L).
 
@@ -207,6 +217,155 @@ test(diagnose, G == insb(3,[1],[3,3])) :-
     diagnose(Next, S1, S),
     dd_current(S, Node),
     dd_goal(Node, _:G).
+test(filter, Counts-Goals == (1-1)-['1'-false,'1.1'-false,'1.1.1'-true]) :-
+    session(srt([1,2,3],_), S),
+    dd_filter(srt([],_), S, Dict, []),
+    Counts = Dict.count-Dict.shown,
+    path_matches(Dict, Goals).
+test(filter_share, Counts-Goals == (3-3)-['1'-true,'1.1'-true,'1.1.1'-true]) :-
+    session(srt([1,2,3],_), S),
+    dd_filter(text("srt("), S, Dict, []),
+    Counts = Dict.count-Dict.shown,
+    path_matches(Dict, Goals).
+test(filter_below, Goals == ['1.1.1'-true]) :-
+    session(srt([1,2,3],_), S0),
+    dd_move(path('1.1'), S0, S),
+    dd_filter(text("srt("), S, Dict, []),
+    path_matches(Dict, Goals).
+test(filter_max, Counts-Goals == (3-2)-['1'-true,'1.1'-true]) :-
+    session(srt([1,2,3],_), S),
+    dd_filter(text("srt("), S, Dict, [max_goals(2)]),
+    Counts = Dict.count-Dict.shown,
+    path_matches(Dict, Goals).
+%   Goals in calls we asked for using `s` and in opened tabled goals.
+
+test(filter_search, [N0,Goals,Same] ==
+                    [0,['1'-false,'1.s'-false,'1.s.1'-true],true]) :-
+    session(drv, S0),
+    dd_filter(text("drvn("), S0, Dict0, []),
+    N0 = Dict0.count,
+    dd_move(path('1.s'), S0, S1),
+    dd_current(S1, Call1),
+    dd_move(top, S1, S2),
+    dd_filter(text("drvn("), S2, Dict, []),
+    path_matches(Dict, Goals),
+    dd_find(text("drvn("), S2, [Steps-_]),
+    dd_path_below(S2, Steps, '1.s.1'),
+    dd_move(path('1.s.1'), S2, S3),     % must not run the goal again
+    dd_move(up, S3, S4),
+    dd_current(S4, Call2),
+    (   same_term(Call1, Call2)
+    ->  Same = true
+    ;   Same = false
+    ).
+test(filter_search_below, Goals == ['1.s.1'-true]) :-
+    session(drv, S0),
+    dd_move(path('1.s'), S0, S1),
+    dd_filter(text("drvn("), S1, Dict, []),
+    path_matches(Dict, Goals).
+test(filter_none, Dict == #{count:0, shown:0, goals:[]}) :-
+    session(srt([1,2,3],_), S),
+    dd_filter(text("nomatch"), S, Dict, []).
+test(describe_match, Steps == [2]) :-
+    session(srt([1,2,3],_), S),
+    dd_describe(S, Dict, [match(text("insb("))]),
+    findall(Step, ( member(C, Dict.children),
+                    get_dict(match, C, true),
+                    Step = C.step
+                  ), Steps).
+
+%   Goals that have no children are described as `leaf`.
+
+test(describe_leaf, Leafs == [[1,2],[]]) :-
+    session(srt([1],_), S0),
+    leafs(S0, L0),
+    session(srt([2,1],_), S1),
+    leafs(S1, L1),
+    Leafs = [L0,L1].
+
+leafs(S, Steps) :-
+    dd_describe(S, Dict, []),
+    findall(Step, ( member(C, Dict.children),
+                    get_dict(leaf, C, true),
+                    Step = C.step
+                  ), Steps).
+
+%   A leaf is a goal that turns out to have no children if we open it.  Not
+%   keeping the children must not make a goal a leaf.
+
+test(is_leaf, [ forall(( member(Kind, [proof,call,answer]),
+                         member(Options, [[],[max_nodes(3)]])
+                       )),
+                Wrong == []
+              ]) :-
+    start(Kind, srt([4,1,3,2],_), Options, Node),
+    findall(Goal, wrong_leaf(Node, Goal), Wrong).
+
+start(proof, Goal, Options, Node) =>
+    once(record_proof(Goal, Root, Options)),
+    dd_start(Root, Node).
+start(call, Goal, Options, Node) =>
+    record_search(Goal, Root, Options),
+    dd_start(Root, Node).
+start(answer, Goal, Options, Node) =>
+    start(call, Goal, Options, Call),
+    search_answers(Call, [Node|_]).
+
+wrong_leaf(Node, Goal) :-
+    dd_children(Node, Children),
+    (   dd_is_leaf(Node)
+    ->  Children \== [],
+        dd_goal(Node, Goal)
+    ;   Children == []
+    ->  \+ dd_property(Node, cut),
+        dd_goal(Node, Goal)
+    ;   member(Child, Children),
+        wrong_leaf(Child, Goal)
+    ).
+
+%   Only the ellipsis that hides the text.  The text may be partly hidden,
+%   also if it starts or ends in the visible part.
+
+test(hidden_match, Hidden == ["\u2026))), [s(t(\u2026)), 2|\u2026])"]) :-
+    hidden("needle", [max_depth(5)], Hidden).
+test(hidden_match_case, Hidden == ["\u2026))), [s(t(\u2026)), 2|\u2026])"]) :-
+    hidden("k(l(NE", [max_depth(5)], []),
+    hidden("k( l(ne", [max_depth(5)], Hidden).
+test(hidden_match_nested, Hidden == ["\u2026), [\u2026|\u2026])"]) :-
+    hidden("needle", [max_depth(3)], Hidden).
+test(hidden_match_start, Hidden == ["\u2026))), [s(t(\u2026)), 2|\u2026])"]) :-
+    hidden("h(i(j", [max_depth(5)], Hidden).
+test(hidden_match_end, Hidden == ["\u2026])"]) :-
+    hidden("2,3,4,5", [max_depth(5)], Hidden).
+test(hidden_match_visible, Hidden == []) :-
+    hidden("needle", [max_depth(0)], Hidden).
+test(hidden_match_none, Hidden == []) :-
+    hidden("hay", [max_depth(5)], Hidden).
+
+%   Hidden is the text that starts at each of the ellipses.
+
+hidden(Find, Options, Hidden) :-
+    session(hay(f(g(h(i(j(k(l(needle))))))),
+                [s(t(u(v(w(x(straw)))))),2,3,4,5,6,7,8]), S),
+    dd_filter(text(Find), S, Dict, Options),
+    (   member(Goal, Dict.goals),
+        get_dict(hidden_match, Goal, Places)
+    ->  findall(Text, ( member(Place, Places),
+                        sub_string(Goal.goal, Place, _, 0, Text)
+                      ), Hidden)
+    ;   Hidden = []
+    ).
+
+path_matches(Dict, Goals) :-
+    findall(Path-Match,
+            ( member(G, Dict.goals),
+              Path = G.path,
+              (   get_dict(match, G, true)
+              ->  Match = true
+              ;   Match = false
+              )
+            ), Goals).
+
 test(find, [Ps,H] == [['1.1.1'],true]) :-
     session(srt([1,2,3],_), S0),
     dd_find(srt([],_), S0, Hits),
@@ -229,6 +388,93 @@ diagnose(question, S0, S) :-
     diagnose(Next, S1, S).
 
 :- end_tests(dd_session).
+
+:- begin_tests(dd_query).
+
+test(text, T == text("srt(")) :-
+    dd_query("srt(", T, []).
+test(text, Ts == [text(" = x"), text("=.. x"), text("=:="), text("=<")]) :-
+    findall(T, ( member(Text, [" = x", "=.. x", "=:=", "=<"]),
+                 dd_query(Text, T, [])
+               ), Ts).
+test(unify, T =@= match(=, f(X,_,X), user:true)) :-
+    dd_query('=f(X,_,X)', T, [module(user)]).
+test(equal, T == match(==, m:f(x), user:true)) :-
+    dd_query("== m:f(x)", T, [module(user)]).
+test(variant, T =@= match(=@=, f(_), user:true)) :-
+    dd_query("=@= f(_)", T, [module(user)]).
+test(condition, T =@= match(=, f(L), user:(length(L,N), N > 3))) :-
+    dd_query("= f(L), length(L,N), N > 3", T, [module(user)]).
+test(prefix, [C1-R1,C2-R2] == [(=)-"",(=@=)-" f(_)"]) :-
+    dd_query_prefix("=", C1, R1),
+    dd_query_prefix("=@= f(_)", C2, R2).
+test(prefix, fail) :-
+    dd_query_prefix("=:= x", _, _).
+test(no_pattern, error(syntax_error(_))) :-
+    dd_query("= ", _, []).
+test(syntax, error(syntax_error(_))) :-
+    dd_query("= f(", _, []).
+test(pattern, error(type_error(callable, 1))) :-
+    dd_query("= 1", _, []).
+test(condition, error(instantiation_error)) :-
+    dd_query("= f(X), X", _, []).
+
+%   insb/3 is called as insb(3,[],_), insb(2,[3],_) and insb(1,[2,3],_).
+%   As this is the proof, we see the answers.
+
+test(find_unify, Ps == ['1.2','2']) :-
+    found("= insb(_, [_|_], _)", Ps).
+test(find_shared, Ps-None == ['1','1.1','1.1.1']-[]) :-
+    found("= srt(X, X)", Ps),
+    found("= insb(X, [X|_], _)", None).
+test(find_module, Ps == ['1.1.1']) :-
+    found("= test_prolog_ddebug_session:srt([],_)", Ps).
+test(find_other_module, Ps == []) :-
+    found("= no_such_module:srt(_,_)", Ps).
+test(find_any_module, Ps == ['1','1.1','1.1.1']) :-
+    found("= _:srt(_,_)", Ps).
+test(find_strict, Ps == []) :-          % an atom is not a predicate name
+    found("= srt", Ps).
+test(find_equal, Ps-None == ['1.1.1']-[]) :-
+    found("== srt([],[])", Ps),
+    found("== srt([],_)", None).
+test(find_condition, Ps == ['1']) :-
+    found("= srt(L,_), length(L,N), N > 1", Ps).
+test(find_condition_any_goal, Ps == ['1','1.1','1.1.1']) :-
+    found("= G, functor(G, srt, 2)", Ps).
+test(no_bindings, Ps == ['1.1.1']) :-   % every goal starts with a new pattern
+    found("= srt(L,S), L == [], S = []", Ps).
+test(data_error, Ps == ['2.1']) :-      % [] and [_|_] are not numbers
+    found("= G, arg(2, G, X), X =:= 2", Ps).
+test(unknown, error(existence_error(procedure, _))) :-
+    found("= srt(L,_), no_such_predicate(L)", _).
+
+%   Calls have unbound arguments.
+
+test(call_variant, Ps == ['1.1.1']) :-
+    found_call("=@= srt([],_)", Ps).
+test(call_unify, Ps == ['1','1.1','1.1.1']) :-
+    found_call("= srt(_,[_|_])", Ps).
+test(partial_list, Ps == []) :-         % condition may not instantiate
+    found_call("= srt(_,L), length(L,N), N > 1000", Ps).
+
+found(Text, Paths) :-
+    session(srt([1,2,3],_), S),
+    found_in(Text, S, Paths).
+
+found_call(Text, Paths) :-
+    record_search(srt([1,2,3],_), Root, []),
+    dd_start(Root, Call),
+    dd_session(Call, [], S),
+    found_in(Text, S, Paths).
+
+found_in(Text, S, Paths) :-
+    dd_query(Text, Term, []),
+    dd_find(Term, S, Hits),
+    pairs_keys(Hits, Steps),
+    maplist(dd_path_below(S), Steps, Paths).
+
+:- end_tests(dd_query).
 
 :- begin_tests(dd_tabled, [cleanup(abolish_all_tables)]).
 
@@ -262,8 +508,23 @@ tb_p(1).
 tb_q(X) :- tb_p(X).
 
 tb_win(X) :- tb_move(X, Y), tnot(tb_win(Y)).
+tb_no_win(X) :- member(X, [1,2]), tnot(tb_win(X)).
 tb_move(1, 2).
 tb_move(2, 1).
+
+:- table td_ok/1, td_bad/1, td_known/1, td_worse/1, td_x/1, td_y/1.
+
+:- table td_none/1, td_two/1.
+td_none(X) :- tnot(td_two(X)).
+td_two(X) :- td_x(X).
+td_two(X) :- td_bad(X), td_x(X).
+
+td_ok(X) :- tnot(td_bad(X)).
+td_bad(X) :- td_known(X), td_worse(X).
+td_known(X) :- td_y(X).
+td_y(a).
+td_worse(X) :- td_x(X).
+td_x(b).
 
 tn_reach(X, Y) :- tn_e(X, Y).
 tn_reach(X, Y) :- tn_reach(X, Z), tn_e(Z, Y).
@@ -338,10 +599,35 @@ tb_win_truth(tnot(tb_win(2)), true).
 tb_win_truth(tb_move(1,2),    true).
 tb_win_truth(tb_move(2,1),    false).
 
+so_top :- so_sort([2,1], _), so_sort([2,1], _).
+so_sort([], []).
+so_sort([H|T], L) :- so_sort(T, L0), so_insert(H, L0, L).
+so_insert(X, [], [X]).
+so_insert(X, [H|T], [X,H|T]) :- X =< H.
+so_insert(X, [H|T], [H|R]) :- X > H, so_insert(X, T, R).
+
 tb_proof(Goal, Node) :-
     abolish_all_tables,
     once(record_proof(Goal, Root)),
     dd_start(Root, Node).
+
+%   Goals is a list Path-Parent-Properties
+
+tb_tree(Node, Options, Dict, Goals) :-
+    dd_session(Node, [], S),
+    dd_outline(S, _, Dict, Options),
+    findall(Path-Parent-Properties,
+            ( member(G, Dict.goals),
+              _{path:Path, parent:Parent} :< G,
+              findall(P, ( P = negated, get_dict(negated, G, true)
+                         ; get_dict(seen, G, Seen), P = seen(Seen)
+                         ), Properties)
+            ), Goals).
+
+path_goal(S0, Path, Goal) :-
+    dd_move(path(Path), S0, S),
+    dd_current(S, Node),
+    dd_goal(Node, _:Goal).
 
 tb_first(S0, Goals0, Goals) :-
     dd_current(S0, Node),
@@ -450,6 +736,127 @@ test(describe_tabled, Tabled-Opened == []-true) :- % tnot(tb_win(2)) is not
                     Goal = C.goal
                   ), Tabled).
 
+test(filter_opened, [P1,P2] == [[],['2','2.1','2.1.1']]) :-
+    tb_proof(tb_no_win(1), Node),
+    dd_session(Node, [], S0),
+    dd_filter(text("tb_move("), S0, D1, []),
+    findall(P, (member(G,D1.goals),P=G.path), P1),
+    dd_children(Node, Children),
+    nth1(I, Children, TNot),
+    dd_goal(TNot, _:tnot(_)),
+    !,
+    dd_move(down(I), S0, S1),
+    dd_move(down(1), S1, S2),
+    dd_move(top, S2, S3),
+    dd_filter(text("tb_move("), S3, D2, []),
+    findall(P, (member(G,D2.goals),P=G.path), P2).
+test(tabled, L == [ '2.1'-top-[negated] ]) :-
+    tb_proof(tb_no_win(1), Node),
+    tb_tree(Node, [], _, L).
+test(tabled_undefined, L == [ '2.1'-top-[negated],
+                              '2.1.2.1'-'2.1'-[negated],
+                              '2.1.2.1.2.1'-'2.1.2.1'-[negated,seen('2.1')]
+                            ]) :-
+    tb_proof(tb_no_win(1), Node),
+    tb_tree(Node, [undefined(true),open(undefined)], _, L).
+test(tabled_none_undefined, L-Opened == []-[top]) :-
+    tb_proof(tb_path(1,2), Node),
+    tb_tree(Node, [undefined(true),open(undefined)], Dict, L),
+    Opened = Dict.opened.
+test(tabled_once, true) :-              % no table is open twice
+    tb_proof(tb_no_win(1), Node),
+    dd_session(Node, [], S0),
+    dd_outline(S0, S, Dict, [open(all)]),
+    findall(P, member(_-P, S.tables), Paths),
+    sort(Paths, Set),
+    msort(Dict.opened, Opened),
+    assertion(Set == Opened),
+    assertion(Dict.more == false),
+    forall(( member(G, Dict.goals), get_dict(seen, G, Seen) ),
+           assertion(memberchk(Seen, Set))).
+test(tabled_decisive, L == [ td_ok(a)-[td_bad(a)],
+                             td_bad(a)-[td_known(a),td_worse(a)],
+                             td_worse(a)-[td_x(a)]
+                           ]) :-         % does not open td_known(a)
+    tb_proof(td_ok(a), Node),
+    dd_session(Node, [], S0),
+    dd_outline(S0, _, Dict, [open(decisive)]),
+    findall(Goal-Below,
+            ( member(Path, Dict.opened),
+              path_goal(S0, Path, Goal),
+              findall(G, ( member(D, Dict.goals),
+                           D.parent == Path,
+                           path_goal(S0, D.path, G)
+                         ), Below),
+              Below \== []
+            ), L).
+test(tabled_no_support, L == [ '1.1'-top-[negated] ]) :-
+    tb_proof(td_none(a), Node),
+    tb_tree(Node, [open(decisive)], _, L).
+test(tabled_max, More-Count == true-1) :-
+    tb_proof(tb_no_win(1), Node),
+    tb_tree(Node, [open(all),max_goals(1)], Dict, L),
+    More = Dict.more,
+    length(L, Count).
+test(tabled_move, L1-L2 == ['2.1','2.1.2.1']-
+                           ['2.1','2.1.2.1','2.1.2.1.2.1']) :-
+    tb_proof(tb_no_win(1), Node),
+    dd_session(Node, [], S0),
+    dd_outline(S0, S1, _, []),
+    dd_move(path('2.1'), S1, S2),
+    dd_outline(S2, S3, D1, []),
+    dd_path(S3, '2.1'),
+    dd_move(path('2.1.2.1'), S3, S4),
+    dd_outline(S4, _, D2, []),
+    findall(P, (member(G,D1.goals),P=G.path), L1),
+    findall(P, (member(G,D2.goals),P=G.path), L2).
+test(outline_predicates, L == ['1'-top-[], '2'-top-[]]) :-
+    so_outline([so_sort/2], [], L).
+test(outline_all, L == [ '1'-top-[], '2'-top-[],     % no goals are shared
+                         '1.1'-'1'-[], '2.1'-'2'-[],
+                         '1.1.1'-'1.1'-[], '2.1.1'-'2.1'-[]
+                       ]) :-
+    so_outline([so_sort/2], [open(all)], L).
+test(outline_skip, L == ['1.1.2'-top-[], '1.2'-top-[],
+                         '2.1.2'-top-[], '2.2'-top-[]]) :-
+    so_outline([so_insert/3], [], L).
+
+so_outline(PIs, Options, L) :-
+    context_module(M),
+    findall(M:PI, member(PI, PIs), Selected),
+    tb_proof(so_top, Node),
+    tb_tree(Node, [select(predicates(Selected))|Options], _, L).
+
+test(residual, Clauses == [ (tb_win(1):-tnot(tb_win(2))),
+                            (tb_win(2):-tnot(tb_win(1)))
+                          ]) :-
+    tb_proof(tb_win(1), Node),
+    dd_residual_program(Node, Clauses).
+test(residual_tnot, Clauses == [ (tb_win(2):-tnot(tb_win(1))),
+                                 (tb_win(1):-tnot(tb_win(2)))
+                               ]) :-
+    tb_proof(tb_win(1), Node),
+    dd_children(Node, [_,TNot]),
+    dd_residual_program(TNot, Clauses).
+test(residual_not_tabled, Clauses == [ (tb_no_win(1):-tnot(tb_win(1))),
+                                       (tb_win(1):-tnot(tb_win(2))),
+                                       (tb_win(2):-tnot(tb_win(1)))
+                                     ]) :-
+    tb_proof(tb_no_win(1), Node),
+    dd_residual_program(Node, Clauses).
+test(residual_answers, Heads == [tb_no_win(1),tb_no_win(2),tb_win(1),tb_win(2)]) :-
+    record_search(tb_no_win(_), Root, []),
+    dd_start(Root, Node),
+    dd_residual_program(Node, Clauses),
+    findall(H, member((H:-_), Clauses), Heads).
+test(residual_true, fail) :-            % not undefined
+    tb_proof(tb_path(_,_), Node),
+    dd_residual_program(Node, _).
+test(residual_no_table, error(existence_error(table, _:tb_win(1)))) :-
+    tb_proof(tb_win(1), Node),
+    abolish_all_tables,
+    dd_residual_program(Node, _).
+
 test(describe_undefined, Keys-Child == [1,1]-[1,1]) :- % a call
     tb_proof(tb_win(1), Node),
     dd_session(Node, [], S0),
@@ -467,6 +874,23 @@ test(describe_failed, Status-Count-Tabled == failed-0-true) :-
     dd_move(down(1), S1, S),
     dd_describe(S, Dict, []),
     Status-Count-Tabled = Dict.status-Dict.answer_count-Dict.tabled.
+
+test(describe_predicate, [ Top-PIs == (M:tn_unreachable/2)-[M:tn_reach/2],
+                           Default == false ]) :-
+    tb_proof(tn_unreachable(1,_), Node),
+    dd_session(Node, [], S),
+    dd_describe(S, Dict, [predicate(true)]),
+    Top = Dict.predicate,
+    Top = M:_,
+    findall(PI, ( member(Child, Dict.children),
+                  PI = Child.predicate,
+                  PI = _:tn_reach/2
+                ), PIs),
+    dd_describe(S, Dict0, []),
+    (   get_dict(predicate, Dict0, _)
+    ->  Default = true
+    ;   Default = false
+    ).
 
 test(tnot, Kind-Goal-Count == call-tn_reach(1,3)-0) :-
     tb_proof(tn_unreachable(1,_), Node),

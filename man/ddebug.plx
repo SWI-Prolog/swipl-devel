@@ -211,6 +211,142 @@ number before a goal goes to this goal, the goal itself opens the source
 where it is called and the verdicts below a question judge the goal.  Use
 Control-click (MacOS: Command-click) to follow a link.
 
+\subsection{Finding goals}
+\label{sec:ddebug-find}
+
+The command \const{/} of ddebug/1 and the field above the goals of gddebug/1
+find goals.  If one types plain text, this finds the goals that contain this
+text when printed.  White space is ignored and, if the text has no upper case
+letters, so is case.  Otherwise the text is a prefix followed by a Prolog term
+that is compared to the goal.  The prefix is one of
+
+\begin{description}
+\definition{\const{=}}{Find goals that unify with the term.}
+\definition{\const{==}}{Find goals that are equal to the term.  As the variables
+of the term are not the variables of the goal, this only finds ground goals.}
+\definition{\const{=@=}}{Find goals that are a variant of the term, i.e., that
+have variables at the same places.}
+\end{description}
+
+The module of the goal is ignored unless the term is \arg{Module}:\arg{Goal}.
+In that case \arg{Module} is the module that defines the predicate.  The term
+may be followed by a condition.  For example, this finds calls to member/2 on
+a list that has more than 1,000 elements:
+
+\begin{code}
+= member(_,L), length(L,N), N > 1000
+\end{code}
+
+The condition is called after unifying the term with the goal.  It runs in the
+module of the toplevel.  Only its first solution is used and the goal does not
+match if this solution instantiates the goal.  So, the above does not find
+partial lists.  A condition that raises an error because the goal is not
+sufficiently instantiated or has arguments of the wrong type is false.  Other
+errors, such as an unknown procedure, stop the search and are reported.  Note
+that the goals in the proof of an answer are instantiated by that answer.  Use
+\const{s} to see the goals as they were called.
+
+Text that starts with white space or a longer symbol, such as \const{=:=}, is
+plain text.
+
+\subsection{Browsing in a window}
+\label{sec:ddebug-gui}
+
+If \pllib{xpce} is available, gddebug/1 is the same as ddebug/1, but shows
+the goals in a window that is similar to the graphical debugger:
+
+\begin{code}
+?- gddebug(isort([2,1,3],L)).
+\end{code}
+
+The window shows a tree of goals, the source of the clause that was used to
+prove the selected goal and the values of its variables.  Click a goal to
+select it or use the arrow keys.  The icon tells whether the goal is true,
+false, undefined (see \secref{WFS}) or raised an exception.  The icon of
+goals for tabled predicates looks like a table.  Goals are coloured as in
+PceEmacs, with the name of the predicate in bold.  The module is not shown.
+Hover a goal to see it with its module.  The buttons tell their key.  The key
+\const{n} asks for the next answer and, if there are no more answers, shows
+all calls.  As in ddebug/1, \const{s} shows all calls made by the selected goal,
+also if these are not part of the proof.  This adds a node \textsf{All calls} to the
+tree.  Closing the window or using \const{q} accepts the answer that is
+being shown.  This window only allows for browsing the goals.  Use ddebug/1
+to find a bug by judging goals.
+
+The source shows the clause that was used to prove the goal.  If there is no
+such clause, e.g., because the goal failed, it shows what happened to the
+clauses of the predicate.  Clauses whose head does not match the goal are
+grey.  If a clause matches but gave no answer, the last goal that was called is
+marked.  This is red if that goal failed.  It is marked as \emph{redo} if the
+goal succeeded, but something after it failed.  Clauses that gave an answer
+have their head marked.  The values of the variables are shown behind the line
+where the variable first appears.  If a goal has no proof, this only shows the
+values from calling the predicate and of goals that were called once and have
+one answer.  In that case the results of the goals are also shown.  This text is
+not part of the source.  Hover a variable or its value to see more of the value.
+The tooltip of a variable without a value is \textsf{(unbound)}.
+The popup menu opens the value in a window or copies it.  The key \const{v}
+opens the value of the variable at the caret or, if there is none, the goal.  Use
+\textsf{View goal} from the popup menu of a goal to see large arguments.  The line above the source tells what is shown.
+Click \textsf{Called from} or use \const{c} to see the goal in the clause that
+called it.  This is also shown if the predicate has no source, e.g., for
+built-in predicates.
+
+Type in the field above the goals or use \const{/} to filter the goals.  This
+highlights the text in the goals that match and also shows the goals that
+called them.  As large goals are abbreviated, the text may not be visible.  This
+highlights each \const{...} that hides the text.  The menu left of the field tells how goals are compared and
+inserts the prefix for a pattern.  See \secref{ddebug-find}.  A pattern is used
+after hitting Return.  Return goes back to
+the goals, keeping the filter, and Escape removes it.  Use \textsf{Filter
+below this goal} from the popup menu of a goal to search only the goals below
+it.  Note that we first see the \emph{proof} of an answer, which only holds the
+goals that made it true.  After using \const{s} on a goal, the filter also searches
+the calls made by this goal, such as goals that failed or were called by a
+failure driven loop.  Likewise, the goals called by a tabled goal are searched
+after going to this goal.
+
+A program normally has many auxiliary predicates that only exist to implement
+another predicate.  \const{K} or the first button left of the filter shows only
+the goals of the other predicates, the \emph{key} predicates.  Goals between
+these are hidden.  The key predicates are found from the source, starting with the
+query: predicates that are exported or called from another file of the same
+module, that are called through negation and that are used by more than one of
+these.  Predicates that call each other are represented by one or more of them.
+Predicates that only have facts are not shown.  This is most useful for programs
+that use modules.
+
+For programs that use tabling, \const{T} or the button left of the filter shows
+only the tabled goals.  Goals between these are hidden.  The goals that decide
+the result are opened, such as the undefined goals below an undefined goal and
+the failed goals below a goal that failed.  If a goal depends on the negation of a tabled goal,
+this goal is shown as \textsf{not} \arg{Goal} and the icon tells whether the
+negation is true.  Each table is opened only once.  Other goals for the same
+table are marked \textsf{seen}; click them to go to the open one.  \const{U}
+shows only the tabled goals that are undefined, which shows the loops through
+negation.  Use the same key again to show all goals.  The filter can be combined
+with these.  It opens tables to find goals, up to a limit.
+
+If a goal or one of its answers is undefined, \const{r} or \textsf{Residual
+program} from the popup menu of the goal shows its residual program, i.e.,
+the clauses for the tabled goals that make it undefined.  See
+call_residual_program/2.  The program is shown in a PceEmacs buffer.  Each goal
+has its own buffer, so one can compare them.
+
+Two other entries of this menu show the predicate of the goal in its context.
+\textsf{Show file call graph} opens the cross-referencer (see gxref/0) on the
+call graph of the file that defines the predicate.  The predicate is marked with
+a star.  For a large file this shows a summary in which the groups that hide the
+predicate are opened.  \textsf{Show dependencies} shows what affects the predicate and what it affects.
+For incremental tabling (see \secref{tabling-incremental}) this uses the
+dependencies maintained for the tables of the thread that runs the goal.
+For other tabled goals we find the tables and dynamic predicates that are used
+by the table of the goal, directly or not, by running the clauses of these tables
+again.  See table_dependencies/3.  Dashed red arrows are dependencies due to
+negation, e.g., tnot/1.  Predicates with undefined answers are marked.  So, if a goal
+is undefined, we can see the loops through negation.  As above, this can be
+interrupted and asks for confirmation if creating the tables had side effects.
+
 \subsection{What to be aware of}
 \label{sec:ddebug-limits}
 

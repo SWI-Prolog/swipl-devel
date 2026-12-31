@@ -42,7 +42,7 @@
 :- use_module(library(debug), [assertion/1]).
 :- autoload(library(apply), [exclude/3, maplist/3]).
 :- autoload(library(aggregate), [aggregate_all/3]).
-:- autoload(library(lists), [member/2, numlist/3]).
+:- autoload(library(lists), [member/2, memberchk/2, numlist/3, reverse/2]).
 :- autoload(library(wfs), [call_delays/2]).
 
 /** <module> Test declarative debugging
@@ -61,6 +61,46 @@ test_prolog_ddebug :-
 
 
 :- if(current_predicate(system:'$search_new'/2)).
+
+%   Predicates for testing dd_clauses/4.
+
+c(1).
+c(2).
+
+cl(1) :- !, c(1).
+cl(X) :- X > 1, c(X).
+cl(_).
+
+cl_bind(X, f(Y)) :- d(Y, Z), c(X), c(W), Z =:= W.
+cl_or(X) :- ( d(1, X) ; d(2, X) ), X > 5.
+d(1, 2).
+d(2, 3).
+
+cl2(a) :- c(1).
+cl2(b) :- c(1).
+cl2(_) :- c(1), c(3), c(1).
+cl2(X) :- X = c.
+
+cl_stop(X) :- c(Y), Y = f(X).
+
+cl_ssu(f(_)) => true.
+cl_ssu(_) => c(1).
+
+cl_raise(X) :- c(1), _ is X+1.
+
+:- table cl_tab/1.
+cl_tab(X) :- c(X).
+cl_tab(X) :- c(4), X = 4.
+cl_tab(5).
+
+:- table cl_undef/1.
+cl_undef(1) :- tnot(cl_undef(1)).
+cl_undef(2).
+
+cl_dyn(1).
+cl_dyn(2).
+cl_dyn(3).
+cl_dyn(X) :- c(X).
 
 :- begin_tests(diagnose).
 
@@ -114,7 +154,90 @@ relative_line(_, _, -, -).
 relative_line(File, Line0, File:Line, Rel) :-
     Rel is Line-Line0.
 
+test(clauses, L =@= [answers(1), match, match]) :-
+    clauses(cl(1), L).
+test(clauses, L =@= [no_match, answers(1), failed(c(3),b), no_match]) :-
+    clauses(cl2(b), L).
+test(clauses, L =@= [no_match, no_match, failed(c(3),z), no_match]) :-
+    clauses(cl2(z), L).
+test(clauses, L =@= [stopped(c(_),1)]) :-
+    clauses(cl_stop(1), L).
+test(clauses, L =@= [no_match, answers(1)]) :-
+    clauses(cl_ssu(_), L).
+test(clauses, L =@= [raised(_ is a+1,a)]) :-
+    clauses(cl_raise(a), L).
+test(clauses, [ cleanup(abolish_all_tables),
+                L =@= [answers(2), failed(c(4),_), answers(1)] ]) :-
+    clauses(cl_tab(_), L).
+test(clauses, [ cleanup(abolish_all_tables),
+                L =@= [undefined(1), answers(1)] ]) :-
+    clauses(cl_undef(_), L).
+test(clauses, L =@= [failed(c(7),7)]) :-
+    clauses(cl_dyn(7), L, [max_clauses(2)]).
+test(clause_bindings, B =@= ['X'=1,'Y'=2,'Z'=3,'W'=_]) :- % 2 answers for W
+    clause_bindings(cl_bind(1, f(2)), B).
+test(clause_bindings, B =@= ['X'=_]) :- % conflict
+    clause_bindings(cl_or(_), B).
+test(clauses, fail) :-
+    clauses(atom_length(a, 2), _).
+
 :- end_tests(diagnose).
+
+%   clauses(:Goal, -Status, +Options)
+%
+%   Replace the PC by the goal called there and the argument of Goal.
+
+clauses(Goal, Status) :-
+    clauses(Goal, Status, []).
+
+clauses(Goal, Status, Options) :-
+    catch(record_search(Goal, Root), _, true),
+    (   var(Root)
+    ->  record_search(catch(Goal, _, true), Root)
+    ;   true
+    ),
+    dd_children(Root, Calls),
+    member(Call, Calls),
+    find_call(Call, Goal, Node),
+    !,
+    dd_children(Node, Children),
+    dd_clauses(Node, Children, Clauses, Options),
+    maplist(clause_status(Goal, Children), Clauses, Status).
+
+%   Bindings for the first clause of Goal, which must have no answers.
+
+clause_bindings(Goal, Bindings) :-
+    record_search(Goal, Root),
+    dd_children(Root, Calls),
+    member(Call, Calls),
+    find_call(Call, Goal, Node),
+    !,
+    dd_children(Node, Children),
+    assertion(dd_property(Node, answer_count(0))),
+    dd_clauses(Node, Children, [clause(Clause,_)|_], []),
+    dd_clause_bindings(Node, Children, Clause, Bindings).
+
+find_call(Node, Goal, Node) :-
+    dd_goal(Node, _:Goal1),
+    Goal1 =@= Goal,
+    !.
+find_call(Node, Goal, Call) :-
+    dd_children(Node, Children),
+    member(Child, Children),
+    find_call(Child, Goal, Call),
+    !.
+
+clause_status(Goal, Children, clause(Clause,Status0), Status) :-
+    (   Status0 =.. [Type,PC],
+        memberchk(Type, [failed,raised,stopped])
+    ->  member(Child, Children),
+        dd_call_site(Child, Clause, PC),
+        !,
+        dd_goal(Child, _:Called),
+        arg(1, Goal, Arg),
+        Status =.. [Type,Called,Arg]
+    ;   Status = Status0
+    ).
 
 :- begin_tests(ddebug).
 
@@ -373,6 +496,38 @@ test(undone) :-                         % snapshot/1 handles the database
 test(plain) :-
     dd(\+ ddebug(se_plain), "q", Out),
     lacks(Out, "Run it again?").
+
+test(navigator, Seen == [proof,confirm,call]) :- % use another interface
+    nb_setval(ddebug_runs, 0),
+    nb_setval(ddebug_seen, []),
+    \+ ddebug(se1(_), [navigator(seen_node), confirm(seen_confirm)]),
+    nb_getval(ddebug_seen, Seen0),
+    reverse(Seen0, Seen).
+test(navigator_quit, X-Seen == 1-[proof]) :-
+    nb_setval(ddebug_runs, 0),
+    nb_setval(ddebug_seen, [quit]),
+    ddebug(se(X), [navigator(seen_node)]),
+    nb_getval(ddebug_seen, Seen0),
+    exclude(==(quit), Seen0, Seen).
+
+se1(X) :- count_run, X = 1.
+
+%   Navigator that asks for all answers or quits immediately.
+
+seen_node(Node, _Options, Action) :-
+    nb_getval(ddebug_seen, Seen),
+    dd_kind(Node, Kind),
+    nb_setval(ddebug_seen, [Kind|Seen]),
+    (   memberchk(quit, Seen)
+    ->  Action = quit
+    ;   Action = next
+    ).
+
+seen_confirm(Message) :-
+    message_to_string(Message, Text),
+    sub_string(Text, _, _, _, "again"),
+    nb_getval(ddebug_seen, Seen),
+    nb_setval(ddebug_seen, [confirm|Seen]).
 
 :- end_tests(ddebug_side_effects).
 

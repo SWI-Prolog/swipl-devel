@@ -41,13 +41,18 @@
             dd_search/3,              % +Node, -Call, +Options
             dd_open_tabled/4,         % +Node, -Open, -Why, +Options
             dd_clause/2,              % +Node, -ClauseRef
+            dd_clauses/4,             % +Node, +Children, -Clauses, +Options
             dd_location/2,            % +Node, -Location
+            dd_call_site/3,           % +Node, -ClauseRef, -PC
             dd_call_location/2,       % +Node, -Location
             dd_call_locations/2,      % +Nodes, -Locations
             dd_property/2,            % +Node, ?Property
             dd_bindings/2,            % +Node, -Bindings
+            dd_clause_bindings/4,     % +Node, +Children, +Clause, -Bindings
+            dd_residual_program/2,    % +Node, -Clauses
             dd_start/2,               % +Root, -Node
             dd_hides_goals/1,         % +Node
+            dd_is_leaf/1,             % +Node
             dd_normal_verdict/3,      % +Node, +Verdict0, -Verdict
             dd_must_search/2,         % +Node, +Verdict
             dd_may_search/1,          % +Node
@@ -113,12 +118,15 @@ selected or combined from all results of the clauses.
     answers of the table, they are judged separately.
 */
 
-:- autoload(library(apply), [exclude/3, include/3, maplist/3]).
-:- autoload(library(error), [domain_error/2]).
-:- autoload(library(lists), [append/2, last/2, member/2, memberchk/2]).
+:- autoload(library(apply), [convlist/3, exclude/3, include/3, maplist/3]).
+:- autoload(library(error), [domain_error/2, existence_error/2]).
+:- autoload(library(lists),
+            [ append/2, last/2, list_to_set/2, max_list/2, member/2, memberchk/2
+            ]).
 :- autoload(library(option), [option/3]).
-:- autoload(library(pairs), [group_pairs_by_key/2]).
-:- autoload(library(prolog_code), [is_control_goal/1]).
+:- autoload(library(pairs),
+            [group_pairs_by_key/2, pairs_keys/2, pairs_keys_values/3]).
+:- autoload(library(prolog_code), [comma_list/2, is_control_goal/1]).
 :- autoload(library(prolog_clause), [clause_info/5]).
 :- autoload(library(prolog_proof),
             [ proof_goal/2, proof_children/3, proof_open/3, proof_leaf/2,
@@ -131,9 +139,12 @@ selected or combined from all results of the clauses.
               search_negated/3, proof_search/3, answer_undefined/1,
               answer_children/3,
               answer_call/2, answer_clause/2, search_call_pc/3,
-              search_property/2
+              search_property/2, search_answers/2, search_started/2,
+              search_status/2, search_is_leaf/1
             ]).
+:- autoload(library(solution_sequences), [limit/2]).
 :- autoload(library(prolog_stack), [clause_goal_lines/4]).
+:- autoload(library(wfs), [delays_residual_program/2]).
 
 :- meta_predicate
     dd_next_question(+, +, 2, -, -, +),
@@ -276,6 +287,128 @@ dd_clause(proof, Node, Clause) :-
 dd_clause(answer, Node, Clause) :-
     answer_clause(Node, Clause).
 
+%!  dd_clauses(+Node, +Children, -Clauses, +Options) is semidet.
+%
+%   Tells for each clause of the predicate called by Node, which must be of
+%   kind `call`, what happened.  Children are the children of Node as
+%   provided by dd_children/3.  Does not run goals.  Clauses is a list of
+%   terms clause(ClauseRef,Status), where Status is one of
+%
+%     - no_match
+%       The head does not unify with the goal.  This includes unifications
+%       at the start of the body that are moved into the head.
+%     - answers(Count)
+%       The clause gave Count answers.
+%     - undefined(Count)
+%       The clause gave Count answers, which are all undefined.
+%     - failed(PC)
+%       The clause gave no answers.  The goal that returns to PC is the last
+%       one that was called and it has no answers.  See dd_call_site/3.
+%     - raised(PC)
+%       As failed(PC), but the goal raised an exception.
+%     - stopped(PC)
+%       The clause gave no answers.  The goal that returns to PC is the last
+%       one that was called and it has answers.  Thus, something that is not
+%       recorded failed after it, such as a unification.
+%     - match
+%       The head unifies and the clause gave no answers.  There is no
+%       recorded goal.  Either a goal that is not recorded failed or
+%       the clause was not used because an earlier clause has a cut.
+%
+%   This uses the current clauses, so the result may be wrong for a dynamic
+%   predicate that was changed.  The _last_ goal is the last one in the
+%   clause.  Options:
+%
+%     - max_clauses(+Count)
+%       If the predicate has more than Count clauses, do not include those
+%       that have status `no_match` and stop after Count.  Default is 100.
+%
+%   Fails if there are no clauses we can access.
+
+dd_clauses(Node, Children, Clauses, Options) :-
+    dd_kind(Node, call),
+    dd_goal(Node, Goal0),
+    callable_goal(Goal0),
+    predicate_property(Goal0, implementation_module(M)),
+    \+ module_property(M, class(system)),
+    strip_module(Goal0, _, Goal1),
+    copy_term_nat(Goal1, Goal),
+    predicate_property(M:Goal, number_of_clauses(Total)),
+    Total > 0,
+    option(max_clauses(Max), Options, 100),
+    clause_answers(Node, Children, Answers),
+    findall(Clause-(PC-Child),
+            ( member(Child, Children),
+              node_call(Child, Clause-PC)
+            ), Calls),
+    (   predicate_property(M:Goal, ssu)
+    ->  Match = subsumes
+    ;   Match = unify
+    ),
+    functor(Goal, Name, Arity),
+    functor(General, Name, Arity),
+    catch(findall(clause(Clause,Status),
+                  limit(Max,
+                        ( clause(M:General, _, Clause),
+                          clause_status(Match, Goal, General, Clause,
+                                        Answers, Calls, Status),
+                          \+ ( Status == no_match, Total > Max )
+                        )),
+                  Clauses),
+          error(permission_error(_,_,_), _), fail).
+
+%   Answers is a list Clause-Truth, where Truth is `true` or `undefined`, for
+%   the clauses that gave an answer.  The answers of a
+%   tabled goal come from its table and have no clause.  In this case the
+%   children are from running the clauses.
+
+clause_answers(Node, Children, Clauses) :-
+    (   dd_property(Node, tabled),
+        Children = [Child|_],
+        dd_kind(Child, call)
+    ->  search_started(Child, Call)
+    ;   Call = Node
+    ),
+    search_answers(Call, Answers),
+    convlist(clause_answer, Answers, Clauses).
+
+clause_answer(Answer, Clause-Truth) :-
+    answer_clause(Answer, Clause),
+    (   answer_undefined(Answer)
+    ->  Truth = undefined
+    ;   Truth = true
+    ).
+
+clause_status(_, _, _, Clause, Answers, _, Status),
+    findall(Truth, member(Clause-Truth, Answers), Truths),
+    Truths = [_|_] =>
+    length(Truths, Count),
+    (   memberchk(true, Truths)
+    ->  Status = answers(Count)
+    ;   Status = undefined(Count)
+    ).
+clause_status(_, _, _, Clause, _, Calls, Status),
+    findall(PC-Child, member(Clause-(PC-Child), Calls), Called),
+    Called = [_|_] =>
+    pairs_keys(Called, PCs),
+    max_list(PCs, Last),
+    findall(Child, member(Last-Child, Called), LastCalls),
+    (   member(Call, LastCalls),
+        search_status(Call, raised)
+    ->  Status = raised(Last)
+    ;   member(Call, LastCalls),
+        \+ dd_property(Call, answer_count(0))
+    ->  Status = stopped(Last)
+    ;   Status = failed(Last)
+    ).
+clause_status(unify, Goal, Head, _, _, _, Status), Goal \= Head =>
+    Status = no_match.
+clause_status(subsumes, Goal, Head, _, _, _, Status),
+    \+ subsumes_term(Head, Goal) =>
+    Status = no_match.
+clause_status(_, _, _, _, _, _, Status) =>
+    Status = match.
+
 %!  dd_location(+Node, -Location) is semidet.
 %
 %   Location is a term File:Line for the clause used to prove Node. For a
@@ -305,6 +438,14 @@ dd_location(Node, File:Line) :-
 
 callable_goal(_:Goal) :-
     callable(Goal).
+
+%!  dd_call_site(+Node, -ClauseRef, -PC) is semidet.
+%
+%   Node is called from ClauseRef and returns to PC.  Fails if there is no
+%   such clause, e.g., for the first node.
+
+dd_call_site(Node, Clause, PC) :-
+    node_call(Node, Clause-PC).
 
 %!  dd_call_location(+Node, -Location) is semidet.
 %
@@ -379,6 +520,105 @@ dd_property(answer, Node, Property) :-
 dd_property(call, Node, Property) :-
     search_property(Node, Property).
 
+%!  dd_residual_program(+Node, -Clauses) is semidet.
+%
+%   Clauses is the residual program that explains why Node, or one or more
+%   of the answers of Node if this is a call, is undefined.  This is a list
+%   of clauses for the tabled goals involved.  If Node is not a tabled goal
+%   or its negation, the program starts with a clause for each undefined
+%   answer.  See delays_residual_program/2.  Does not run goals, but uses
+%   the current tables.  Fails if Node is not undefined.
+%
+%   @error existence_error(table, Goal) if the table for Goal was
+%   abolished.
+
+dd_residual_program(Node, Clauses) :-
+    dd_goal(Node, M:Goal),
+    (   is_delay(Node)
+    ->  once(undefined_node(Node, _)),
+        Delays = [Goal],
+        Clauses1 = []
+    ;   findall((Goal1:-Body)-Delays0,
+                ( undefined_node(Node, Undefined),
+                  dd_goal(Undefined, _:Goal1),
+                  node_delays(Undefined, M, Delays0),
+                  Delays0 \== [],
+                  comma_list(Body, Delays0)
+                ), Pairs),
+        Pairs \== [],
+        pairs_keys_values(Pairs, Clauses1, DelayLists),
+        append(DelayLists, Delays)
+    ),
+    maplist(must_have_table(M), Delays),
+    comma_list(Conj, Delays),
+    delays_residual_program(M:Conj, M:Clauses2),
+    append(Clauses1, Clauses2, Clauses3),
+    list_to_set(Clauses3, Clauses).
+
+undefined_node(Node, Undefined) :-
+    dd_kind(Node, call),
+    !,
+    search_answers(Node, Answers),
+    member(Undefined, Answers),
+    answer_undefined(Undefined).
+undefined_node(Node, Node) :-
+    \+ \+ dd_property(Node, undefined).
+
+%   Delays are the undefined tabled goals and their negation that were used
+%   to prove Node.
+
+node_delays(Node, M, Delays) :-
+    dd_children(Node, Children, [expand(false)]),
+    include(is_undefined_node, Children, Undefined),
+    maplist(child_delays(M), Undefined, Delays0),
+    append(Delays0, Delays1),
+    list_to_set(Delays1, Delays).
+
+child_delays(M, Node, Delays) :-
+    is_delay(Node),
+    !,
+    dd_goal(Node, M1:Goal),
+    (   M1 == M
+    ->  Delays = [Goal]
+    ;   qualify_delay(Goal, M1, Delay),
+        Delays = [Delay]
+    ).
+child_delays(M, Node, Delays) :-
+    findall(Node1, undefined_node(Node, Node1), Nodes),
+    maplist(node_delays_(M), Nodes, Delays0),
+    append(Delays0, Delays).
+
+node_delays_(M, Node, Delays) :-
+    node_delays(Node, M, Delays).
+
+is_undefined_node(Node) :-
+    once(undefined_node(Node, _)).
+
+is_delay(Node) :-
+    dd_goal(Node, M:Goal),
+    (   Goal = tnot(_)
+    ->  true
+    ;   predicate_property(M:Goal, tabled)
+    ->  true
+    ).
+
+qualify_delay(tnot(Goal), M, Delay) =>
+    Delay = tnot(M:Goal).
+qualify_delay(Goal, M, Delay) =>
+    Delay = M:Goal.
+
+must_have_table(M, tnot(Goal)) =>
+    must_have_table(M, Goal).
+must_have_table(M, Goal0) =>
+    strip_module(M:Goal0, M1, Goal),
+    (   predicate_property(M1:Goal, implementation_module(M2)),
+        M2:'$table_mode'(Goal, Variant, _),
+        current_table(M2:Variant1, _),
+        subsumes_term(Variant1, Variant)
+    ->  true
+    ;   existence_error(table, M1:Goal)
+    ).
+
 %!  dd_start(+Root, -Node) is det.
 %
 %   Root is the result of recording a goal.  If the goal is not a control
@@ -404,9 +644,7 @@ dd_start(Root, Node) :-
 
 dd_bindings(Node, Bindings) :-
     dd_clause(Node, Clause),
-    catch(clause_info(Clause, _File, _TermPos, _Offsets,
-                      [ head(Head0), body(Body), variable_names(Bindings0) ]),
-          error(_,_), fail),
+    clause_variables(Clause, Head0, Body, Bindings0),
     dd_goal(Node, _:Goal0),
     dd_children(Node, Children, [expand(false)]),
     findall(Path, child_position(Children, Clause, Path), Paths),
@@ -420,6 +658,56 @@ dd_bindings(Node, Bindings) :-
     maplist(unify_subgoal((Head0:-Body)), Paths, Goals),
     unifications(Body),
     exclude(is_void, Bindings0, Bindings).
+
+clause_variables(Clause, Head, Body, Bindings) :-
+    catch(clause_info(Clause, _File, _TermPos, _Offsets,
+                      [ head(Head), body(Body), variable_names(Bindings) ]),
+          error(_,_), fail).
+
+%!  dd_clause_bindings(+Node, +Children, +Clause, -Bindings:list) is semidet.
+%
+%   Node is of kind `call`, Children are its children and Clause is one of
+%   the clauses of dd_clauses/4.  Bindings is a list Name=Value as for
+%   dd_bindings/2.  The clause may be used for several answers and need not
+%   have succeeded.  Therefore, this only uses the head and the goals that
+%   were called once and have one answer.  If these are in conflict, e.g.,
+%   because they are in different branches, it only uses the head.  Values
+%   have no attributes.
+%
+%   Fails if the head does not match or the source is not accessible.
+
+dd_clause_bindings(Node, Children, Clause, Bindings) :-
+    clause_variables(Clause, Head0, Body, Bindings0),
+    dd_goal(Node, _:Goal0),
+    copy_term_nat(Goal0, Goal),
+    strip_module(Head0, _, Goal),
+    findall(Path-Child,
+            ( member(Child, Children),
+              called_from(Clause, Child, PC),
+              '$clause_term_position'(Clause, PC, Path),
+              Path = [_|_]
+            ), Called),
+    convlist(once_called(Called), Called, Answers),
+    pairs_keys_values(Answers, Paths, Goals),
+    ignore(maplist(unify_answer((Head0:-Body)), Paths, Goals)),
+    exclude(is_void, Bindings0, Bindings).
+
+%   Child is the only call of the goal at Path and has one answer.  Note
+%   that a goal may have more than one PC.
+
+once_called(Called, Path-Child, Path-Goal) :-
+    findall(x, member(Path-_, Called), [_]),
+    search_property(Child, answer_count(1)),
+    search_answers(Child, [Answer]),
+    dd_goal(Answer, Goal0),
+    copy_term_nat(Goal0, Goal).
+
+unify_answer(ClauseTerm, Path, _:Goal) :-
+    subterm(Path, ClauseTerm, Sub),
+    (   var(Sub)
+    ->  true
+    ;   strip_module(Sub, _, Goal)
+    ).
 
 %   `_Name` is normally not a variable of the compiled clause.
 
@@ -474,6 +762,27 @@ unifications(A=B) =>
     ignore(A=B).
 unifications(_) =>
     true.
+
+%!  dd_is_leaf(+Node) is semidet.
+%
+%   True if we know that Node has no children, i.e., dd_children/2 succeeds
+%   with an empty list.  This does not run goals.  Fails if we must run a goal
+%   to find out: for tabled goals, negated tabled goals and if the children
+%   were not kept.
+
+dd_is_leaf(Node) :-
+    \+ dd_property(Node, tabled),
+    \+ dd_property(Node, cut),
+    dd_goal(Node, Goal),
+    \+ negated_goal(Goal, _),
+    dd_kind(Node, Kind),
+    no_children(Kind, Node).
+
+no_children(call, Node) :-              % may have many children
+    !,
+    search_is_leaf(Node).
+no_children(_, Node) :-
+    dd_children(Node, [], [expand(false)]).
 
 %!  dd_hides_goals(+Node) is semidet.
 %
