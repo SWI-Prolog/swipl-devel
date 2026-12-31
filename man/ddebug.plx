@@ -247,8 +247,8 @@ after going to this goal.
 If a goal or one of its answers is undefined, \const{r} or \textsf{Residual
 program} from the popup menu of the goal shows its residual program, i.e.,
 the clauses for the tabled goals that make it undefined.  See
-call_residual_program/2.  The program is replaced if one asks for another one,
-unless the window is pinned.
+call_residual_program/2.  The program is shown in a PceEmacs buffer.  Each goal
+has its own buffer, so one can compare them.
 
 \subsection{What to be aware of}
 \label{sec:ddebug-limits}
