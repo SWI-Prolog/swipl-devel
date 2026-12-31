@@ -1007,6 +1007,12 @@ prolog_message(minus_in_identifier) -->
     ].
 prolog_message(qlf(removed_after_error(File))) -->
     [ 'Removed incomplete QLF file ~w'-[File] ].
+prolog_message(qlf(module_conflict(File, Module, Other))) -->
+    [ '~w:'-[File], nl,
+      '\tmodule "~w" already loaded from "~w" (skipped)'-[Module, Other]
+    ].
+prolog_message(qlf(missing_export(File, Module, PI))) -->
+    [ '~w: skipped module "~w" lacks ~p'-[File, Module, PI] ].
 prolog_message(qlf(recompile(Spec,_Pl,_Qlf,Reason))) -->
     [ '~p: recompiling QLF file'-[Spec] ],
     qlf_recompile_reason(Reason).
