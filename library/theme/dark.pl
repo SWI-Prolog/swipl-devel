@@ -191,6 +191,7 @@ colour(ui_cursor_inactive,              grey50).
 % Dialog items
 
 colour(ui_placeholder,                  grey50).
+colour(ui_annotation,                   grey65).
 colour(ui_accelerator,                  grey70).
 colour(ui_danger,                       '#f14c4c').
 colour(ui_danger_foreground,            white).
