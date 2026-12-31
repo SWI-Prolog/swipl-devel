@@ -253,8 +253,12 @@ test(move, true) :-
     has(Out, "Callers: [\u21911] isort([2, 1], [1, 2])").
 test(find, true) :-
     dd(ddebug(isort([4,1,2,3], _)), "/Insert2(4,[2\n/insert2(4,[2\nq", Out),
-    has(Out, "No matching goals"),      % upper case: match case
+    has(Out, "No matching goals in the proof"), % upper case: match case
     has(Out, "Callers: [\u21911] insert(4").
+test(find_all_calls, true) :-
+    dd(\+ ddebug(isort([4,1,2,3], _), [mode(search)]), "/nomatch\nq", Out),
+    has(Out, "No matching goals"),
+    lacks(Out, "in the proof").
 test(find_many, true) :-
     dd(ddebug(isort([4,1,2,3], _)), "/insert\n1q", Out),
     has(Out, "goals").

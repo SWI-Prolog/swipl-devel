@@ -501,7 +501,11 @@ select_answer(Node, State, Command) :-
 find_goal(Text, S0, S, Show) :-
     dd_find(text(Text), S0.session, Hits),
     (   Hits == []
-    ->  (   at_top(S0)
+    ->  (   at_top(S0),
+            dd_current(S0.session, Node),
+            dd_kind(Node, proof)
+        ->  feedback(no_match(proof))
+        ;   at_top(S0)
         ->  feedback(no_match(top))
         ;   feedback(no_match(below))
         ),
@@ -1308,6 +1312,10 @@ feedback(no_source) -->
     [ ansi(warning, 'No source', []) ].
 feedback(no_match(top)) -->
     [ 'No matching goals' ].
+feedback(no_match(proof)) -->
+    [ 'No matching goals in the proof of this answer (`n` asks for the ',
+      'next answer or shows all calls)'
+    ].
 feedback(no_match(below)) -->
     [ 'No matching goals below this one (`t` goes to the top)' ].
 feedback(hits(Count)) -->

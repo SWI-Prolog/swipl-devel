@@ -238,6 +238,9 @@ the goals, keeping the filter, and Escape removes it.  Use \textsf{Filter
 below this goal} from the popup menu of a goal to search only the goals below
 it.  The goals called by a tabled goal are only searched after going to this
 goal.
+Note that we first see the \emph{proof} of an answer, which only holds the
+goals that made it true.  Use \const{n} until all calls are shown to search goals
+that failed or were called by a failure driven loop.
 
 If a goal or one of its answers is undefined, \const{r} or \textsf{Residual
 program} from the popup menu of the goal shows its residual program, i.e.,
