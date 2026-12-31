@@ -664,6 +664,16 @@ if (PGO_SUFFIX)
   return()
 endif()
 
+if(BUILD_TESTING AND GMP_FOUND AND NOT CMAKE_CROSSCOMPILING AND NOT STATIC_EXTENSIONS)
+  add_executable(test_gmp_int64 test/gmp-int64.c)
+  target_include_directories(test_gmp_int64 PRIVATE ${GMP_INCLUDE_DIRS})
+  target_link_libraries(test_gmp_int64 PRIVATE libswipl ${GMP_LIBRARIES})
+  add_dependencies(test_gmp_int64 bootfile)
+  add_test(NAME swipl:gmp-int64
+           COMMAND test_gmp_int64 --home=${SWIPL_BUILD_HOME}
+                   -q -f none --no-packs --no-threads)
+endif()
+
 if(STATIC_EXTENSIONS)
   set(SWIPL_INSTALLED_LIBRARIES)
 else()

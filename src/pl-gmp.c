@@ -1533,7 +1533,9 @@ put_int64(DECL_LD Word at, int64_t l)
     mpz_t mpz;
 
     mpz_init_set_si64(mpz, l);
-    return globalMPZ(at, mpz);
+    bool rc = globalMPZ(at, mpz);	/* copies the limbs to the stack */
+    mpz_clear(mpz);
+    return rc;
 #else
     return PL_representation_error("int64_t");
 #endif
@@ -1551,7 +1553,9 @@ put_uint64(DECL_LD Word at, uint64_t l)
     mpz_t mpz;
 
     mpz_init_set_uint64(mpz, l);
-    return globalMPZ(at, mpz);
+    bool rc = globalMPZ(at, mpz);
+    mpz_clear(mpz);
+    return rc;
 #else
     return PL_representation_error("uint64_t");
 #endif
