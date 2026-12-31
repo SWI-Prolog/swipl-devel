@@ -93,6 +93,11 @@ test(nested9, [cleanup(cleanup)]) :-
     transaction((
         retract(p),
         transaction(\+p))).
+test(nested_retract_snapshot, [cleanup(cleanup), Visible == [probe]]) :-
+    snapshot((assertz(p(local)), transaction(retract(p(local))))),
+    % The same engine reuses its local generation range. The discarded
+    % assertion must not become visible again in the next snapshot.
+    snapshot((assertz(p(probe)), findall(X, p(X), Visible))).
 
 test(update1, [cleanup(cleanup)]) :-
     test_transaction([tr([+p, u([z+p])])]).

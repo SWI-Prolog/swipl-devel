@@ -415,13 +415,22 @@ transaction_discard(DECL_LD)
   return rc;
 }
 
+#define merge_clause_tables(into, from) LDFUNC(merge_clause_tables, into, from)
 static void
-merge_clause_tables(TablePW into, TablePW from)
+merge_clause_tables(DECL_LD TablePW into, TablePW from)
 { FOR_TABLE(from, n, v)
   { Clause cl = val2ptr(n);
+    tr_gen_t old = (tr_gen_t)addHTablePW(into, cl, v);
 
-    if ( addHTablePW(into, cl, v) == v )
+    if ( old == v )
       acquire_clause(cl);		/* new in outer table */
+    else if ( v == GEN_NESTED_RETRACT && IS_ASSERT_GEN(old) )
+    { /* The parent both asserted and erased this clause. Keep its
+	 assertion entry and finish the local erase as for retract/1.
+	 Otherwise discarding the parent restores the clause's lifetime
+	 and a later transaction may see it when generations are reused. */
+      retract_clause(cl, cl->generation.erased);
+    }
     else
       updateHTablePW(into, cl, v);	/* already in outer table */
   };
@@ -586,16 +595,6 @@ transaction(DECL_LD term_t goal, term_t constraint, term_t lock, int flags)
 	}
       }
 
-      if ( LD->transaction.predicates )
-      { if ( parent.predicates )
-	{ merge_pred_tables(parent.predicates,
-			    LD->transaction.predicates);
-	  destroyHTablePW(LD->transaction.predicates);
-	} else
-	{ parent.predicates = LD->transaction.predicates;
-	}
-      }
-
       if ( LD->transaction.clauses )
       {	if ( parent.clauses )
 	{ if ( (flags&TR_BULK) )
@@ -607,6 +606,17 @@ transaction(DECL_LD term_t goal, term_t constraint, term_t lock, int flags)
 	  destroyHTablePW(LD->transaction.clauses);
 	} else
 	{ parent.clauses = LD->transaction.clauses;
+	}
+      }
+
+      /* Finishing a local erase above can update the predicate table. */
+      if ( LD->transaction.predicates )
+      { if ( parent.predicates )
+	{ merge_pred_tables(parent.predicates,
+			    LD->transaction.predicates);
+	  destroyHTablePW(LD->transaction.predicates);
+	} else
+	{ parent.predicates = LD->transaction.predicates;
 	}
       }
     } else
