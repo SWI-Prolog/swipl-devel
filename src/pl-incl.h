@@ -2499,6 +2499,7 @@ struct sourceFile
   unsigned	system     : 1;		/* system sourcefile: do not reload */
   unsigned	from_state : 1;		/* Loaded from resource DB state */
   unsigned	resource   : 1;		/* Loaded from resource DB file */
+  unsigned	recount    : 1;		/* transactional reload: count visible clauses */
 };
 
 typedef struct srcfile_array

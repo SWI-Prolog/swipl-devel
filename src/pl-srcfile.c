@@ -835,6 +835,36 @@ PRED_IMPL("$time_source_file", 3, time_source_file, PL_FA_NONDETERMINISTIC)
 }
 
 
+/* After a transactional reconsult the loader's count may include
+   rolled-back clauses or omit clauses still visible to another engine.
+   Only these files need to count by view, until the next regular load. */
+#define source_clause_count(sf) LDFUNC(source_clause_count, sf)
+static size_t
+source_clause_count(DECL_LD SourceFile sf)
+{ if ( !sf->recount )
+    return sf->number_of_clauses;
+
+  size_t count = 0;
+  LOCKSRCFILE(sf);
+  for(ListCell cell=sf->procedures; cell; cell=cell->next)
+  { Procedure proc = cell->value;
+    Definition def = proc->definition;
+
+    if ( isoff(def, P_FOREIGN|P_THREAD_LOCAL) )
+    { gen_t gen = current_generation(def);
+      acquire_def(def);
+      for(ClauseRef c=def->impl.clauses.first_clause; c; c=c->next)
+      { Clause cl = c->value.clause;
+	if ( cl->owner_no == sf->index && visibleClause(cl, gen) )
+	  count++;
+      }
+      release_def(def);
+    }
+  }
+  UNLOCKSRCFILE(sf);
+  return count;
+}
+
 /** '$source_file_property'(+SrcFile, +Property, -Value) is semidet.
 */
 
@@ -853,7 +883,7 @@ PRED_IMPL("$source_file_property", 3, source_file_property, 0)
     else if ( property == ATOM_reloading )
       rc = PL_unify_bool(A3, sf ? sf->reload != NULL : 0);
     else if ( property == ATOM_number_of_clauses )
-      rc = PL_unify_integer(A3, sf ? sf->number_of_clauses : 0);
+      rc = PL_unify_int64(A3, sf ? source_clause_count(sf) : 0);
     else if ( property == ATOM_resource )
       rc = PL_unify_bool(A3, sf ? sf->resource : false);
     else if ( property == ATOM_from_state )
@@ -966,7 +996,11 @@ unloadFile(SourceFile sf)
       clear_meta_declaration(def);
     }
   }
-  sf->number_of_clauses -= deleted;
+  if ( sf->recount )			/* the cached count may be smaller */
+  { sf->number_of_clauses = 0;
+    sf->recount = false;
+  } else
+    sf->number_of_clauses -= deleted;
 
   DEBUG(MSG_UNLOAD, Sdprintf("Removed %zd clauses\n", deleted));
 
@@ -1040,6 +1074,34 @@ static void	fix_det(p_reload *r);
 #define GEN_RELOAD (GEN_MAX-1)
 #endif
 
+/* A reconsult normally sets the erased generation of the old clauses
+   to GEN_RELOAD and publishes the changes at endReconsult().  For a
+   transactional predicate this would commit the deletions even on
+   rollback, while the assertions are in the transaction's undo log.
+
+   Hide just this file's clauses in the reloading engine instead.  The
+   transaction pins its own view, which may include clauses no longer
+   globally visible or added in an enclosing transaction. */
+#define transactional_reload(def) \
+  (LD->transaction.generation && ison(def, P_TRANSACT) && \
+   isoff(def, P_FOREIGN|P_THREAD_LOCAL))
+
+#define hide_transaction_clauses(sf, def) LDFUNC(hide_transaction_clauses, sf, def)
+static void
+hide_transaction_clauses(DECL_LD SourceFile sf, Definition def)
+{ acquire_def(def);
+  for(ClauseRef c=def->impl.clauses.first_clause; c; c=c->next)
+  { Clause cl = c->value.clause;
+
+    if ( cl->owner_no == sf->index && visibleClause(cl, LD->transaction.generation) )
+    { if ( !LD->reload.pending )
+	LD->reload.pending = newHTablePP(16);
+      addNewHTablePP(LD->reload.pending, cl, sf);
+    }
+  }
+  release_def(def);
+}
+
 static bool
 startReconsultFile(SourceFile sf)
 { GET_LD
@@ -1064,7 +1126,9 @@ startReconsultFile(SourceFile sf)
       Definition def = proc->definition;
       ClauseRef c;
 
-      if ( isoff(def, P_FOREIGN|P_THREAD_LOCAL) )
+      if ( transactional_reload(def) )
+      { hide_transaction_clauses(sf, def);
+      } else if ( isoff(def, P_FOREIGN|P_THREAD_LOCAL) )
       { acquire_def(def);
 	for(c = def->impl.clauses.first_clause; c; c = c->next)
 	{ Clause cl = c->value.clause;
@@ -1100,10 +1164,25 @@ startReconsultFile(SourceFile sf)
 }
 
 
+#define reload_candidate(sf, cl, gen) LDFUNC(reload_candidate, sf, cl, gen)
+static inline bool
+reload_candidate(DECL_LD SourceFile sf, Clause cl, gen_t gen)
+{ if ( unlikely(gen >= GEN_TRANSACTION_BASE) )
+    return LD->reload.pending && lookupHTablePP(LD->reload.pending, cl) == sf;
+
+  return GLOBALLY_VISIBLE_CLAUSE(cl, gen) && isoff(cl, CL_ERASED);
+}
+
+#define find_clause(sf, cref, gen, after) LDFUNC(find_clause, sf, cref, gen, after)
 static ClauseRef
-find_clause(ClauseRef cref, gen_t generation)
+find_clause(DECL_LD SourceFile sf, ClauseRef cref, gen_t generation, bool after)
 { for(; cref; cref = cref->next)
-  { if ( GLOBALLY_VISIBLE_CLAUSE(cref->value.clause, generation) )
+  { Clause cl = cref->value.clause;
+    if ( reload_candidate(sf, cl, generation) )
+      break;
+    /* Once in the file's run, retain a following assertz/1 clause as
+       the insertion point, never as a candidate for replacement. */
+    if ( after && generation >= GEN_TRANSACTION_BASE && visibleClause(cl, generation) )
       break;
   }
 
@@ -1111,26 +1190,10 @@ find_clause(ClauseRef cref, gen_t generation)
 }
 
 
-#define advance_clause(r) LDFUNC(advance_clause, r)
-static void
-advance_clause(DECL_LD p_reload *r)
-{ ClauseRef cref;
-
-  if ( (cref = r->current_clause) )
-  { acquire_def(r->predicate);
-    for(cref = cref->next; cref; cref = cref->next)
-    { if ( GLOBALLY_VISIBLE_CLAUSE(cref->value.clause, r->generation) )
-	break;
-    }
-    release_def(r->predicate);
-    r->current_clause = cref;
-  }
-}
-
-
 static void
 copy_clause_source(Clause dest, Clause src)
-{ dest->line_no   = src->line_no;
+{ if ( dest->line_no != src->line_no )
+    dest->line_no = src->line_no;
   if ( dest->source_no != src->source_no ||
        dest->owner_no  != src->owner_no )
   { acquireSourceFileNo(src->owner_no);
@@ -1145,20 +1208,30 @@ copy_clause_source(Clause dest, Clause src)
 }
 
 
-#define keep_clause(r, clause) LDFUNC(keep_clause, r, clause)
+#define keep_clause(sf, r, clause) LDFUNC(keep_clause, sf, r, clause)
 static ClauseRef
-keep_clause(DECL_LD p_reload *r, Clause clause)
+keep_clause(DECL_LD SourceFile sf, p_reload *r, Clause clause)
 { ClauseRef cref = r->current_clause;
   Clause keep = cref->value.clause;
 
-  keep->generation.erased = GEN_MAX;
+  acquire_def(r->predicate);
+  r->current_clause = find_clause(sf, cref->next, r->generation, true);
+  release_def(r->predicate);
+
+  if ( unlikely(r->generation >= GEN_TRANSACTION_BASE) )
+  { /* A line or include change must not mutate the original clause
+       while the transaction can still be rolled back. */
+    if ( keep->line_no != clause->line_no || keep->source_no != clause->source_no )
+      return assertProcedure(sf->current_procedure, clause, cref);
+    deleteHTablePP(LD->reload.pending, keep);
+  } else
+    keep->generation.erased = GEN_MAX;
   copy_clause_source(keep, clause);
   /* The compiler or QLF reader charged for the new copy, but this
      clause never enters the predicate and will not be retracted. */
   ATOMIC_SUB(&r->predicate->module->code_size,
 	     sizeofClause(clause->code_size) + SIZEOF_CREF_CLAUSE);
   freeClause(clause);
-  advance_clause(r);
 
   return cref;
 }
@@ -1270,7 +1343,8 @@ reloadContext(DECL_LD SourceFile sf, Procedure proc)
     reload->predicate = def;
     if ( ison(def, P_THREAD_LOCAL|P_FOREIGN) )
     { set(reload, P_NO_CLAUSES);
-    } else if ( isRedefinedProcedure(proc, global_generation()) )
+    } else if ( transactional_reload(def) ||
+		isRedefinedProcedure(proc, global_generation()) )
     { definition_ref *dref = pushPredicateAccessObj(def);
 
       if ( !dref )
@@ -1279,8 +1353,8 @@ reloadContext(DECL_LD SourceFile sf, Procedure proc)
       }
       reload->generation = dref->generation;
       acquire_def(def);
-      reload->current_clause = find_clause(def->impl.clauses.first_clause,
-					   reload->generation);
+      reload->current_clause = find_clause(sf, def->impl.clauses.first_clause,
+					   reload->generation, false);
       release_def(def);
     } else
     { set(reload, P_NEW);
@@ -1325,12 +1399,12 @@ assertProcedureSource(DECL_LD SourceFile sf, Procedure proc, Clause clause)
     if ( (cref = reload->current_clause) )
     { ClauseRef cref2;
 
-      if ( equal_clause(cref->value.clause, clause) &&
-	   isoff(cref->value.clause, CL_ERASED) )
+      if ( reload_candidate(sf, cref->value.clause, reload->generation) &&
+	   equal_clause(cref->value.clause, clause) )
       { DEBUG(MSG_RECONSULT_CLAUSE,
 	      Sdprintf("  Keeping clause %d\n",
 		       clauseNo(cref->value.clause, reload->generation)));
-	return keep_clause(reload, clause);
+	return keep_clause(sf, reload, clause);
       }
 
       set(reload, P_MODIFIED);
@@ -1339,8 +1413,7 @@ assertProcedureSource(DECL_LD SourceFile sf, Procedure proc, Clause clause)
       for(cref2 = cref->next; cref2; cref2 = cref2->next)
       { Clause c2 = cref2->value.clause;
 
-	if ( !GLOBALLY_VISIBLE_CLAUSE(c2, reload->generation) ||
-	     ison(c2, CL_ERASED) )
+	if ( !reload_candidate(sf, c2, reload->generation) )
 	  continue;
 	if ( ison(def, P_MULTIFILE) && c2->owner_no != sf->index )
 	  continue;
@@ -1351,8 +1424,7 @@ assertProcedureSource(DECL_LD SourceFile sf, Procedure proc, Clause clause)
 	  for(del = cref; del != cref2; del = del->next)
 	  { Clause c = del->value.clause;
 
-	    if ( !GLOBALLY_VISIBLE_CLAUSE(c, reload->generation) ||
-		 ison(c, CL_ERASED) )
+	    if ( !reload_candidate(sf, c, reload->generation) )
 	      continue;
 	    if ( ison(def, P_MULTIFILE) && c->owner_no != sf->index )
 	      continue;
@@ -1367,7 +1439,7 @@ assertProcedureSource(DECL_LD SourceFile sf, Procedure proc, Clause clause)
 	  DEBUG(MSG_RECONSULT_CLAUSE,
 		Sdprintf("  Keeping clause %d\n",
 			 clauseNo(cref2->value.clause, reload->generation)));
-	  return keep_clause(reload, clause);
+	  return keep_clause(sf, reload, clause);
 	}
       }
       release_def(def);
@@ -1375,19 +1447,18 @@ assertProcedureSource(DECL_LD SourceFile sf, Procedure proc, Clause clause)
       DEBUG(MSG_RECONSULT_CLAUSE,
 	    Sdprintf("  Inserted before clause %d\n",
 		     clauseNo(cref->value.clause, reload->generation)));
-      if ( (cref2 = assertProcedure(proc, clause, cref)) )
-	cref2->value.clause->generation.created = sf->reload->reload_gen;
-
-      return cref2;
     } else
-    { if ( (cref = assertProcedure(proc, clause, CL_END)) )
-	cref->value.clause->generation.created = sf->reload->reload_gen;
-      DEBUG(MSG_RECONSULT_CLAUSE, Sdprintf("  Added at the end\n"));
-
+    { DEBUG(MSG_RECONSULT_CLAUSE, Sdprintf("  Added at the end\n"));
+      cref = CL_END;
       set(reload, P_MODIFIED);
-
-      return cref;
     }
+
+    /* assertProcedure() already assigned a transaction generation and
+       recorded the new clause. Only ordinary reloads need a fixup. */
+    if ( (cref=assertProcedure(proc, clause, cref)) &&
+	 reload->generation < GEN_TRANSACTION_BASE )
+      cref->value.clause->generation.created = sf->reload->reload_gen;
+    return cref;
   } else if ( sf )
   { sf->number_of_clauses++;
   }
@@ -1702,7 +1773,10 @@ delete_old_predicates(SourceFile sf)
 
     next = cell->next;
 
+    /* An omitted dynamic predicate may regain all its clauses on
+       rollback. Keep its source link so later reloads can find them. */
     if ( isoff(proc->definition, P_FOREIGN) &&
+	 !transactional_reload(proc->definition) &&
 	 !lookupHTablePP(sf->reload->procedures, proc) )
     { delete_old_predicate(sf, proc);
 
@@ -1717,6 +1791,32 @@ delete_old_predicates(SourceFile sf)
     { prev = cell;
     }
   }
+}
+
+
+/* keep_clause() removed the unchanged clauses from the pending set.
+   Retract the remainder through the normal transaction machinery,
+   including any predicate that disappeared entirely. Nested consults
+   share the set, so only finish clauses owned by this file. */
+#define retract_pending(sf, def) LDFUNC(retract_pending, sf, def)
+static bool
+retract_pending(DECL_LD SourceFile sf, Definition def)
+{ TablePP pending = LD->reload.pending;
+  bool rc = true;
+
+  if ( pending && pending->size )
+  { FOR_TABLE(pending, k, v)
+    { Clause cl = key2ptr(k);
+
+      if ( val2ptr(v) == sf && (!def || cl->predicate == def) )
+      { deleteHTablePP(pending, cl);
+	if ( rc && !retractClauseDefinition(cl->predicate, cl, true) )
+	  rc = false;
+      }
+    }
+  }
+
+  return rc;
 }
 
 
@@ -1761,9 +1861,11 @@ end_reconsult_proc(DECL_LD SourceFile sf, Procedure proc, p_reload *r)
   if ( isoff(r, P_NEW|P_NO_CLAUSES) )
   { Definition def = proc->definition;
 
-    delete_pending_clauses(sf, def, r);
+    if ( r->generation < GEN_TRANSACTION_BASE )
+      delete_pending_clauses(sf, def, r);
     fix_attributes(sf, def, r);
-    reconsultFinalizePredicate(sf->reload, def, r);
+    if ( r->generation < GEN_TRANSACTION_BASE )
+      reconsultFinalizePredicate(sf->reload, def, r);
     if ( ison(r, P_CHECK_SSU) )
       check_ssu(r);
   } else
@@ -1793,9 +1895,11 @@ end_reconsult_proc(DECL_LD SourceFile sf, Procedure proc, p_reload *r)
 static bool
 endReconsult(DECL_LD SourceFile sf)
 { sf_reload *reload;
+  bool rc = true;
 
   if ( (reload=sf->reload) )
-  { size_t accessed_preds = reload->procedures->size;
+  { rc = retract_pending(sf, NULL);
+    size_t accessed_preds = reload->procedures->size;
 
     delayEvents();
     delete_old_predicates(sf);
@@ -1825,11 +1929,18 @@ endReconsult(DECL_LD SourceFile sf)
     }
 
     sf->number_of_clauses = sf->reload->number_of_clauses;
+    sf->recount = LD->transaction.generation != 0;
     sf->reload = NULL;
     freeHeap(reload, sizeof(*reload));
 
     if ( --LD->reload.nesting == 0 )
-      LD->reload.generation = GEN_INVALID;
+    { LD->reload.generation = GEN_INVALID;
+      if ( LD->reload.pending )
+      { assert(LD->reload.pending->size == 0);
+	destroyHTablePP(LD->reload.pending);
+	LD->reload.pending = NULL;
+      }
+    }
     MCALL_CACHE_INVALIDATE();		/* new clauses become visible */
 
     pl_garbage_collect_clauses();
@@ -1837,7 +1948,7 @@ endReconsult(DECL_LD SourceFile sf)
       return false;
   }
 
-  return true;
+  return rc;
 }
 
 
@@ -1863,6 +1974,11 @@ flush_procedure(SourceFile sf, Procedure proc)
   if ( (reload=sf->reload) )
   { p_reload *r;
 
+    if ( transactional_reload(proc->definition) )
+    { if ( (r=lookupHTablePP(reload->procedures, proc)) )
+	r->current_clause = NULL;
+      return retract_pending(sf, proc->definition);
+    }
     if ( (r=lookupHTablePP(sf->reload->procedures, proc)) )
     { if ( isoff(r, P_NEW|P_NO_CLAUSES) )
       { Definition def = proc->definition;

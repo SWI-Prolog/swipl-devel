@@ -1080,6 +1080,7 @@ struct PL_local_data
   struct
   { gen_t	generation;		/* reload generation */
     int		nesting;		/* reload nesting */
+    TablePP	pending;		/* transaction: hidden Clause -> SourceFile */
   } reload;
 
   struct

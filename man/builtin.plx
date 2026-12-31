@@ -4519,12 +4519,16 @@ update_temperature(Temp) :-
     (see \secref{tabling}).
 \end{itemize}
 
-SWI-Prolog transactions only affect the \emph{dynamic} database. Static
-predicates are globally visible and shared at all times. In particular,
-transactions do not affect loading source files and thus, source files
-loaded inside a transaction (e.g., due to \jargon{autoloading}) are
-immediately globally visible. This may pose problems if loading source
-files provide clauses for dynamic predicates.
+SWI-Prolog transactions only affect the \emph{dynamic} database.
+Loading a file (e.g., due to \jargon{autoloading}) still updates static
+code, module declarations and the record that the file is loaded
+globally. Changes to clauses of dynamic predicates, however, are part
+of the transaction. For example, reloading a file inside snapshot/1
+lets the goal see the replacement dynamic clauses without publishing
+them to other threads. On leaving the snapshot the original clauses
+remain, subject to concurrent updates. A successful transaction/1
+commits the replacements. Rolling back the dynamic clauses does not
+undo the other effects of loading the file.
 
 \begin{description}
     \predicate{transaction}{1}{:Goal}

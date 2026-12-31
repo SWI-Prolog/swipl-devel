@@ -272,6 +272,21 @@ test(expansion_aux,
     load_files(Qlf, []),
     test_qlf_expansion_aux:t(X).
 
+test(snapshot_reconsult,
+     [ setup(qcompile_after_call_file(Pl, Qlf)),
+       cleanup((unload_file(Pl), remove_files([Pl, Qlf])))
+     ]) :-
+    qcompile(Pl),
+    unload_file(Pl),
+    load_files(Qlf, [imports([])]),
+    snapshot(( load_files(Qlf, [if(true), imports([])]),
+               findall(X, test_qlf_keep:p(X), Inside),
+               retractall(test_qlf_keep:p(_)) )),
+    garbage_collect_clauses,
+    findall(X, test_qlf_keep:p(X), After),
+    Inside == [a,foo,bar(1),baz],
+    After == Inside.
+
 % qcompile/1 reconsults the source.  After the predicate has been
 % called, fusion rewrites clause opcodes; unchanged facts must still
 % be kept rather than replaced (same clause references) or duplicated.
