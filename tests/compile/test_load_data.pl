@@ -234,6 +234,9 @@ refused(":- dynamic(user:evil/1).",             directive).
 refused(":- dynamic([user:evil/1]).",           directive).
 refused(":- dynamic([a/1,user:evil/1]).",       directive).
 refused(":- dynamic((a/1,user:evil/1)).",       directive).
+refused(":- dynamic([a/1|user:evil/1]).",       directive).
+refused(":- dynamic((user:evil/1 as incremental)).", directive).
+refused(":- dynamic(((a/1,user:evil/1) as incremental)).", directive).
 refused(":- thread_local([user:evil/1]).",      directive).
 refused(":- op(200, xfx, user:evil).",          directive).
 refused(":- op(200, xfx, [a,user:evil]).",      directive).
@@ -279,6 +282,7 @@ test(refuse, [forall(refused(Text, Type)), Errors = [Expected]]) :-
                 \+ user:load_data_evil,
                 \+ catch(user:evil(_), _, fail),
                 \+ current_predicate(user:evil/1),
+                \+ predicate_property(user:evil(_), dynamic),
                 \+ current_op(_, _, user:evil)
               )).
 test(declare_list, true) :-

@@ -36,7 +36,6 @@
           [ assert_data_file/5          % +File, +Module, +Type, +Dir, +Opts
           ]).
 :- autoload(library(error), [permission_error/3, must_be/2]).
-:- autoload(library(lists), [member/2]).
 :- autoload(library(prolog_hooks), [current_prolog_hook/1]).
 
 /** <module> Load data files
@@ -377,16 +376,19 @@ data_directive(Directive, _, _) =>
 %!  unqualified(@Spec) is semidet.
 %
 %   True when Spec does not  address  another   module.  Spec  is a single
-%   name or PI, or a list or comma list of them.
+%   name or PI, a (partial) list or comma list of them or a term `Spec as
+%   Options`.
 
 unqualified(Var), var(Var) => true.
 unqualified(_:_) => fail.
 unqualified((A,B)) =>
     unqualified(A),
     unqualified(B).
-unqualified(List), is_list(List) =>
-    \+ ( member(Spec, List),
-         \+ unqualified(Spec) ).
+unqualified([H|T]) =>
+    unqualified(H),
+    unqualified(T).
+unqualified(Spec as _Options) =>
+    unqualified(Spec).
 unqualified(_) => true.
 
 %!  syntax_flag(?Flag) is nondet.
