@@ -259,11 +259,10 @@ the following options:
 
 \begin{code}
 locate_prolog_file(Spec, Path) :-
-	absolute_file_name(Spec,
+	absolute_file_name(Spec, Path,
 			   [ file_type(prolog),
 			     access(read)
-			   ],
-			   Path).
+			   ]).
 \end{code}
 
 The \term{file_type}{prolog} option is used to determine the extension
