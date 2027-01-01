@@ -3369,6 +3369,14 @@ typedef enum
   GC_CODE_MODULE			/* Also module GC */
 } gc_code_level;
 
+/* When to verify the checksums of .qlf files: flag qlf_verify */
+
+typedef enum
+{ QLF_VERIFY_AUTO = 0,			/* Loading or first use if mapped */
+  QLF_VERIFY_LOAD,			/* Everything while loading */
+  QLF_VERIFY_NEVER
+} qlf_verify_mode;
+
 #define gcCodeLevel() ((gc_code_level)LOAD_SEQ_CST(GD->clauses.gc_level))
 
 typedef enum

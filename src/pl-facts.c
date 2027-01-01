@@ -44,6 +44,15 @@
 #include "pl-qlf.h"
 #include "os/pl-text.h"
 #include "os/pl-utf8.h"
+#if defined(HAVE_MMAP) && !defined(__WINDOWS__) && !defined(__EMSCRIPTEN__)
+#include <sys/mman.h>
+#if !defined(MAP_ANONYMOUS) && defined(MAP_ANON)
+#define MAP_ANONYMOUS MAP_ANON
+#endif
+#ifdef MAP_ANONYMOUS
+#define O_MAP_SCRATCH 1
+#endif
+#endif
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 Fact tables: static predicates with only facts that have atomic arguments
@@ -67,6 +76,7 @@ image.  The arrays are:
     (FN_CONST), such as `null` in a column with integers.
   - The line numbers, unless these are first+row*step.
   - The dictionary: 32 bit offsets and UTF-8 text.
+  - Possibly one or more indexes: see fact_index.
 
 The predicate remains P_QLF_PENDING.  Thus, anything that needs the clauses
 creates these from the table using ensureClauses().  Only calling the
@@ -79,10 +89,13 @@ The context for backtracking is the next row that matches.  As rows are
 always returned in order, this is independent from the index we use.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-#define FACTS_MAGIC	0x31305354434146LL	/* "FACTS01" */
-#define FACTS_MAX_ROWS	(UINT32_MAX-1)		/* we use row+1 in indexes */
+#define FACTS_MAGIC	0x32305354434146LL	/* "FACTS02" */
+#define FACTS_MAX_ROWS	(INT32_MAX-1)		/* see fact_index */
 #define FACTS_MAX_ARITY 64			/* columns are in a 64 bit mask */
 #define FACTS_MIN_INDEX 8			/* do not index smaller tables */
+#ifndef FACTS_STORE_INDEX			/* set to 0 for testing */
+#define FACTS_STORE_INDEX 100000		/* #rows for index in the file */
+#endif
 
 enum
 { FH_MAGIC = 0,
@@ -95,6 +108,8 @@ enum
   FH_LINE_STEP,				/* if FH_LINE_WIDTH is 0 */
   FH_LINE_WIDTH,			/* bytes for a line number */
   FH_LINES,				/* offset of the line numbers */
+  FH_INDEX_COUNT,			/* number of indexes */
+  FH_INDEXES,				/* offset of their FI_* fields */
   FH_SIZE
 };
 
@@ -107,6 +122,15 @@ enum
   FC_NULL_TYPE,				/* FN_CONST: FV_* of the constant */
   FC_NULL_VALUE,			/* FN_CONST: the constant */
   FC_SIZE
+};
+
+enum
+{ FI_MASK = 0,				/* columns */
+  FI_BUCKETS,				/* size of FI_HEADS: a power of 2 */
+  FI_HEADS,				/* offset of 32 bit links */
+  FI_NEXT,				/* offset of a 32 bit link per row */
+  FI_KEYS,				/* number of distinct keys */
+  FI_SIZE
 };
 
 typedef enum
@@ -646,12 +670,24 @@ factImage(FactBuilder fb, Buffer b)
 		 *	       TABLE		*
 		 *******************************/
 
+/* An index is a hash table.  A link is a row+1 or 0, with a flag in the top
+   bit that avoids access to memory we do not need:
+
+     - heads[hash] is the first row.  IX_SINGLE means it is the only one.
+     - next[row] is the next row with this hash.  IX_SAME_KEY means it has
+       the same key.  Rows with the same key follow each other. */
+
+#define IX_SINGLE   ((uint32_t)1<<31)	/* only row with this hash */
+#define IX_SAME_KEY ((uint32_t)1<<31)	/* next row has the same key */
+#define IX_ROW      (~((uint32_t)1<<31))
+
 typedef struct fact_index
 { uint64_t  mask;			/* columns in this index */
   size_t    buckets;			/* size of `heads`: a power of 2 */
-  double    rows_per_key;		/* estimate */
-  uint32_t *heads;			/* hash to first row+1 */
-  uint32_t *next;			/* row to next row+1 with this hash */
+  double    rows_per_key;
+  uint32_t *heads;
+  uint32_t *next;
+  bool	    stored;			/* heads and next are in the image */
   struct fact_index *older;		/* list of indexes for the table */
 } fact_index;
 
@@ -704,7 +740,9 @@ typedef enum
 struct fact_table
 { struct definition predicate;		/* must be first */
   Definition	 owner;			/* the real predicate */
-  char		*data;			/* the image */
+  const char	*data;			/* the image */
+  void	       (*release)(void*);	/* release the image */
+  void		*closure;		/* argument for release() */
   size_t	 size;			/* size of the image */
   size_t	 rows;
   size_t	 arity;
@@ -720,6 +758,7 @@ struct fact_table
   const char	*lines;
   fact_index	*indexes;
   gen_t		 generation;		/* of the clauses for the rows */
+  size_t	 dropped_size;		/* see dropFactTable() */
   srcindex_t	 owner_no;
   srcindex_t	 source_no;
   fact_table_state state;
@@ -767,12 +806,63 @@ validText(const FactTable ft, fact_type type, int64_t value)
 	   (value >= 0 && (size_t)value < ft->texts) );
 }
 
+static void
+freeFactIndex(fact_index *ix)
+{ if ( !ix->stored )
+  { free(ix->heads);
+    free(ix->next);
+  }
+  free(ix);
+}
+
+static void
+freeFactIndexes(FactTable ft)
+{ for(fact_index *ix=ft->indexes, *older; ix; ix = older)
+  { older = ix->older;
+    freeFactIndex(ix);
+  }
+  ft->indexes = NULL;
+}
+
+/* Use the indexes that are in the image */
+
+static bool
+openFactIndexes(FactTable ft, char *data, size_t size)
+{ const uint64_t *h = (const uint64_t*)data;
+  uint64_t count = h[FH_INDEX_COUNT];
+
+  if ( !inImage(size, h[FH_INDEXES], count, FI_SIZE*sizeof(uint64_t)) )
+    return false;
+  for(uint64_t i=0; i<count; i++)
+  { const uint64_t *d = (const uint64_t*)(data+h[FH_INDEXES]) + i*FI_SIZE;
+    uint64_t buckets = d[FI_BUCKETS];
+    fact_index *ix;
+
+    if ( buckets == 0 || (buckets&(buckets-1)) || d[FI_KEYS] == 0 ||
+	 !inImage(size, d[FI_HEADS], buckets, sizeof(uint32_t)) ||
+	 !inImage(size, d[FI_NEXT], ft->rows, sizeof(uint32_t)) ||
+	 !(ix=calloc(1, sizeof(*ix))) )
+      return false;
+    ix->mask	     = d[FI_MASK];
+    ix->buckets	     = (size_t)buckets;
+    ix->rows_per_key = (double)ft->rows/d[FI_KEYS];
+    ix->heads	     = (uint32_t*)(data+d[FI_HEADS]);
+    ix->next	     = (uint32_t*)(data+d[FI_NEXT]);
+    ix->stored	     = true;
+    ix->older	     = ft->indexes;
+    ft->indexes	     = ix;
+  }
+
+  return true;
+}
+
 /* Create a table for `def` from its image.  If successful, the table
-   becomes the owner of `data`, which is allocated using malloc().  Returns
-   NULL if the image is invalid. */
+   becomes the owner of `data`: it calls `release` on `closure` if it no
+   longer needs the data.  Returns NULL if the image is invalid. */
 
 FactTable
-openFactTable(Definition def, char *data, size_t size)
+openFactTable(Definition def, char *data, size_t size,
+	      void (*release)(void*), void *closure)
 { const uint64_t *h = (const uint64_t*)data;
   size_t arity = def->functor->arity;
   FactTable ft;
@@ -820,10 +910,13 @@ openFactTable(Definition def, char *data, size_t size)
 	 !validText(ft, c->constant.type, c->constant.value) )
       goto invalid;
   }
-  if ( ft->texts && !(ft->atoms = calloc(ft->texts, sizeof(atom_t))) )
+  if ( !openFactIndexes(ft, data, size) ||
+       (ft->texts && !(ft->atoms = calloc(ft->texts, sizeof(atom_t)))) )
     goto invalid;
 
   ft->data  = data;
+  ft->release = release;
+  ft->closure = closure;
   ft->size  = size;
   ft->owner = def;
   ft->predicate.functor = def->functor;
@@ -846,6 +939,7 @@ openFactTable(Definition def, char *data, size_t size)
   return ft;
 
 invalid:
+  freeFactIndexes(ft);
   free(ft);
   return NULL;
 }
@@ -868,11 +962,34 @@ cleanupFacts(void)
   }
 }
 
+/* Forget a table that may be in use.  Clause GC frees it if no goal uses it
+   anymore.  As there are no erased clauses, clause GC must be told to look
+   at `def`.  The caller holds the lock on def. */
+
 static void
-freeFactIndex(fact_index *ix)
-{ free(ix->heads);
-  free(ix->next);
-  free(ix);
+freeDroppedFactTable(void *ptr)
+{ FactTable ft = ptr;
+
+  ATOMIC_SUB(&GD->clauses.erased_size, ft->dropped_size);
+  freeFactTable(ft);
+}
+
+void
+dropFactTable(Definition def, FactTable ft)
+{ dropFactRows(ft);
+  ft->dropped_size = factTableSize(ft);
+  ATOMIC_ADD(&GD->clauses.erased_size, ft->dropped_size);
+  linger_always(&def->lingering, freeDroppedFactTable, ft);
+}
+
+bool
+hasDroppedFactTable(Definition def)
+{ for(linger_list *l=def->lingering; l; l=l->next)
+  { if ( l->unalloc == freeDroppedFactTable )
+      return true;
+  }
+
+  return false;
 }
 
 void
@@ -889,10 +1006,7 @@ freeFactTable(void *ptr)
   { if ( ft->atoms[i] )
       PL_unregister_atom(ft->atoms[i]);
   }
-  for(fact_index *ix=ft->indexes, *older; ix; ix = older)
-  { older = ix->older;
-    freeFactIndex(ix);
-  }
+  freeFactIndexes(ft);
   for(fact_plan *a=ft->plans, *older; a; a = older)
   { older = a->older;
     free(a);
@@ -901,7 +1015,8 @@ freeFactTable(void *ptr)
   free(ft->text_hash);
   free(ft->atom_hash);
   free(ft->atoms);
-  free(ft->data);
+  if ( ft->release )
+    (*ft->release)(ft->closure);
   free(ft);
 }
 
@@ -932,8 +1047,9 @@ factTableSize(FactTable ft)
   size += ft->text_hash ? ft->text_buckets*sizeof(*ft->text_hash) : 0;
   size += ft->atom_hash ? ft->text_buckets*sizeof(*ft->atom_hash) : 0;
   for(fact_index *ix=ft->indexes; ix; ix=ix->older)
-    size += ( sizeof(*ix) + ix->buckets*sizeof(*ix->heads) +
-	      ft->rows*sizeof(*ix->next) );
+    size += sizeof(*ix) + ( ix->stored ? 0 :
+			    ix->buckets*sizeof(*ix->heads) +
+			    ft->rows*sizeof(*ix->next) );
   simpleMutexUnlock(&ft->lock);
 
   return size;
@@ -1501,10 +1617,155 @@ canIndexColumn(const fact_column *c)
 { return c->null != FN_VAR;
 }
 
+static uint64_t
+hashRow(const FactTable ft, uint64_t mask, size_t row)
+{ uint64_t h = 0;
+
+  for(size_t i=0; i<ft->arity; i++)
+  { if ( mask & ((uint64_t)1<<i) )
+    { const fact_column *c = &ft->columns[i];
+
+      h = addHash(h, isNullCell(c, row) ? NULL_HASH
+					: getCell(c->data, c->width, row));
+    }
+  }
+
+  return h;
+}
+
+static bool
+sameKey(const FactTable ft, uint64_t mask, size_t r1, size_t r2)
+{ for(size_t i=0; i<ft->arity; i++)
+  { if ( mask & ((uint64_t)1<<i) )
+    { const fact_column *c = &ft->columns[i];
+      bool null = isNullCell(c, r1);
+
+      if ( null != isNullCell(c, r2) )
+	return false;
+      if ( !null && getCell(c->data, c->width, r1) !=
+		    getCell(c->data, c->width, r2) )
+	return false;
+    }
+  }
+
+  return true;
+}
+
+/* Create an index for the columns in `mask`.  See fact_index for the links.
+
+Large tables do not fit in the cache.  Therefore we first distribute the
+rows over parts that hold PART_BUCKETS consecutive buckets and then handle
+each part, which only accesses `heads` and the temporary data for this part.
+Only storing the result in `next` is random.
+
+We add the rows of a part starting with the last, such that rows with the
+same key are in order.  `tail` maps the first row of each key to its last
+row.  Here, links refer to the index of the row in the part. */
+
+typedef struct ix_row
+{ uint64_t hash;
+  uint32_t row;
+} ix_row;
+
+#define PART_BITS    14
+#define PART_BUCKETS ((size_t)1<<PART_BITS)
+
+/* Memory for creating an index.  This is large and short lived, while
+   malloc() often does not return memory to the system. */
+
+static void *
+allocScratch(size_t size)
+{
+#ifdef O_MAP_SCRATCH
+  void *p = mmap(NULL, size, PROT_READ|PROT_WRITE,
+		 MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
+
+  return p == MAP_FAILED ? NULL : p;
+#else
+  return malloc(size);
+#endif
+}
+
+static void
+freeScratch(void *p, size_t size)
+{ if ( p )
+  {
+#ifdef O_MAP_SCRATCH
+    munmap(p, size);
+#else
+    (void)size;
+    free(p);
+#endif
+  }
+}
+
+/* True if rows with the same hash have the same key.  This holds for one
+   column as addHash(0,v) is a bijection, unless there are NULL cells: the
+   column may also hold the value NULL_HASH. */
+
+static bool
+uniqueHash(const FactTable ft, uint64_t mask)
+{ if ( mask&(mask-1) )
+    return false;
+  for(size_t i=0; i<ft->arity; i++)
+  { if ( mask == (uint64_t)1<<i )
+      return ft->columns[i].null == FN_NONE;
+  }
+
+  return false;
+}
+
+/* Create the chains for the `count` rows of a part in `heads` and `next`.
+   Returns the number of distinct keys. */
+
+static size_t
+linkIndexPart(const FactTable ft, uint64_t mask, size_t buckets,
+	      const ix_row *rows, size_t count,
+	      uint32_t *heads, uint32_t *next, uint32_t *tail)
+{ bool unique = uniqueHash(ft, mask);
+  size_t keys = 0;
+
+  for(size_t i=count; i-- > 0; )
+  { uint32_t *head = &heads[rows[i].hash&(buckets-1)];
+    uint32_t *from = head;		/* refers to the first row of a key */
+    uint32_t link = (uint32_t)i+1;
+    uint32_t r;
+
+    while( (r=*from&IX_ROW) &&
+	   !(rows[r-1].hash == rows[i].hash &&
+	     (unique || sameKey(ft, mask, rows[r-1].row, rows[i].row))) )
+      from = &next[tail[r-1]];
+    if ( r )
+    { next[i] = r|IX_SAME_KEY;
+      tail[i] = tail[r-1];
+      *from = link;
+    } else
+    { next[i] = *head&IX_ROW;
+      tail[i] = (uint32_t)i;
+      *head = *head ? link : link|IX_SINGLE;
+      keys++;
+    }
+  }
+
+  return keys;
+}
+
+/* Translate a link in a part to a link in the table */
+
+static inline uint32_t
+tableLink(const ix_row *rows, uint32_t link)
+{ return link ? (rows[(link&IX_ROW)-1].row+1)|(link&~IX_ROW) : 0;
+}
+
 static fact_index *
 createFactIndex(FactTable ft, uint64_t mask)
 { fact_index *ix = calloc(1, sizeof(*ix));
-  size_t used = 0;
+  size_t *starts = NULL;
+  ix_row *rows = NULL;
+  uint32_t *links = NULL;
+  size_t parts, largest = 0, keys = 0;
+  size_t rows_size = ft->rows*sizeof(*rows);
+  size_t links_size = 0;
 
   if ( !ix )
     return NULL;
@@ -1512,33 +1773,62 @@ createFactIndex(FactTable ft, uint64_t mask)
   ix->buckets = 16;
   while(ix->buckets < ft->rows)
     ix->buckets *= 2;
+  parts = ix->buckets > PART_BUCKETS ? ix->buckets/PART_BUCKETS : 1;
   ix->heads = calloc(ix->buckets, sizeof(*ix->heads));
   ix->next  = malloc(ft->rows*sizeof(*ix->next));
-  if ( !ix->heads || !ix->next )
-  { freeFactIndex(ix);
-    return NULL;
+  rows	    = allocScratch(rows_size);
+  starts    = calloc(parts+1, sizeof(*starts));
+  if ( !ix->heads || !ix->next || !rows || !starts )
+    goto nomem;
+
+#define rowPart(hash) (((hash)&(ix->buckets-1))>>PART_BITS)
+  for(size_t row=0; row<ft->rows; row++)
+    starts[rowPart(hashRow(ft, mask, row))]++;
+  for(size_t part=0, start=0; part<=parts; part++)
+  { size_t count = starts[part];
+
+    if ( count > largest )
+      largest = count;
+    starts[part] = start;
+    start += count;
   }
+  for(size_t row=0; row<ft->rows; row++)
+  { uint64_t hash = hashRow(ft, mask, row);
+    ix_row *r = &rows[starts[rowPart(hash)]++];
 
-  for(size_t row=ft->rows; row-- > 0; )
-  { uint64_t h = 0;
-
-    for(size_t i=0; i<ft->arity; i++)
-    { if ( mask & ((uint64_t)1<<i) )
-      { const fact_column *c = &ft->columns[i];
-
-	h = addHash(h, isNullCell(c, row) ? NULL_HASH
-					  : getCell(c->data, c->width, row));
-      }
-    }
-    h &= ix->buckets-1;
-    if ( !ix->heads[h] )
-      used++;
-    ix->next[row] = ix->heads[h];
-    ix->heads[h] = (uint32_t)row+1;
+    r->hash = hash;
+    r->row  = (uint32_t)row;
   }
-  ix->rows_per_key = (double)ft->rows/used;
+#undef rowPart
 
+  links_size = 2*largest*sizeof(*links);
+  if ( !(links = allocScratch(links_size)) )
+    goto nomem;
+  for(size_t part=0, start=0; part<parts; part++)
+  { const ix_row *r = &rows[start];	/* starts[part] is now the end */
+    size_t count = starts[part]-start;
+    size_t first = part*PART_BUCKETS;
+
+    keys += linkIndexPart(ft, mask, ix->buckets, r, count,
+			  ix->heads, links, links+largest);
+    for(size_t i=0; i<count; i++)
+      ix->next[r[i].row] = tableLink(r, links[i]);
+    for(size_t h=first; h<first+PART_BUCKETS && h<ix->buckets; h++)
+      ix->heads[h] = tableLink(r, ix->heads[h]);
+    start = starts[part];
+  }
+  ix->rows_per_key = (double)ft->rows/keys;
+
+out:
+  freeScratch(links, links_size);
+  freeScratch(rows, rows_size);
+  free(starts);
   return ix;
+
+nomem:
+  freeFactIndex(ix);
+  ix = NULL;
+  goto out;
 }
 
 /* Get the index for exactly the columns in mask.  Caller holds the lock */
@@ -1593,6 +1883,45 @@ findFactIndex(FactTable ft, uint64_t mask)
     return NULL;
 
   return best;
+}
+
+/* Add an index for the first suitable column to an image that will be stored
+   in a file.  Creating an index for a small table is faster than reading
+   it. */
+
+void
+addFactIndex(Definition def, Buffer b)
+{ FactTable ft;
+  const fact_index *ix = NULL;
+  uint64_t d[FI_SIZE];
+  uint64_t count = 1;
+
+  if ( ((uint64_t*)baseBuffer(b, char))[FH_ROWS] < FACTS_STORE_INDEX ||
+       !(ft=openFactTable(def, baseBuffer(b, char), entriesBuffer(b, char),
+			  NULL, NULL)) )
+    return;
+  for(size_t i=0; i<ft->arity && !ix; i++)
+    ix = findFactIndex(ft, (uint64_t)1<<i);
+  if ( ix )				/* the image may move */
+  { size_t rows = ft->rows;
+    uint64_t indexes;
+
+    d[FI_MASK]	  = ix->mask;
+    d[FI_BUCKETS] = ix->buckets;
+    d[FI_KEYS]	  = (uint64_t)(rows/ix->rows_per_key + 0.5);
+    d[FI_HEADS]	  = alignImage(b);
+    addMultipleBuffer(b, (const char*)ix->heads,
+		      ix->buckets*sizeof(*ix->heads), char);
+    d[FI_NEXT]	  = alignImage(b);
+    addMultipleBuffer(b, (const char*)ix->next, rows*sizeof(*ix->next), char);
+    indexes	  = alignImage(b);
+    addMultipleBuffer(b, (const char*)d, sizeof(d), char);
+
+    uint64_t *h = (uint64_t*)baseBuffer(b, char);
+    h[FH_INDEX_COUNT] = count;
+    h[FH_INDEXES]     = indexes;
+  }
+  freeFactTable(ft);
 }
 
 static bool
@@ -1794,7 +2123,7 @@ static size_t
 nextRow(const FactTable ft, const fact_key *keys, size_t count,
 	const fact_index *ix, uint32_t from)
 { if ( ix )
-  { for(; from; from = ix->next[from-1])
+  { for(; from; from = ix->next[from-1]&IX_ROW)
     { if ( matchRow(keys, count, from-1) )
 	return from-1;
     }
@@ -1806,6 +2135,26 @@ nextRow(const FactTable ft, const fact_key *keys, size_t count,
   }
 
   return NO_ROW;
+}
+
+/* Find the next matching row after `row`, which matches.  If we use an
+   index, the rows with the same key are together. */
+
+static inline size_t
+nextRowAfter(const FactTable ft, const fact_key *keys, size_t count,
+	     const fact_index *ix, size_t row)
+{ if ( ix )
+  { uint32_t link;
+
+    while( (link=ix->next[row]) & IX_SAME_KEY )
+    { row = (link&IX_ROW)-1;
+      if ( count == 1 || matchRow(keys, count, row) )
+	return row;
+    }
+    return NO_ROW;
+  }
+
+  return nextRow(ft, keys, count, NULL, (uint32_t)row+1);
 }
 
 static size_t
@@ -1822,7 +2171,7 @@ firstRow(const FactTable ft, const fact_key *keys, size_t count,
       if ( ix->mask & ((uint64_t)1<<(k->column-ft->columns)) )
 	h = addHash(h, k->match_value ? k->value : NULL_HASH);
     }
-    if ( !(from = ix->heads[h&(ix->buckets-1)]) )
+    if ( !(from = ix->heads[h&(ix->buckets-1)]&IX_ROW) )
       return NO_ROW;
   }
 
@@ -1922,8 +2271,7 @@ prepareFactCall(DECL_LD FactTable ft, Word argv, fact_call *call)
 
 static inline size_t
 rowAfter(const FactTable ft, const fact_call *call, size_t row)
-{ return nextRow(ft, call->keys, call->bound, call->index,
-		 call->index ? call->index->next[row] : (uint32_t)row+1);
+{ return nextRowAfter(ft, call->keys, call->bound, call->index, row);
 }
 
 /* Find the next solution.  `t0` is an array with the arguments.  If `out`
@@ -2055,12 +2403,8 @@ factsForeignRedoCode(Definition facts)
 static inline size_t
 stateRowAfter(const FactTable ft, const fact_state *state, size_t row)
 { const fact_plan *plan = state->plan;
-  uint32_t from = plan->index ? plan->index->next[row] : (uint32_t)row+1;
 
-  if ( plan->index && !from )
-    return NO_ROW;
-
-  return nextRow(ft, state->keys, plan->bound, plan->index, from);
+  return nextRowAfter(ft, state->keys, plan->bound, plan->index, row);
 }
 
 #define spaceForRow(plan) LDFUNC(spaceForRow, plan)
@@ -2172,17 +2516,28 @@ quickFacts(DECL_LD Definition facts, Word argv, size_t *rowp)
 
   k0 = &keys[plan->first_key];
   if ( (ix=plan->index) )
-  { uint32_t r = ix->heads[addHash(0, k0->value)&(ix->buckets-1)];
+  { uint32_t head = ix->heads[addHash(0, k0->value)&(ix->buckets-1)];
+    uint32_t r = head&IX_ROW;
 
-    while( r && !matchSimple(k0, keys, bound, r-1) )
-      r = ix->next[r-1];
-    if ( !r )
-      return FACTS_FALSE;
-    row = r-1;
-    r = ix->next[row];
-    while( r && !matchSimple(k0, keys, bound, r-1) )
-      r = ix->next[r-1];
-    next = r ? r-1 : NO_ROW;
+    next = NO_ROW;
+    if ( head & IX_SINGLE )
+    { if ( !matchSimple(k0, keys, bound, r-1) )
+	return FACTS_FALSE;
+      row = r-1;
+    } else
+    { while( r && !matchSimple(k0, keys, bound, r-1) )
+	r = ix->next[r-1]&IX_ROW;
+      if ( !r )
+	return FACTS_FALSE;
+      row = r-1;
+      while( (r=ix->next[r-1]) & IX_SAME_KEY )
+      { r &= IX_ROW;
+	if ( matchSimple(k0, keys, bound, r-1) )
+	{ next = r-1;
+	  break;
+	}
+      }
+    }
   } else
   { size_t rows = ft->rows;
 

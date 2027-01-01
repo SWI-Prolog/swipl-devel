@@ -1769,6 +1769,13 @@ from an application. The result is comparable to a \jargon{save state}
 	virtual machine.
 	\end{itemize}
     \end{description}
+
+    \predicate[det]{qlf_verify}{1}{:File}
+Verify all checksums of the \fileext{qlf} file \arg{File}, for example
+after copying it.  Raises a \const{qlf_format_error} if the file is
+damaged or not compatible with this version of Prolog.  Normally the file
+is verified while loading or using it.  See the Prolog flag
+\prologflag{qlf_verify}.
 \end{description}
 
 

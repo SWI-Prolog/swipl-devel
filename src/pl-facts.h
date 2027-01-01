@@ -46,8 +46,10 @@ void		freeFactBuilder(FactBuilder fb);
 bool		addFact(FactBuilder fb, Clause clause);
 size_t		factBuilderRows(const FactBuilder fb);
 void		factImage(FactBuilder fb, Buffer b);
+void		addFactIndex(Definition def, Buffer b);
 
-FactTable	openFactTable(Definition def, char *data, size_t size);
+FactTable	openFactTable(Definition def, char *data, size_t size,
+			      void (*release)(void*), void *closure);
 void		freeFactTable(void *table);
 void		initFacts(void);
 void		cleanupFacts(void);
@@ -61,6 +63,8 @@ void		beginFactConversion(FactTable ft);
 void		endFactConversion(FactTable ft, bool installed);
 Clause		convertFact(FactTable ft, size_t row);
 void		discardClause(Clause clause);
+void		dropFactTable(Definition def, FactTable ft);
+bool		hasDroppedFactTable(Definition def);
 void		dropFactRows(FactTable ft);
 bool		factClauseRow(Clause clause, size_t *row);
 int		releaseFactRow(Clause clause);

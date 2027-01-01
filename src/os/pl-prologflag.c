@@ -821,6 +821,29 @@ setGCCode(atom_t a)
 
 
 static bool
+setQlfVerify(atom_t a)
+{ qlf_verify_mode mode;
+
+  if ( a == ATOM_auto )
+    mode = QLF_VERIFY_AUTO;
+  else if ( a == ATOM_load )
+    mode = QLF_VERIFY_LOAD;
+  else if ( a == ATOM_never )
+    mode = QLF_VERIFY_NEVER;
+  else
+  { GET_LD
+    term_t value = PL_new_term_ref();
+
+    PL_put_atom(value, a);
+    return PL_error(NULL, 0, NULL, ERR_DOMAIN, ATOM_qlf_verify, value);
+  }
+
+  GD->qlf.verify = mode;
+  return true;
+}
+
+
+static bool
 setIncomparable(atom_t a)
 { GET_LD
 
@@ -1738,6 +1761,7 @@ ATOM_SETTER(fset_occurs_check,		  setOccursCheck)
 ATOM_SETTER(fset_incomparable,		  setIncomparable)
 ATOM_SETTER(fset_ill_typed,		  setIllTyped)
 ATOM_SETTER(fset_gc_code,		  setGCCode)
+ATOM_SETTER(fset_qlf_verify,		  setQlfVerify)
 ATOM_SETTER(fset_access_level,		  setAccessLevelFromAtom)
 ATOM_SETTER(fset_encoding,		  setEncoding)
 ATOM_SETTER(fset_unicode_atoms,		  setUnicodeAtoms)
@@ -1835,6 +1859,12 @@ static int
 fset_fact_table_threshold(prolog_flag *f, Module m, atom_t k,
 			  term_t value, flag_value *v)
 { return SETRC(size_flag(value, v, &GD->facts.threshold));
+}
+
+static int
+fset_qlf_map_threshold(prolog_flag *f, Module m, atom_t k,
+		       term_t value, flag_value *v)
+{ return SETRC(size_flag(value, v, &GD->qlf.map_threshold));
 }
 
 static int
@@ -1976,6 +2006,8 @@ static const flag_special special_flags[] =
 #endif
   SET(table_compile_threshold,	  FT_INTEGER),
   SET(fact_table_threshold,	  FT_INTEGER),
+  SET(qlf_map_threshold,	  FT_INTEGER),
+  SET(qlf_verify,		  FT_ATOM),
   SET(table_drop_intermediate,	  FT_INTEGER),
   GETSET(stack_limit,		  FT_INTEGER),
   SET(string_stack_tripwire,	  FT_INTEGER),
@@ -3223,6 +3255,10 @@ initPrologFlags(void)
   GD->facts.threshold = FACT_TABLE_THRESHOLD;
   setPrologFlag("fact_table_threshold", FT_INTEGER,
 		(intptr_t)GD->facts.threshold);
+  GD->qlf.map_threshold = QLF_MAP_THRESHOLD;
+  setPrologFlag("qlf_map_threshold", FT_INTEGER,
+		(intptr_t)GD->qlf.map_threshold);
+  setPrologFlag("qlf_verify", FT_ATOM, "auto");
   LD->table_flags.drop_intermediate = 0;
   setPrologFlag("table_drop_intermediate", FT_INTEGER,
 		(intptr_t)LD->table_flags.drop_intermediate);
