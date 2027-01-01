@@ -87,6 +87,9 @@ drv2(_).
 drvn(1).
 drvn(2).
 
+hay(X, Y) :- hay2(X, Y).
+hay2(_, _).
+
 srt([], []).
 srt([H|T], L) :- srt(T, L0), insb(H, L0, L).
 
@@ -270,6 +273,39 @@ test(describe_match, Steps == [2]) :-
                     get_dict(match, C, true),
                     Step = C.step
                   ), Steps).
+
+%   Only the ellipsis that hides the text.  The text may be partly hidden,
+%   also if it starts or ends in the visible part.
+
+test(hidden_match, Hidden == ["\u2026))), [s(t(\u2026)), 2|\u2026])"]) :-
+    hidden("needle", [max_depth(5)], Hidden).
+test(hidden_match_case, Hidden == ["\u2026))), [s(t(\u2026)), 2|\u2026])"]) :-
+    hidden("k(l(NE", [max_depth(5)], []),
+    hidden("k( l(ne", [max_depth(5)], Hidden).
+test(hidden_match_nested, Hidden == ["\u2026), [\u2026|\u2026])"]) :-
+    hidden("needle", [max_depth(3)], Hidden).
+test(hidden_match_start, Hidden == ["\u2026))), [s(t(\u2026)), 2|\u2026])"]) :-
+    hidden("h(i(j", [max_depth(5)], Hidden).
+test(hidden_match_end, Hidden == ["\u2026])"]) :-
+    hidden("2,3,4,5", [max_depth(5)], Hidden).
+test(hidden_match_visible, Hidden == []) :-
+    hidden("needle", [max_depth(0)], Hidden).
+test(hidden_match_none, Hidden == []) :-
+    hidden("hay", [max_depth(5)], Hidden).
+
+%   Hidden is the text that starts at each of the ellipses.
+
+hidden(Find, Options, Hidden) :-
+    session(hay(f(g(h(i(j(k(l(needle))))))),
+                [s(t(u(v(w(x(straw)))))),2,3,4,5,6,7,8]), S),
+    dd_filter(text(Find), S, Dict, Options),
+    (   member(Goal, Dict.goals),
+        get_dict(hidden_match, Goal, Places)
+    ->  findall(Text, ( member(Place, Places),
+                        sub_string(Goal.goal, Place, _, 0, Text)
+                      ), Hidden)
+    ;   Hidden = []
+    ).
 
 path_matches(Dict, Goals) :-
     findall(Path-Match,

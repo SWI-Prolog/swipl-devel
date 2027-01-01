@@ -89,7 +89,8 @@ For example, `2.s.1` is the first call made while running the second goal
 of the clause.
 */
 
-:- autoload(library(apply), [exclude/3, include/3, maplist/3, foldl/4]).
+:- use_module(library(ansi_term), []).          % flag ellipsis_term
+:- autoload(library(apply), [ exclude/3, include/3, maplist/3, foldl/4, foldl/6 ]).
 :- autoload(library(error), [must_be/2, existence_error/2, syntax_error/1]).
 :- autoload(library(lists),
             [ last/2, member/2, nth1/3, reverse/2, append/3, append/2 ]).
@@ -737,8 +738,8 @@ opened_step([Steps-Node|T0], Step, Opened) :-
 %       Number of goals that match and are in `goals`.
 %     - goals
 %       List of dicts as `children` of dd_describe/3, with the additional
-%       keys `path` and, if the goal matches, `match:true`.  Callers are
-%       before the goals they call.
+%       keys `path` and, if the goal matches, `match:true` and
+%       `hidden_match`.  Callers are before the goals they call.
 %
 %   Options are the options of dd_describe/3 and
 %
@@ -752,16 +753,16 @@ dd_filter(Term, Session, Dict, Options) =>
     session_hits(Term, Session, Hits),
     length(Hits, Count),
     option(max_goals(Max), Options, 500),
-    filtered(Hits, [], Max, 0, Shown, Session, Goals, Options),
+    filtered(Hits, [], Max, 0, Shown, Term, Session, Goals, Options),
     Dict = #{count:Count, shown:Shown, goals:Goals}.
 
 %   Callers of a hit we already have are the callers it shares with the
 %   previous one.
 
-filtered([], _, _, Shown0, Shown, _, Goals, _) =>
+filtered([], _, _, Shown0, Shown, _, _, Goals, _) =>
     Shown = Shown0,
     Goals = [].
-filtered([Hit|Hits], Previous, Max, Shown0, Shown, S, Goals, Options) =>
+filtered([Hit|Hits], Previous, Max, Shown0, Shown, Term, S, Goals, Options) =>
     reverse(Hit, Path),
     new_steps(Path, Previous, [], New),
     length(New, Len),
@@ -770,8 +771,8 @@ filtered([Hit|Hits], Previous, Max, Shown0, Shown, S, Goals, Options) =>
         Goals = []
     ;   Left is Max-Len,
         Shown1 is Shown0+1,
-        describe_steps(New, S, Goals, Tail, Options),
-        filtered(Hits, Path, Left, Shown1, Shown, S, Tail, Options)
+        describe_steps(New, Term, S, Goals, Tail, Options),
+        filtered(Hits, Path, Left, Shown1, Shown, Term, S, Tail, Options)
     ).
 
 %   New is a list of lists Step-Node, the last step first
@@ -786,17 +787,21 @@ all_steps([], _, []).
 all_steps([H|T], Above, [[H|Above]|New]) :-
     all_steps(T, [H|Above], New).
 
-describe_steps([], _, Goals, Goals, _).
-describe_steps([At|T], S, [Dict|Goals], Tail, Options) :-
+describe_steps([], _, _, Goals, Goals, _).
+describe_steps([At|T], Term, S, [Dict|Goals], Tail, Options) :-
     At = [I-Node|_],
     pairs_keys(At, Steps),
     dd_path_below(S, Steps, Path),
     child_dict(S, I, Node, Dict0, Options),
     (   T == []
-    ->  Dict = Dict0.put(#{path:Path, match:true})
+    ->  Dict1 = Dict0.put(#{path:Path, match:true}),
+        (   hidden_match(Term, Node, Places, Options)
+        ->  Dict = Dict1.put(hidden_match, Places)
+        ;   Dict = Dict1
+        )
     ;   Dict = Dict0.put(path, Path)
     ),
-    describe_steps(T, S, Goals, Tail, Options).
+    describe_steps(T, Term, S, Goals, Tail, Options).
 
 %!  dd_outline(+Session0, -Session, -Dict, +Options) is det.
 %
@@ -1441,6 +1446,10 @@ argument_error(_)                            => fail.
 %       a term.
 %     - match
 %       `true` if the goal matches the option match(Term).
+%     - hidden_match
+%       If `goal` is abbreviated and Term of the option match(Term) is
+%       text(Text), a list with the offsets in `goal` of the ellipses that
+%       hide (part of) a match.  Not present if there are none.
 %     - undefined_count
 %       Number of answers of a call that are undefined.  Not present if
 %       there are none.
@@ -1570,6 +1579,9 @@ child_description(match, _, Node, true, Options) :-
     option(match(Term), Options),
     dd_goal(Node, Goal),
     goal_matches(Term, Goal).
+child_description(hidden_match, _, Node, Places, Options) :-
+    option(match(Term), Options),
+    hidden_match(Term, Node, Places, Options).
 child_description(combined, _, Node, true, _) :-
     dd_kind(Node, proof),
     \+ \+ dd_property(Node, combined).
@@ -1625,10 +1637,111 @@ goal_text(Node, Text, Options) :-
     text_of_goal(Goal, Text, Options).
 
 text_of_goal(Goal0, Text, Options) :-
+    printable_goal(Goal0, Goal),
+    term_text(Goal, Text, Options).
+
+printable_goal(Goal0, Goal) :-
     strip_user(Goal0, Goal1),
     copy_term(Goal1, Goal, _),
-    numbervars(Goal, 0, _, [singletons(true)]),
-    term_text(Goal, Text, Options).
+    numbervars(Goal, 0, _, [singletons(true)]).
+
+%!  hidden_match(+Term, +Node, -Places, +Options) is semidet.
+%
+%   Places are the offsets of the ellipses in the text of the goal of Node
+%   (see goal_text/3) that hide at least a part of a match.  To find these we
+%   write the goal using the option soft_max_depth(Depth) of write_term/2,
+%   which includes the hidden text in the output.
+
+hidden_match(text(Text), Node, Places, Options) =>
+    find_text(Text, Find),
+    hidden_match(Find, Node, Places, Options).
+hidden_match(find_text(Find, Case), Node, Places, Options) =>
+    Find \== "",
+    dd_goal(Node, Goal0),
+    printable_goal(Goal0, Goal),
+    term_text(Goal, Text, Options),
+    soft_term_text(Goal, Soft, Options),
+    text_segments(Soft, Segments),
+    Segments = [_,_|_],                 % has an ellipsis
+    visible_text(Segments, Text),       % or we cannot use the offsets
+    foldl(normal_segment(Case), Segments, Normals, Placed, 0-0, _),
+    atomics_to_string(Normals, Full),
+    string_length(Find, Len),
+    findall(Place, ( member(hidden(Place,Start,End), Placed),
+                     From is max(0, Start-Len+1),
+                     Size is End+Len-1-From,
+                     sub_text(Full, From, Size, Window),
+                     once(sub_string(Window, _, _, _, Find))
+                   ), Places),
+    Places \== [].
+hidden_match(_, _, _, _) =>
+    fail.
+
+sub_text(String, From, Size, Sub) :-
+    string_length(String, Len),
+    Size1 is min(Size, Len-From),
+    sub_string(String, From, Size1, _, Sub).
+
+%   Segments is a list of visible(Text) and hidden(Text,Label), where Label is
+%   what is visible instead of Text.  See "Soft ellipses" in pl-write.c for the
+%   syntax.
+
+text_segments(Soft, Segments) :-
+    (   split_at(Soft, "\e]8230;", Before, Rest0)
+    ->  split_at(Rest0, "\e\\", Hidden0, Rest1),
+        split_at(Rest1, "\e]8230;\e\\", Label, Rest),
+        hidden_text(Hidden0, Hidden),
+        Segments = [visible(Before),hidden(Hidden,Label)|Segments1],
+        text_segments(Rest, Segments1)
+    ;   Segments = [visible(Soft)]
+    ).
+
+split_at(String, Separator, Before, After) :-
+    sub_string(String, B, _, A, Separator),
+    !,
+    sub_string(String, 0, B, _, Before),
+    sub_string(String, _, A, 0, After).
+
+%   An ellipsis in hidden text is SO <hidden> US <label> SI.  Delete the
+%   labels.  A label has no ellipses.
+
+hidden_text(Text0, Text) :-
+    split_string(Text0, "\x0F\", "", Parts0),
+    append(Parts1, [Last], Parts0),
+    maplist(delete_label, Parts1, Parts2),
+    append(Parts2, [Last], Parts3),
+    atomics_to_string(Parts3, Text1),
+    split_string(Text1, "\x0E\\x1F\", "", Parts),
+    atomics_to_string(Parts, Text).
+
+delete_label(Part, Text) :-
+    split_string(Part, "\x1F\", "", Parts0),
+    append(Parts, [_Label], Parts0),
+    atomics_to_string(Parts, Text).
+
+visible_text(Segments, Text) :-
+    maplist(segment_label, Segments, Labels),
+    atomics_to_string(Labels, Text).
+
+segment_label(visible(Text), Text).
+segment_label(hidden(_, Label), Label).
+
+%   Normal is the normalised text.  At and Pos are the offsets in the visible
+%   and the normalised text.  The ellipsis is the last character of Label.
+
+normal_segment(Case, Segment, Normal, Placed, At0-Pos0, At-Pos) :-
+    segment_label(Segment, Label),
+    string_length(Label, LabelLen),
+    At is At0+LabelLen,
+    arg(1, Segment, Text),
+    normal_text(Case, Text, Normal),
+    string_length(Normal, Len),
+    Pos is Pos0+Len,
+    (   Segment = hidden(_,_)
+    ->  Place is At-1,
+        Placed = hidden(Place, Pos0, Pos)
+    ;   Placed = visible
+    ).
 
 strip_user(user:Goal, Goal) :-
     !.
@@ -1656,10 +1769,35 @@ name_variables([Name=Var|T]) :-
 
 term_text(Term, Text, Options) :-
     option(max_depth(Depth), Options, 10),
-    term_string(Term, Text,
-                [ quoted(true), portray(true), numbervars(true),
-                  max_depth(Depth), spacing(next_argument)
-                ]).
+    text_options(WriteOptions),
+    term_string(Term, Text, [max_depth(Depth)|WriteOptions]).
+
+text_options([ quoted(true), portray(true), numbervars(true),
+               spacing(next_argument)
+             ]).
+
+%   As term_text/3, but include what is hidden.  This is only supported for
+%   terminals and if the flag `ellipsis_term` is true.  This flag is created
+%   by library(ansi_term).  As flags are local to threads, this thread may not
+%   have it.
+
+soft_term_text(Term, Text, Options) :-
+    option(max_depth(Depth), Options, 10),
+    text_options(WriteOptions),
+    (   current_prolog_flag(ellipsis_term, Old)
+    ->  true
+    ;   Old = false,
+        create_prolog_flag(ellipsis_term, Old, [type(boolean)])
+    ),
+    setup_call_cleanup(
+        set_prolog_flag(ellipsis_term, true),
+        with_output_to(string(Text),
+                       write_soft(Term, [soft_max_depth(Depth)|WriteOptions])),
+        set_prolog_flag(ellipsis_term, Old)).
+
+write_soft(Term, Options) :-
+    set_stream(current_output, tty(true)),
+    write_term(Term, Options).
 
                 /*******************************
                 *        SHARED SESSIONS       *

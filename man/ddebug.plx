@@ -294,7 +294,8 @@ built-in predicates.
 
 Type in the field above the goals or use \const{/} to filter the goals.  This
 highlights the text in the goals that match and also shows the goals that
-called them.  The menu left of the field tells how goals are compared and
+called them.  As large goals are abbreviated, the text may not be visible.  This
+highlights each \const{...} that hides the text.  The menu left of the field tells how goals are compared and
 inserts the prefix for a pattern.  See \secref{ddebug-find}.  A pattern is used
 after hitting Return.  Return goes back to
 the goals, keeping the filter, and Escape removes it.  Use \textsf{Filter
