@@ -294,10 +294,6 @@ typedef struct wic_state
   xr_table *XR;				/* external references */
   bool read_error;			/* distinguish a failed read from a null XR */
 
-  struct
-  { int		invalid_wide_chars;	/* Cannot represent due to UCS-2 */
-  } errors;
-
   struct wic_state *parent;		/* parent state */
 } wic_state;
 
@@ -500,6 +496,34 @@ qlfGetString(IOSTREAM *fd, size_t *length)
 
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+qlfGetWChars() reads `len` UTF-8 encoded code points, adding them to buf
+as wchar_t objects.  If wchar_t is 16 bits,  code points above 0xffff are
+added as a surrogate pair and thus `buf` may get more than `len` objects.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+static bool
+qlfGetWChars(IOSTREAM *fd, size_t len, Buffer buf)
+{ IOENC oenc = fd->encoding;
+  bool rc = true;
+
+  fd->encoding = ENC_UTF8;
+  for(size_t i=0; i<len; i++)
+  { int c = Sgetcode(fd);
+    wchar_t w[2];
+
+    if ( c < 0 )
+    { rc = false;
+      break;
+    }
+    addMultipleBuffer(buf, w, put_wchar(w, c)-w, wchar_t);
+  }
+  fd->encoding = oenc;
+
+  return rc;
+}
+
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 qlfGetStringW() reads a string written by PL_qlf_putStringW() into
 a buffer of wchar_t objects.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
@@ -507,37 +531,11 @@ a buffer of wchar_t objects.
 void
 qlfGetStringW(IOSTREAM *fd, Buffer buf)
 { int64_t len = qlfGetInt64(fd);
-  IOENC oenc = fd->encoding;
 
-  if ( len < 0 || (uint64_t)len > SIZE_MAX/sizeof(wchar_t) )
-  { qlfReadError(fd);
-    return;
-  }
-  fd->encoding = ENC_UTF8;
-  for(int64_t i=0; i<len; i++)
-  { int c = Sgetcode(fd);
-
-    if ( c < 0 )
-    { qlfReadError(fd);
-      break;
-    }
-
-#if SIZEOF_WCHAR_T == 2
-    if ( c <= 0xffff )
-    { addBuffer(buf, c, wchar_t);
-    } else
-    { int lp, tp;
-      utf16_encode(c, &lp, &tp);
-      addBuffer(buf, lp, wchar_t);
-      addBuffer(buf, tp, wchar_t);
-    }
-#else
-    addBuffer(buf, c, wchar_t);
-#endif
-  }
-  fd->encoding = oenc;
+  if ( len < 0 || (uint64_t)len > SIZE_MAX/sizeof(wchar_t) ||
+       !qlfGetWChars(fd, (size_t)len, buf) )
+    qlfReadError(fd);
 }
-
 
 
 static atom_t
@@ -1788,41 +1786,26 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 		  if ( Sfread(s, 1, l, fd) != l )
 		    goto bad_clause;
 		} else
-		{ size_t i;
-		  size_t  bs = (l+1)*sizeof(pl_wchar_t);
-		  size_t  lw = (bs+sizeof(word))/sizeof(word);
-		  size_t  pad = (lw*sizeof(word) - bs);
-		  word	   m = mkBlobHdr(lw, pad, TAG_STRING);
-		  IOENC oenc = fd->encoding;
+		{ size_t hdr = sizeOfBuffer(&buf);
 
+		  addWord(0);		/* The header; set below */
+		  addBuffer(&buf, 'W', pl_wchar_t);
+		  if ( !qlfGetWChars(fd, l, (Buffer)&buf) )
+		    goto bad_clause;
+
+		  /* Surrogate pairs may make this longer than `l` */
+		  size_t bs = sizeOfBuffer(&buf) - hdr - sizeof(word);
+		  size_t lw = (bs+sizeof(word))/sizeof(word);
+		  size_t pad = (lw*sizeof(word) - bs);
+		  word   m = mkBlobHdr(lw, pad, TAG_STRING);
+
+		  if ( bs >= max )
+		    goto bad_clause;
 		  DEBUG(MSG_QLF_VMI,
-			Sdprintf("Wide string of %zd chars; lw=%zd; pad=%d\n",
+			Sdprintf("Wide string of %zd chars; lw=%zd; pad=%zd\n",
 				 l, lw, pad));
-
-		  addWord(m);		/* The header */
-		  addBuffer(&buf, 'W', char);
-		  for(i=1; i<sizeof(pl_wchar_t); i++)
-		    addBuffer(&buf, 0, char);
-
-		  fd->encoding = ENC_UTF8;
-		  for(i=0; i<l; i++)
-		  { int code = Sgetcode(fd);
-		    pl_wchar_t c = code;
-
-		    if ( code < 0 )
-		    { fd->encoding = oenc;
-		      goto bad_clause;
-		    }
-		    if ( (int)c != code )
-		    { state->errors.invalid_wide_chars++;
-		      c = UTF8_MALFORMED_REPLACEMENT;
-		    }
-
-		    addBuffer(&buf, c, pl_wchar_t);
-		  }
-		  fd->encoding = oenc;
-
-		  for(i=0; i<pad; i++)
+		  memcpy(baseBuffer(&buf, char)+hdr, &m, sizeof(m));
+		  for(size_t i=0; i<pad; i++)
 		    addBuffer(&buf, 0, char);
 		}
 		break;
@@ -2442,33 +2425,37 @@ qlfPutString(const char *s, size_t len, IOSTREAM *fd)
 
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-qlfPutStringW() writes the  length in code points,  followed by an
-UTF-8 encoding of the text.  This is read by qlfGetStringW().
+Write wide character text as UTF-8.   Lengths in the .qlf file are always
+in code points, which differs from the number of wchar_t objects if these
+are 16 bits and the text contains surrogate pairs.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-void
-qlfPutStringW(const pl_wchar_t *s, size_t len, IOSTREAM *fd)
-{ const pl_wchar_t *e;
-  IOENC oenc = fd->encoding;
-  size_t chlen;
-
-  if ( len == STR_NOLEN )
-    len = wcslen(s);
-  e = &s[len];
-
+static size_t
+wcharsCodePoints(const pl_wchar_t *s, size_t len)
+{
 #if SIZEOF_WCHAR_T == 2
-  PL_chars_t tmp = {
-    .canonical = true,
-    .length = len,
-    .encoding = ENC_WCHAR,
-    .text.w = (wchar_t*)s
-  };
-  chlen = PL_text_length(&tmp);
-#else
-  chlen = len;
-#endif
+  const pl_wchar_t *e = &s[len];
+  size_t count = 0;
 
-  qlfPutInt64(chlen, fd);
+  while(s<e)
+  { int c;
+
+    s = get_wchar(s, &c);
+    count++;
+  }
+
+  return count;
+#else
+  (void)s;
+  return len;
+#endif
+}
+
+static void
+qlfPutWChars(const pl_wchar_t *s, size_t len, IOSTREAM *fd)
+{ const pl_wchar_t *e = &s[len];
+  IOENC oenc = fd->encoding;
+
   fd->encoding = ENC_UTF8;
   while(s<e)
   { int c;
@@ -2477,6 +2464,20 @@ qlfPutStringW(const pl_wchar_t *s, size_t len, IOSTREAM *fd)
     Sputcode(c, fd);
   }
   fd->encoding = oenc;
+}
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+qlfPutStringW() writes the  length in code points,  followed by an
+UTF-8 encoding of the text.  This is read by qlfGetStringW().
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+void
+qlfPutStringW(const pl_wchar_t *s, size_t len, IOSTREAM *fd)
+{ if ( len == STR_NOLEN )
+    len = wcslen(s);
+
+  qlfPutInt64(wcharsCodePoints(s, len), fd);
+  qlfPutWChars(s, len, fd);
 }
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -3237,21 +3238,12 @@ saveWicClause(wic_state *state, Clause clause)
 	  } else
 	  { const pl_wchar_t *w = (const pl_wchar_t*)s + 1;
 	    l = l/sizeof(*w) - 1;
-	    const pl_wchar_t *e = w+l;
-	    IOENC oenc = fd->encoding;
 
 	    assert(*s == 'W');
 
-	    qlfPutInt64(l, fd);
+	    qlfPutInt64(wcharsCodePoints(w, l), fd);
 	    Sputc('W', fd);
-	    fd->encoding = ENC_UTF8;
-	    while(w < e)
-	    { int chr;
-
-	      w = get_wchar(w, &chr);
-	      Sputcode(chr, fd);
-	    }
-	    fd->encoding = oenc;
+	    qlfPutWChars(w, l, fd);
 	  }
 
 	  break;
@@ -4237,10 +4229,6 @@ qlfLoad(DECL_LD wic_state *state, Module *module)
   rval = qlfLoadIncludes(state, false) && loadPart(state, module, false);
   popXrIdTable(state);
   popPathTranslation(state);
-
-  if ( state->errors.invalid_wide_chars ) /* TODO: Should no longer be needed */
-    Sdprintf("WARNING: %d wide characters could not be represented as UCS-2\n",
-	     state->errors.invalid_wide_chars);
 
   return rval;
 }
