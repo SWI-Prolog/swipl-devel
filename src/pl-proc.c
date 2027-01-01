@@ -45,6 +45,7 @@
 #include "pl-util.h"
 #include "pl-supervisor.h"
 #include "pl-index.h"
+#include "pl-qlf.h"
 #include "pl-srcfile.h"
 #include "pl-pro.h"
 #include "pl-modul.h"
@@ -585,6 +586,8 @@ unpinProcedure(Procedure proc, Module m)
 
   if ( !(LOAD_SEQ_CST(proc->flags)&PROC_PINNED) )
     return;
+  if ( !ensureClauses(def) )
+    PL_clear_exception();
 
   LOCKDEF(def);
   if ( def->module == m &&
@@ -1140,6 +1143,7 @@ unallocDefinition(Definition def)
     destroy_event_list(&def->events);
   freeCodesDefinition(def, false);
   free_lingering(&def->lingering, GEN_MAX);
+  dropPendingClauses(def);
 
   DEBUG(MSG_PRED_COUNT, Sdprintf("Freed %s at %p\n", predicateName(def), def));
   if ( def->functor_ref )
@@ -1754,7 +1758,9 @@ get_procedure(term_t descr, Procedure *proc, term_t h, int how)
       goto notfound;
     case GP_DEFINE:
       if ( (p = lookupProcedureToDefine(fdef, m)) )
-      { *proc = p;
+      { if ( !ensureClauses(p->definition) )
+	  return false;
+	*proc = p;
 	break;
       }
       return false;		/* permission error */
@@ -1824,6 +1830,10 @@ get_procedure_ref(DECL_LD term_t descr, Procedure *proc, term_t h, int how)
       case GP_DEFINE:
 	if ( !(p = lookupProcedureToDefineRef(fdef, m)) )
 	  goto failed;		/* permission error */
+	if ( !ensureClauses(p->definition) )
+	{ releaseProcedureRef(p);
+	  goto failed;
+	}
 	break;
       case GP_RESOLVE:
 	if ( (p = resolveProcedure(fdef, m)) )
@@ -2735,6 +2745,51 @@ out:
 }
 
 
+/* Install the pending clauses of a predicate without clauses.  See
+   loadPendingClauses().  The caller holds the lock on def. */
+
+void
+installClauses(Definition def, Clause *clauses, size_t count, gen_t generation)
+{ ClauseRef first = NULL, last = NULL;
+  unsigned int rules = 0;
+
+  assert(!def->impl.clauses.first_clause);
+
+  for(size_t i=0; i<count; i++)
+  { Clause clause = clauses[i];
+    ClauseRef cref;
+    word key;
+
+    if ( ison(def, P_FUSED) )
+      fuseClauseCodes(clause->codes, clause->codes+clause->code_size);
+    argKey(clause->codes, def->impl.clauses.primary_index, &key);
+    cref = newClauseRef(clause, key);
+    clause->generation.created = generation;
+    clause->generation.erased  = GEN_MAX;
+    if ( isoff(clause, UNIT_CLAUSE) )
+      rules++;
+    if ( last )
+      last->next = cref;
+    else
+      first = cref;
+    last = cref;
+  }
+
+  if ( first )
+  { if ( ison(first->value.clause, SSU_COMMIT_CLAUSE|SSU_CHOICE_CLAUSE) )
+      set(def, P_SSU_DET);
+    else
+      clear(def, P_SSU_DET);
+  }
+  def->impl.clauses.number_of_clauses = (unsigned int)count;
+  def->impl.clauses.number_of_rules   = rules;
+  if ( ison(def, P_DIRTYREG) )
+    ATOMIC_ADD(&GD->clauses.dirty, count);
+  def->impl.clauses.last_clause = last;
+  STORE_RELEASE(def->impl.clauses.first_clause, first);
+}
+
+
 ClauseRef
 assertProcedure(DECL_LD Procedure proc, Clause clause, ClauseRef where)
 { Definition def = getProcDefinition(proc);
@@ -2932,6 +2987,11 @@ removeClausesPredicate(Definition def, size_t sfindex, int fromfile)
 
   if ( ison(def, P_THREAD_LOCAL) )
     return 0;
+  if ( ison(def, P_QLF_PENDING) )	/* static, so all from one file */
+  { MCALL_CACHE_INVALIDATE();
+    deleted = dropPendingClauses(def);
+    freeCodesDefinition(def, true);
+  }
 					/* before goals can see the erasure */
   if ( isoff(def, P_DYNAMIC) && def->impl.clauses.number_of_clauses )
     registerDirtyDefinition(def);
@@ -5879,6 +5939,23 @@ get_predicate_attribute(DECL_LD Module module, Procedure proc,
   if ( !PL_get_atom(what, &key) )
     return PL_error(NULL, 0, NULL, ERR_TYPE, ATOM_atom, what);
 
+  if ( ison(def, P_QLF_PENDING) )
+  { if ( key == ATOM_number_of_clauses )
+    { size_t count = pendingClauses(def);
+      if ( count )
+	return PL_unify_int64(value, count);
+    } else if ( key == ATOM_number_of_rules || key == ATOM_line_count ||
+		key == ATOM_file || key == ATOM_size ||
+		key == ATOM_indexed || key == ATOM_primary_index ||
+		key == ATOM_ssu )
+    { if ( !loadPendingClauses(def) )
+	return false;
+    }
+  }
+
+  if ( key == ATOM_qlf_pending )
+    return PL_unify_bool(value, !!ison(def, P_QLF_PENDING));
+
   if ( key == ATOM_imported )
   { if ( module == def->module )
       return false;
@@ -6530,6 +6607,8 @@ PRED_IMPL("copy_predicate_clauses", 2, copy_predicate_clauses, PL_FA_TRANSPARENT
   if ( !isDefinedProcedure(from) )
     trapUndefined(getProcDefinition(from));
   def = getProcDefinition(from);
+  if ( !ensureClauses(def) )
+    return false;
   generation = global_generation();		/* take a consistent snapshot */
 
   if ( ison(def, P_FOREIGN) )
@@ -6540,6 +6619,8 @@ PRED_IMPL("copy_predicate_clauses", 2, copy_predicate_clauses, PL_FA_TRANSPARENT
     return false;
 
   copy_def = getProcDefinition(to);
+  if ( !ensureClauses(copy_def) )
+    return false;
   if ( ison(copy_def, P_FOREIGN) )
     return PL_error(NULL, 0, NULL, ERR_MODIFY_STATIC_PROC, to);
   if ( isoff(copy_def, P_DYNAMIC) )

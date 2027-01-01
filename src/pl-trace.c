@@ -1636,7 +1636,7 @@ traceInterception(LocalFrame frame, Choice bfr, int port, Code PC)
 
   proc = _PL_predicate("prolog_trace_interception", 4, "user",
 		       &GD->procedures.prolog_trace_interception4);
-  if ( !getProcDefinition(proc)->impl.any.defined )
+  if ( !isImplemented(getProcDefinition(proc)) )
     return -1;
 
   if ( !GD->bootsession && GD->debug_level == 0 )

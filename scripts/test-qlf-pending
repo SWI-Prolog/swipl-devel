@@ -1,0 +1,61 @@
+#!/bin/bash
+#
+# Run the core tests with the test programs loaded from .qlf files, such
+# that all their static predicates are pending (see doc/lazy-qlf.md), and
+# compare this to loading these programs from source.
+#
+#   scripts/test-qlf-pending [swipl] [jobs]
+#
+# Default is build/src/swipl.  This uses a copy of the tests because it
+# creates .qlf files.  Groups that fail both ways are not related to
+# pending predicates and only reported.
+
+unset SWI_HOME_DIR LD_LIBRARY_PATH DISPLAY WAYLAND_DISPLAY
+export SDL_VIDEODRIVER=dummy SDL_AUDIO_DRIVER=dummy
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+swipl=$(realpath "${1:-$root/build/src/swipl}")
+jobs=${2:-8}
+dir=$(mktemp -d "${TMPDIR:-/tmp}/qlf-pending.XXXXXX") || exit 1
+trap 'rm -rf "$dir"' EXIT
+
+cp -r "$root/tests" "$dir/"
+cd "$dir/tests" || exit 1
+find . -name '*.qlf' -delete
+# .qlf files are only created when loading without extension
+sed -i 's/    load_files(Script, \[/    file_name_extension(ScriptBase, pl, Script), load_files(ScriptBase, [/' test.pl
+
+groups=$(for d in */ xsb/*/; do
+           ls "$d"*.pl >/dev/null 2>&1 && echo "${d%/}"
+         done | grep -v '^xsb$')
+
+run()					# group, mode
+{ local mode_flags=-Dqcompile=auto
+  [ "$2" = source ] && mode_flags=
+  timeout 600 "$swipl" -f none --no-packs --on-error=status -q \
+    $mode_flags test.pl "$1" </dev/null > "$dir/${1//\//_}.$2" 2>&1
+  echo $? > "$dir/${1//\//_}.$2.status"
+}
+export -f run
+export swipl dir
+
+each() { echo "$groups" | xargs -P "$jobs" -I{} bash -c "run {} $1"; }
+
+each source				# before creating the .qlf files
+each compile
+each pending
+
+echo "Used $(find . -name '*.qlf' | wc -l) .qlf files"
+rc=0
+for g in $groups; do
+  f="$dir/${g//\//_}"
+  source=$(cat "$f.source.status") pending=$(cat "$f.pending.status")
+  if [ "$pending" != 0 ] && [ "$source" = 0 ]; then
+    echo "$g: FAILED with pending predicates"
+    grep -A6 "FAILED" "$f.pending" | head -40
+    rc=1
+  elif [ "$pending" != 0 ]; then
+    echo "$g: failed both ways"
+  fi
+done
+exit $rc

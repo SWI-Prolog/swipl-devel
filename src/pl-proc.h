@@ -84,6 +84,8 @@ bool		importDefinitionModule(Module m,
 				       Definition def, int flags);
 Procedure	lookupProcedureToDefine(functor_t def, Module m);
 ClauseRef	hasClausesDefinition(Definition def);
+void		installClauses(Definition def, Clause *clauses,
+			       size_t count, gen_t generation);
 Procedure	getDefinitionProc(Definition def);
 bool		isDefinedProcedure(Procedure proc);
 void		shareDefinition(Definition def);
@@ -183,6 +185,14 @@ bool		ddi_is_garbage(DirtyDefInfo ddi,
 size_t		sizeof_predicate(Definition def);
 
 #undef LDFUNC_DECLARATIONS
+
+/* True if `def` has clauses, possibly not yet loaded, or a foreign
+   function.  Use this to see whether a hook is defined. */
+
+static inline bool
+isImplemented(Definition def)
+{ return def->impl.any.defined || ison(def, P_QLF_PENDING);
+}
 
 /* True if `proc`, found by enumerating a module's procedure table, is
    a volatile procedure that may be collected.  Such procedures are

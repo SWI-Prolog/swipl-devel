@@ -2789,7 +2789,7 @@ VMH(exit_checking_wakeup, 0, (), ())
 
     switch( yield_event() )
     { case YIELD_HEARTBEAT:
-	if ( GD->procedures.heartbeat0->definition->impl.clauses.first_clause )
+	if ( isImplemented(GD->procedures.heartbeat0->definition) )
 	  ydef = GD->procedures.heartbeat0->definition;
 	break;
 #if O_VM_REENTER
@@ -3829,6 +3829,16 @@ this supervisor (see resetProcedure()). The task of this is to
 VMI(S_VIRGIN, 0, 0, ())
 { lTop = (LocalFrame)argFrameP(FR, FR->predicate->functor->arity);
 
+  if ( ison(DEF, P_QLF_PENDING) )
+  { bool rc;
+
+    SAVE_REGISTERS(QID);
+    rc = loadPendingClauses(DEF);
+    LOAD_REGISTERS(QID);
+    if ( !rc )
+      THROW_EXCEPTION;
+  }
+
   if ( !DEF->impl.any.defined && isoff(DEF, PROC_DEFINED) )
   { SAVE_REGISTERS(QID);
     DEF = getProcDefinedDefinition(DEF);
@@ -3842,7 +3852,7 @@ VMI(S_VIRGIN, 0, 0, ())
     if ( profNodeFrame(FR) )
       profSetHandle(FR->prof_node, DEF);
 #endif
-    if ( DEF->impl.any.defined )
+    if ( DEF->impl.any.defined || ison(DEF, P_QLF_PENDING) )
     { UNDO_LEVEL_UPDATE();		/* we pass depart_alerted again */
       VMH_GOTO(depart_or_retry_continue);
     }
@@ -4099,7 +4109,16 @@ VMI(S_WRAP, 0, 0, ())
 { Code codes = DEF->impl.wrapped.supervisor;
 
   if ( codes[0] == encode(S_VIRGIN) )
-  { PL_LOCK(L_PREDICATE);
+  { if ( ison(DEF->impl.wrapped.predicate, P_QLF_PENDING) )
+    { bool rc;
+
+      SAVE_REGISTERS(QID);
+      rc = loadPendingClauses(DEF->impl.wrapped.predicate);
+      LOAD_REGISTERS(QID);
+      if ( !rc )
+	THROW_EXCEPTION;
+    }
+    PL_LOCK(L_PREDICATE);
     codes = createSupervisor(DEF->impl.wrapped.predicate, NULL);
     MEMORY_BARRIER();
     DEF->impl.wrapped.supervisor = codes;

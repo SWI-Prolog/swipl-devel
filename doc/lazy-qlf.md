@@ -143,17 +143,21 @@ Layout B:
     sources     files, times, hashes, includes, dependencies
     symbols     count, size of each symbol, definitions
     statements  what the loader runs, in order
-    bodies      clauses of the predicates
+    blocks      size, checksum and number of bodies of each block
+    bodies      clauses of the predicates, in blocks
     tables      large fact tables (option 4)
 
   - **Symbols** are referred to by number and resolved when first used.
     The loader keeps an array from number to atom, functor, etc.  The
     atoms of predicates that are never called are not created.
   - **Statements** are executed in order, as now.  `P` does not hold the
-    clauses, but the predicate, its flags, the number of clauses and the
-    offset and size of the body.
-  - **Bodies** hold the clauses as now, except that the source file moves
-    to the body header as it is almost always the same.
+    clauses, but the predicate, its flags, the number of clauses, the
+    source file and the block, offset and size of the body.
+  - **Bodies** hold the clauses as now, except that the source file is
+    only stored if it changes.  The first is in the statement, such that
+    attaching does not need the body.
+  - **Blocks** hold bodies up to about 16 Kb.  A larger body has its own
+    block.  A block is verified, decompressed and freed as a unit.
   - Everything about the sources is at the start, so checking whether a
     file is up to date and loading it can use one read.  Now this opens
     the file twice.
@@ -173,9 +177,9 @@ Further savings come from storing the line number as the difference to
 the previous clause, the source file only if it changes and no type for
 references if only one type is possible.
 
-*Checksums* are kept for each section, such that reading only the sources
-or module of a file verifies what it reads and large tables can be
-skipped.  This processes 8 bytes at a time.
+*Checksums* are kept for each section and block, such that reading only
+the sources or module of a file verifies what it reads.  Mapped blocks
+can be verified when first used.  This processes 8 bytes at a time.
 
 *Writing*: the sections are collected in memory and written by
 `$qlf_close`.  For huge fact files we can write bodies to the file
@@ -462,20 +466,15 @@ These use the same loader, so most of this applies as is.
 
   - States can be huge, so they stay compressed.  One compressed stream
     does not allow for random access.  Inflating all to memory undoes
-    much of what we win.  Therefore we compress *inside* the file, in
-    blocks of 64 Kb, with a table of block offsets, and store the member
-    uncompressed in the zip.  Attaching inflates the symbols and
-    statements; the first call to a predicate inflates its block.  This
-    costs hardly any space:
-
-    | | Raw | One stream | 64 Kb blocks | Inflate one block |
-    |---|---|---|---|---|
-    | boot.prc | 257 Kb | 122 Kb | 126 Kb | 0.16 ms |
-    | .qlf of 1M facts | 31.9 Mb | 6.5 Mb | 6.8 Mb | 0.06 ms |
+    much of what we win.  Therefore we compress *inside* the file and
+    store the member uncompressed in the zip.  Attaching inflates the
+    sections; the first call to a predicate inflates its block.  This
+    costs hardly any space: 126 Kb to 129 Kb for boot.prc and 947 Kb to
+    1,002 Kb for a state with many libraries.
 
     Predicates that are likely called together, such as those called when
-    starting, should be in the same blocks.  The same option can be used
-    for .qlf files, by default not compressed.
+    starting, should be in the same blocks.  This is not done.  The same
+    option can be used for .qlf files, which are not compressed.
   - Tables are also compressed in blocks.  They are inflated by chunk and
     column when needed, and not mapped.  Indexes compress badly, so they
     are left out and created when needed.
@@ -491,12 +490,57 @@ Each step is useful by itself and can be measured.
  1. Fast conversion of ASCII file names.  *Done* (7d9c158b9).
  2. New file layout with sections, still loading everything.  Includes
     boot.prc and saved states.  *Done*.  Loading takes the same time as
-    before for `halt`, `clpfd` and `http_server`.  Not done: compression
-    in blocks for states.  This has no value while loading everything and
-    is moved to step 3.
- 3. Pending bodies for static predicates: libraries, boot.prc and states.
-    Test mode where everything is pending.
+    before for `halt`, `clpfd` and `http_server`.   3. Pending bodies for static predicates: libraries, boot.prc and states.
+    *Done*.  Compared to loading
+    everything using the same binary (user cycles):
+
+    | | All | Pending | |
+    |---|---|---|---|
+    | halt | 35.9M | 30.3M | -16% |
+    | clpfd | 70.4M | 59.0M | -16% |
+    | http_server | 126.0M | 111.5M | -12% |
+
+    As implemented:
+
+      - A definition has at most one pending body.  Anything that adds
+        clauses loads the pending ones first.
+      - Creating the clauses may create modules and procedures, and thus
+        needs their locks.  So we first decode the body holding a lock on
+        the file and then add all clauses at once holding `L_PREDICATE`.
+      - The data of the file keeps references to atoms and source files,
+        but not to modules and procedures.  That would stop module GC.
+      - After loading the file, its sources and statements are freed.
+        The symbols remain until all bodies are loaded.
+      - A block is freed when all its bodies are loaded.  Otherwise a file
+        with many facts remains in memory due to one predicate that is
+        never called.
+      - States are compressed.  A block is inflated on first use and then
+        remains inflated until it is freed.
+      - Loaded immediately: dynamic and multifile predicates, predicates
+        that (had) clauses, including reloading a file, predicates with
+        clauses owned by more than one file, predicates with blobs for
+        which loading may fail and `catch/3`.
+
+    Testing: `scripts/test-qlf-pending` runs the core tests with the test
+    programs loaded from source and from .qlf files with pending predicates.  The main risk is code that checks for
+    clauses to see whether a predicate (hook) is defined: that silently
+    ignores a pending predicate.  Use `isImplemented()`.
+
+    Saved states, comparing blocks to loading everything from the same
+    file (user cycles, private memory after starting):
+
+    | | Eager | Pending | Eager | Pending |
+    |---|---|---|---|---|
+    | 16 libraries | 148M | 84M | 24.4 Mb | 16.6 Mb |
+    | same, 300K facts, 3K rules | 351M | 97M | 74.4 Mb | 20.1 Mb |
+
+    Inflating by block rather than all at once is good for 8% of the
+    time of the first, 28% of the second and 8% for plain `swipl`.
  4. Dynamic and multifile predicates, if measurements show a gain.
+    *Skipped*: after loading `http_server` these have 873 clauses, where
+    step 3 avoids loading 5,182 clauses at about 3,300 cycles each.  So
+    we win at most 2.5%, and less because some of these are asserted.
+    Large dynamic predicates are handled by step 7.
  5. Fact tables for static predicates loaded from .qlf.  Any change to
     the predicate converts it to clauses.
  6. Mapped files and indexes in the file.
@@ -513,11 +557,12 @@ Jan, 2027-01-01:
  2. Large facts use a new type of predicate (4C).
  3. This is automatic, for static and dynamic predicates.
  4. Saved states, including boot.prc, stay compressed.
-
  5. The type of a column is fixed.  Columns support NULL, which maps to a
     variable or constant.
+ 6. The number of clauses before using a table is a flag.  0 is valid.
+    The default is probably a low number.
+ 7. Skip step 4.
 
 Open:
 
- 1. The number of clauses before using a table, including 0.  To be
-    measured.
+ 1. The default for this flag.  To be measured.

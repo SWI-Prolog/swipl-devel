@@ -1179,7 +1179,8 @@ with one operation, it turns out to be faster as well.
 #define P_SIG_ATOMIC		FLAG64(34) /* Do not call handleSignals */
 #define P_TRANSACT		FLAG64(35) /* Subject to transactions */
 #define PROC_DEFINED		(P_DYNAMIC|P_FOREIGN|P_MULTIFILE|\
-				 P_DISCONTIGUOUS|P_LOCKED_SUPERVISOR)
+				 P_DISCONTIGUOUS|P_LOCKED_SUPERVISOR|\
+				 P_QLF_PENDING)
 #define P_RELOADING		P_MODIFIED /* We are reloading */
 /* flags for p_reload data (reconsult) */
 #define P_MODIFIED		FLAG64(36) /* Clause list is modified */
@@ -1198,6 +1199,7 @@ with one operation, it turns out to be faster as well.
 #define P_HAZARDS		(0x7fLL<<P_HAZARD_SHIFT)
 #define P_HAZARD_SHIFT		42
 #define P_FUSED			FLAG64(42) /* Clauses are fused (fuseDefinition()) */
+#define P_QLF_PENDING		FLAG64(50) /* See loadPendingClauses() */
 
 /* Flags on clauses (unsigned int) */
 
@@ -2043,6 +2045,7 @@ struct definition
   arg_info     *erased_args;		/* Assessments of old goals */
   struct event_list  *events;		/* Forward update events */
   struct table_props *tabling;		/* Extended properties for tabling */
+  struct qlf_body *pending;		/* P_QLF_PENDING: clauses to load */
 #if defined(__SANITIZE_ADDRESS__)
   char	       *name;			/* Name for debugging */
 #endif

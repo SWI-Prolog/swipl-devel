@@ -49,6 +49,7 @@
 #include "pl-modul.h"
 #include "pl-supervisor.h"
 #include "pl-wam.h"
+#include "pl-qlf.h"
 
 static void	fix_ssu(p_reload *r, Clause clause);
 
@@ -535,7 +536,8 @@ unlinkRedefinedProcedure(Procedure proc, size_t index)
     }
 
     if ( !sf->reload )			/* else set by endReconsult() */
-    { acquire_def(def);
+    { count = pendingClauses(def);
+      acquire_def(def);
       for(ClauseRef c=def->impl.clauses.first_clause; c; c=c->next)
       { Clause cl = c->value.clause;
 
@@ -646,6 +648,8 @@ hasClausesFromSourceFile(DECL_LD Definition def, SourceFile sf)
 
   if ( ison(def, P_FOREIGN|P_THREAD_LOCAL) )
     return false;
+  if ( ison(def, P_QLF_PENDING) )
+    return true;
 
   acquire_def(def);
   for(ClauseRef c = def->impl.clauses.first_clause; c; c = c->next)
@@ -864,6 +868,7 @@ source_clause_count(DECL_LD SourceFile sf)
 
     if ( isoff(def, P_FOREIGN|P_THREAD_LOCAL) )
     { gen_t gen = current_generation(def);
+      count += pendingClauses(def);
       acquire_def(def);
       for(ClauseRef c=def->impl.clauses.first_clause; c; c=c->next)
       { Clause cl = c->value.clause;
@@ -1139,6 +1144,9 @@ startReconsultFile(SourceFile sf)
     { Procedure proc = cell->value;
       Definition def = proc->definition;
       ClauseRef c;
+
+      if ( !ensureClauses(def) )
+	PL_clear_exception();
 
       if ( transactional_reload(def) )
       { hide_transaction_clauses(sf, def);

@@ -67,6 +67,7 @@
 #include "pl-write.h"
 #include "pl-supervisor.h"
 #include "pl-index.h"
+#include "pl-qlf.h"
 #include "pl-cont.h"
 #include "pl-coverage.h"
 #include <fenv.h>
@@ -1494,7 +1495,7 @@ callBreakHook(DECL_LD LocalFrame frame, Choice bfr,
     goto default_action;		/* D_BREAK sets slow_unify */
   proc = _PL_predicate("break_hook", 7, "prolog",
 		       &GD->procedures.prolog_break_hook7);
-  if ( !getProcDefinition(proc)->impl.any.defined )
+  if ( !isImplemented(getProcDefinition(proc)) )
     goto default_action;
 
   if ( strchr(VM_ARGTYPES(&codeTable[op]), CA1_FVAR) )
@@ -2478,7 +2479,7 @@ dbgRedoFrame(DECL_LD LocalFrame fr, choice_type cht)
 
 static bool
 exception_hook(DECL_LD qid_t pqid, term_t fr, term_t catchfr_ref)
-{ if ( PROCEDURE_exception_hook5->definition->impl.clauses.first_clause )
+{ if ( isImplemented(PROCEDURE_exception_hook5->definition) )
   { if ( !LD->exception.in_hook )
     { wakeup_state wstate;
       qid_t qid;

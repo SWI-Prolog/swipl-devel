@@ -65,6 +65,7 @@ handling times must be cleaned, but that not only holds for this module.
 #include "../pl-pro.h"
 #include "../pl-write.h"
 #include "../pl-proc.h"
+#include "../pl-qlf.h"
 #include "../pl-prims.h"
 #include "../pl-trace.h"
 #include "pl-cstack.h"
@@ -4306,6 +4307,8 @@ call_iri_hook(term_t argv, iri_op op, va_list args)
   if ( !GD->procedures.iri_hook4 )
     GD->procedures.iri_hook4 = PL_predicate("iri_hook", 4, "$iri");
 
+  if ( !ensureClauses(GD->procedures.iri_hook4->definition) )
+    return false;
   if ( !hasClausesDefinition(GD->procedures.iri_hook4->definition) )
   { sysError("IRI scheme handler not yet installed");
     return false;
