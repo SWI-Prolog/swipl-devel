@@ -189,7 +189,7 @@ Right, \const{l} & Go to the next goal of the same clause \\
 \const{d} & Go to a goal, asking for the number \\
 \const{t} & Go to the query \\
 \const{g} & Show the goals that lead here (backtrace) \\
-\const{/} & Find a goal below this one that contains some text \\
+\const{/} & Find a goal below this one that contains some text or matches a pattern (see \secref{ddebug-find}) \\
 \const{m} & Show more goals and answers \\
 \const{s} & Show all calls made by this goal, including failed ones \\
 \const{v} & Go to the proof of an answer \\
@@ -210,6 +210,44 @@ If the program runs in the Epilog terminal, the output has links.  The
 number before a goal goes to this goal, the goal itself opens the source
 where it is called and the verdicts below a question judge the goal.  Use
 Control-click (MacOS: Command-click) to follow a link.
+
+\subsection{Finding goals}
+\label{sec:ddebug-find}
+
+The command \const{/} of ddebug/1 and the field above the goals of gddebug/1
+find goals.  If one types plain text, this finds the goals that contain this
+text when printed.  White space is ignored and, if the text has no upper case
+letters, so is case.  Otherwise the text is a prefix followed by a Prolog term
+that is compared to the goal.  The prefix is one of
+
+\begin{description}
+\definition{\const{=}}{Find goals that unify with the term.}
+\definition{\const{==}}{Find goals that are equal to the term.  As the variables
+of the term are not the variables of the goal, this only finds ground goals.}
+\definition{\const{=@=}}{Find goals that are a variant of the term, i.e., that
+have variables at the same places.}
+\end{description}
+
+The module of the goal is ignored unless the term is \arg{Module}:\arg{Goal}.
+In that case \arg{Module} is the module that defines the predicate.  The term
+may be followed by a condition.  For example, this finds calls to member/2 on
+a list that has more than 1,000 elements:
+
+\begin{code}
+= member(_,L), length(L,N), N > 1000
+\end{code}
+
+The condition is called after unifying the term with the goal.  It runs in the
+module of the toplevel.  Only its first solution is used and the goal does not
+match if this solution instantiates the goal.  So, the above does not find
+partial lists.  A condition that raises an error because the goal is not
+sufficiently instantiated or has arguments of the wrong type is false.  Other
+errors, such as an unknown procedure, stop the search and are reported.  Note
+that the goals in the proof of an answer are instantiated by that answer.  Use
+\const{s} to see the goals as they were called.
+
+Text that starts with white space or a longer symbol, such as \const{=:=}, is
+plain text.
 
 \subsection{Browsing in a window}
 \label{sec:ddebug-gui}
@@ -256,8 +294,9 @@ built-in predicates.
 
 Type in the field above the goals or use \const{/} to filter the goals.  This
 highlights the text in the goals that match and also shows the goals that
-called them.  The text
-is compared as the command \const{/} of ddebug/1 does.  Return goes back to
+called them.  The menu left of the field tells how goals are compared and
+inserts the prefix for a pattern.  See \secref{ddebug-find}.  A pattern is used
+after hitting Return.  Return goes back to
 the goals, keeping the filter, and Escape removes it.  Use \textsf{Filter
 below this goal} from the popup menu of a goal to search only the goals below
 it.  Note that we first see the \emph{proof} of an answer, which only holds the

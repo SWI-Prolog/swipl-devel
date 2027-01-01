@@ -7,9 +7,14 @@ Step 3 is done: `gddebug/1`.
 Added to step 3 (2026-12-31):
 
   - **Filter** above the goals, also for a sub-tree.  `dd_filter/4` finds the
-    goals in the thread that is debugged.  The tree combines this with the
-    goals it has seen, because the children of a tabled goal are not part of
-    the recorded data.
+    goals in the thread that is debugged.
+  - **Patterns** (2027-01-01) in the filter and for `/` in `ddebug/1`: a prefix
+    `=`, `==` or `=@=`, a term and optionally a condition.  See `dd_query/3`.
+    The prefix is part of the text, so this works the same in both tools.  A
+    menu left of the field shows and inserts the prefix.  Only the debugged
+    thread can compare goals, as the window only has their text.  So, the
+    descriptions of the goals tell whether they match.  Patterns are used after
+    Return because running half of a condition may be wrong or dangerous.
   - **Goals for key predicates only** (`K`), **tabled goals only** (`T`) and **undefined tabled goals only** (`U`).
     See `dd_outline/4` and [explain.md](explain.md).
   - **Residual program** of an undefined goal, in a PceEmacs buffer in Prolog
