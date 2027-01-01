@@ -1553,6 +1553,22 @@ fix_metapredicate(p_reload *r)
 }
 
 
+/* Set the attributes of a predicate that had no clauses before the reload.
+   This only adds attributes: the predicate may be a hook that is declared
+   in another file. */
+
+static void
+set_new_attributes(p_reload *r)
+{ Definition def = r->predicate;
+
+  set(def, r->flags&(P_ATEND|P_TRANSPARENT));
+  if ( ison(r, P_META) )
+  { setMetapredicateMask(def, r->args);
+    freeCodesDefinition(def, true);
+  }
+}
+
+
 void
 registerReloadModule(SourceFile sf, Module module)
 { GET_LD
@@ -1728,6 +1744,8 @@ end_reconsult_proc(DECL_LD SourceFile sf, Procedure proc, p_reload *r)
     if ( ison(r, P_NO_CLAUSES) )
     { Definition def = proc->definition;
       fix_attributes(sf, def, r);
+    } else
+    { set_new_attributes(r);
     }
   }
   if ( r->args )
