@@ -42,7 +42,7 @@
 :- use_module(library(filesex),
               [directory_file_path/3, delete_directory_and_contents/1]).
 :- use_module(library(debug), [assertion/1, debug/3]).
-:- use_module(library(apply), [maplist/3, maplist/2]).
+:- use_module(library(apply), [maplist/3, maplist/2, foldl/4]).
 :- use_module(library(prolog_code), [pi_head/2]).
 :- use_module(library(lists), [append/3, memberchk/2, member/2]).
 :- use_module(library(prolog_qlfmake), []).
@@ -177,18 +177,46 @@ test(short_read,
     unload_file(Pl),
     read_file_to_codes(Qlf, Bytes, [type(binary)]),
     (   Part == terminator
-    ->  once(append(Prefix, [0'X,_,_,_,_,0,0,0,1], Bytes))
+    ->  append(Prefix, [_], Bytes)
     ;   ( Part == atom -> S = "atom_marker" ; S = "string_marker" ),
         string_codes(S, Match),
         append(Match, _, Tail),
         once(append(Prefix, Tail, Bytes))
     ),
-    setup_call_cleanup(open(Qlf, write, Out, [type(binary)]),
-                       maplist(put_byte(Out), Prefix), close(Out)),
+    write_bytes(Qlf, Prefix),
     setup_call_cleanup(open(Qlf, read, In, [type(binary)]),
                        catch('$qlf_load'(test_qlf:In, _), E, true), close(In)),
     nonvar(E), E = error(qlf_format_error(_,_),_),
     \+ '$source_file_property'(Pl, reloading, true).
+
+% All data after the header is protected by a checksum.
+test(corrupt,
+     [ setup((tmp_file(qlf_corrupt, Base),
+              file_name_extension(Base, pl, Pl),
+              file_name_extension(Base, qlf, Qlf))),
+       cleanup((unload_file(Pl), remove_files([Pl,Qlf])))
+     ]) :-
+    write_source(Pl, ":- module(qlf_corrupt, []).\n\c
+                      p(corrupt_atom).\n\c
+                      q(X) :- p(X), \\+ X = \"corrupt_string\".\n"),
+    qcompile(Pl, [imports([])]),
+    unload_file(Pl),
+    read_file_to_codes(Qlf, Bytes, [type(binary)]),
+    length(Bytes, Len),
+    header_length(Bytes, Start),
+    End is Len-1,
+    forall(( between(Start, End, I),
+             I mod 7 =:= 0
+           ),
+           ( flip_byte(I, Bytes, Corrupt),
+             write_bytes(Qlf, Corrupt),
+             catch('$qlf_sources'(Qlf, _), E1, true),
+             catch(load_files(test_qlf:Qlf, [imports([])]), E2, true),
+             assertion(subsumes_term(error(qlf_format_error(_,_),_), E2)),
+             assertion(( var(E1)
+                       ; subsumes_term(error(qlf_format_error(_,_),_), E1)
+                       ))
+           )).
 
 test(expr,
      [ Found =@= Expected,
@@ -287,6 +315,27 @@ test(many_vars,
     test_qlf_many_vars:many_vars(L),
     length(L, Len).
 
+% Files are written in sections.  Nothing may depend on the order in which
+% the clauses, directives and included files appear.
+test(order,
+     [ Order-Ps == [1,2,4]-[a,b,c,d],
+       setup(order_files(Pl, Inc, Qlf)),
+       cleanup((unload_file(Pl), remove_files([Pl, Inc, Qlf])))
+     ]) :-
+    qcompile(Pl, [imports([])]),
+    unload_file(Pl),
+    retractall(test_qlf:seen(_)),
+    load_files(Qlf, [imports([])]),
+    findall(N, retract(test_qlf:seen(N)), Order),
+    findall(X, test_qlf_order:p(X), Ps),
+    clause(test_qlf_order:p(c), true, Ref),
+    clause_property(Ref, file(Inc)),
+    clause_property(Ref, source(Pl)),
+    clause_property(Ref, line_count(2)),
+    clause(test_qlf_order:p(d), true, Ref2),
+    clause_property(Ref2, file(Pl)),
+    clause_property(Ref2, line_count(8)).
+
 % An aux clause compiled while expanding M:Goal is defined in M
 test(expansion_aux,
      [ X == 42,
@@ -384,6 +433,35 @@ qcompile_after_call_file(Pl, Qlf) :-
     file_name_extension(Base, qlf, Qlf),
     write_source(Pl,
                  ':- module(test_qlf_keep, []).\n:- dynamic p/1.\np(a).\np(foo).\np(bar(1)).\np(baz).\n').
+
+%!  order_files(-PlFile, -Included, -QlfFile) is det.
+%
+%   A source with directives between the clauses of a predicate.  The
+%   directives record how many clauses there are.
+
+:- dynamic seen/1.
+
+seen_clauses(M:Name/Arity) :-
+    functor(Head, Name, Arity),
+    predicate_property(M:Head, number_of_clauses(N)),
+    assertz(seen(N)).
+
+order_files(Pl, Inc, Qlf) :-
+    private_dir(Tmp),
+    directory_file_path(Tmp, 'test_qlf_order.pl', Pl),
+    directory_file_path(Tmp, 'test_qlf_order_inc.pl', Inc),
+    file_name_extension(Base, pl, Pl),
+    file_name_extension(Base, qlf, Qlf),
+    write_source(Inc, "% included\np(c).\n"),
+    write_source(Pl, ":- module(test_qlf_order, []).\n\c
+                      :- discontiguous p/1.\n\c
+                      p(a).\n\c
+                      :- test_qlf:seen_clauses(test_qlf_order:p/1).\n\c
+                      p(b).\n\c
+                      :- test_qlf:seen_clauses(test_qlf_order:p/1).\n\c
+                      :- include(test_qlf_order_inc).\n\c
+                      p(d).\n\c
+                      :- test_qlf:seen_clauses(test_qlf_order:p/1).\n").
 
 %!  expansion_aux_file(-PlFile, -QlfFile) is det.
 %
@@ -514,29 +592,6 @@ test(a_dependency_the_hook_declares_is_recorded,
     memberchk(dependency(Dep, Hash), Sources),
     Hash =\= 0,
     '$file_hash'(Dep, Hash).
-
-% Move the last dependency record past the signed 32-bit boundary.
-% Use a sparse hole after the end of the part, not a 2 GiB program.
-test(unsigned_source_mark,
-     [ condition((current_prolog_flag(unix,true), current_prolog_flag(address_bits,64))),
-       setup(compiled_with_dependency(Pl, Qlf, Dep)),
-       cleanup(remove_files([Pl, Qlf, Dep]))
-     ]) :-
-    '$qlf_sources'(Qlf, Original),
-    read_file_to_codes(Qlf, Bytes, [type(binary)]),
-    once(append(Body, [M1,M2,M3,M4,A,B,C,D,0,0,0,2], Bytes)),
-    Offset is (A<<24)+(B<<16)+(C<<8)+D,
-    length(Prefix, Offset),
-    append(Prefix, [0'D|Record], Body),
-    setup_call_cleanup(
-        open(Qlf, write, Out, [type(binary)]),
-        ( maplist(put_byte(Out), Prefix),
-          seek(Out, 0x80000000, bof, 0x80000000),
-          maplist(put_byte(Out), [0'D|Record]),
-          maplist(put_byte(Out), [M1,M2,M3,M4,128,0,0,0,0,0,0,2])
-        ),
-        close(Out)),
-    '$qlf_sources'(Qlf, Original).
 
 test(and_a_change_to_it_needs_a_rebuild,
      [ setup(compiled_with_dependency(Pl, Qlf, Dep)),
@@ -764,6 +819,23 @@ change_vm_signature(Qlf) :-
         maplist(put_byte(Out), Bytes),
         close(Out)).
 
+%!  header_length(+Bytes, -Length) is det.
+%
+%   Length is the number of bytes up to and including the path, i.e.,
+%   the part that is not protected by a checksum.
+
+header_length(Bytes, Length) :-
+    append(_, [0|Rest0], Bytes),
+    !,
+    varint(Rest0, _Version, Rest1),
+    varint(Rest1, _Sig, Rest2),
+    varint(Rest2, PathLen, Rest),
+    foldl([B,V0-S0,V-S]>>(V is V0 + (B/\0x7f)<<S0, S is S0+7),
+          PathLen, 0-0, ZigZag-_),
+    length(Bytes, Total),
+    length(Rest, After),
+    Length is Total-After+ZigZag//2.
+
 varint([H|T], [H], T) :-
     H /\ 0x80 =\= 0,
     !.
@@ -775,6 +847,21 @@ write_source(File, Text) :-
         open(File, write, Out),
         format(Out, '~s', [Text]),
         close(Out)).
+
+write_bytes(File, Bytes) :-
+    setup_call_cleanup(
+        open(File, write, Out, [type(binary)]),
+        maplist(put_byte(Out), Bytes),
+        close(Out)).
+
+%!  flip_byte(+Index, +Bytes0, -Bytes) is det.
+
+flip_byte(I, Bytes0, Bytes) :-
+    length(Prefix, I),
+    append(Prefix, [B0|Rest], Bytes0),
+    !,
+    B is B0 xor 0x10,
+    append(Prefix, [B|Rest], Bytes).
 
 %!  touch(+File, +Reference, +Delay) is det.
 %
