@@ -289,10 +289,8 @@ Each argument is an array (column) of a type that is fixed for the table:
     makes the predicate use clauses.
   - As a column is one array, a cell is found as `base + row*width`, and
     a huge table in a file can be mapped and used as is.
-  - Rows that are added at runtime go to a new *chunk* in memory: the
-    mapped part is never written.  Chunks have the same types, but the
-    width of an integer and the numbering of atoms may differ.  Chunks
-    are also the unit for the generations, see "Updates".
+  - Rows that are added at runtime go to another table, see "Updates": the
+    mapped part is never written.
   - Later: if an argument always is a compound with the same functor and
     atomic arguments, e.g., `date(Y,M,D)`, store it as three columns.
 
@@ -333,48 +331,146 @@ and match Apache Arrow.
     not in the dictionary, only NULL can match.
   - **Indexes** work as now: created when a call needs them, for any
     combination of arguments, but as two arrays of row numbers, which
-    takes 7 ms per million rows.  They hash the *value*, not its
-    encoding, such that one index covers all chunks.  So, indexes in the
-    file are an *optimisation* for short processes.  I propose to write
-    one for the first argument if it is selective and others on request.
-    Each adds about 8 bytes per row.
+    takes 7 ms per million rows.  Each table has its own indexes.  Large
+    tables have one index in the file, see step 6.
   - Atoms in answers are created when needed and remembered for
     the dictionary.
 
 #### Updates
 
-A predicate becomes a sequence of *segments*, each a table or a list of
-normal clauses.  Solutions come from the segments in order.
+*Proposal for step 7, to be reviewed.  This replaces the earlier plan to
+append rows to the table, see "Rejected" below.*
 
-  - **Fact that fits**: `assertz/1` appends a row.  An integer that is
-    too large for the width of the last chunk starts a new chunk.
-  - **Clause that does not fit** (rule, other type): add it to a list of
-    clauses *after* the table.  Next clauses go there too, to preserve
-    the order.  Likewise `asserta/1` adds to a list *before* the table.
-    The table itself is not converted.  Converting everything would make
-    one odd fact added to 10 million cost seconds and gigabytes.
-  - If the list after the table gets as long as the table and its facts
-    fit a table, possibly using other types, start a second table.  This
-    keeps the number of segments logarithmic, while a single odd fact in
-    the beginning does not exclude the predicate from using tables.
-  - **Retract** marks the row as erased.
-  - **Generations**: the logical update view needs the generations at
-    which a row was created and erased.  Storing these takes 16 bytes per
-    row, often more than the row itself.  Instead, a chunk has one
-    `created` generation if its rows were loaded together, and arrays
-    for `created` and `erased` only if needed.  Clause GC removes the
-    arrays if no goal can see the difference and compacts chunks with
-    many erased rows.
-  - **Transactions** administrate changes by clause.  This must be
-    extended to rows.
-  - **Clause references**: a row needs a reference for `clause/3`,
-    `assertz/2`, `erase/1`, etc.  Create a blob holding the table and the
-    row if it is asked for.  Rows must keep their identity while there is
-    such a reference, so these block compaction.
+**A table is a clause.**  The clause list of a predicate may hold a
+*segment*: a special clause that represents a table.  For example:
 
-Converting a table to normal clauses remains the fallback for what we do
-not support (yet).  In the first version, for static predicates only,
-that is any change to the predicate.
+    clause, clause, segment (1M rows), clause, segment (2K rows), clause
+
+The code of this clause is an instruction that enumerates the rows that
+match, as `S_FACTS` does now.  This gives us, without new code:
+
+  - The order of the solutions, `asserta/1`, and rules or facts that do not
+    fit the table.
+  - The logical update view: the segment has the `created` and `erased`
+    generations of a clause, which apply to all its rows.
+  - Removing the table by clause GC.
+
+**New facts are normal clauses.**  `assertz/1` and `asserta/1` do not
+change, nor do asserting in a transaction, events and incremental
+tabling.  A *merge* replaces a run of adjacent clauses by a segment.
+
+**A retracted row gets a clause.**  We can already create the clause for a
+row, for clause references.  `retract/1` and `erase/1` create this clause
+and then work on it as they do now.  The segment has a bitmap of rows that
+have such a clause.  For these rows, visibility is decided by the clause.
+So, transactions, which administrate changes by clause and use
+`clause.tr_erased_no`, work on rows without change.  If no goal can see an
+erased row, clause GC marks the row as dead in a second bitmap and frees
+the clause.  The table itself is never modified and can thus be mapped.
+
+Retracting all rows using `retractall/1` with unbound arguments can erase
+the segment instead, if nobody needs to know about the individual clauses
+(no transaction, events or incremental tabling).
+
+##### Merging
+
+Clause GC merges, normally in the `gc` thread:
+
+  1. Find a run of at least *N* adjacent clauses that fit a table.  The
+     clauses must be committed, not erased, not be involved in the retract
+     of a running transaction, have no clause reference and come from the
+     same file, if any.
+  2. Create the table.  This does not need locks: clauses do not change.
+  3. Lock the predicate and the generation, check that none of the clauses
+     changed, insert the segment after the run using the next generation
+     *M* as `created` and set `erased` of the clauses to *M*.
+
+A goal that started before *M* sees the clauses and a goal that starts
+later sees the segment: this is the same as for any update.  Clause GC
+removes the old clauses when no goal or transaction needs them.  The merge
+must not change the `last_modified_generation` of the predicate.
+
+Also merge adjacent segments of similar size, such that their number is
+logarithmic in the number of facts, and rewrite a segment if more than half
+of its rows are dead.
+
+The difficult case is a goal or transaction that started before *M* and
+retracts one of the old clauses, which is already marked as erased by the
+merge.  Such a clause has a flag (`CL_MERGED`) and retracting it must be
+redirected to the row.  For this, the segment has a table from old clauses
+to rows, which is dropped together with the old clauses.  This applies to:
+
+  - `retract/1` that is retried after the merge.
+  - A transaction that started before the merge, both when it retracts the
+    clause and when it commits a retract.  Two transactions that retract the
+    same fact, one before and one after the merge, must conflict as they do
+    now.
+
+##### Consequences
+
+  - Memory is only saved after merging and the next clause GC.  A program
+    that asserts 10M facts temporarily needs the clauses (144 bytes for
+    `d(Int,Atom,Int)`) of what is not yet merged.
+  - Predicates that change all the time, such as queues and counters, should
+    not be merged.  They typically do not reach *N*.  Otherwise, only merge
+    clauses that already survived a clause GC.
+  - A clause reference, e.g., from `assertz/2`, prevents merging the clause.
+    A program that keeps all references does not use tables.  It could
+    be supported later by using the clause as the clause of the row.
+  - Code that walks the clause list must handle a segment: `clause/2`,
+    `nth_clause/3`, `retract/1`, counting, indexing, saving, destroying and
+    checking.  The fallback is, as for static code, to convert the table to
+    clauses.
+  - A segment matches any key in a clause index.  Each segment has its own
+    indexes.  A call is deterministic if the last row matches and no later
+    clause does.
+  - Thread-local predicates do not use tables.
+
+##### Rejected: append rows to the table
+
+`assertz/1` could add a row and avoid the clause.  This requires:
+
+  - Generations for each new row.  We cannot use the number of rows at some
+    generation, because the order of the clauses and the order of their
+    generations may differ if multiple threads assert: these are decided
+    under different locks.
+  - A new implementation for transactions, events and incremental tabling.
+  - New chunks if a value does not fit the type or width of a column.  A
+    merge knows all values.
+
+It saves (part of) the 220-285 ns for `assertz/1` and the temporary memory.
+If that matters, it can be added later as bulk loading.
+
+##### Steps
+
+  - **7a** Segments in the clause list, created when loading dynamic facts
+    from a .qlf file.  Calls, `clause/2` and retract, including in
+    transactions.  Anything else converts to clauses.  This is useful by
+    itself, and shows whether the idea works.
+  - **7b** Merging clauses into segments.
+  - **7c** Merging segments, dead rows and `retractall/1`.
+  - Possibly: use the same representation for static predicates, replacing
+    the hidden predicate.  Then multifile predicates can use tables as well.
+
+Each step is tested using *N* = 0, merging as soon as possible and by
+comparing random updates from concurrent threads and transactions with the
+same program that does not use tables.
+
+##### Baseline
+
+Dynamic facts as clauses, `d(Int,Atom,Int)`, 1M facts.  Times include 30-45
+ns for the loop:
+
+| Operation | Time |
+|---|---|
+| `assertz/1` | 217-285 ns |
+| Call on first argument | 168 ns |
+| Enumerate | 28 ns |
+| `clause/3` | 148 ns |
+| `retract/1` on first argument | 389-407 ns |
+| `assertz/1` in a transaction | 330 ns |
+| `retract/1` in a transaction | 717 ns |
+| Memory | 144 bytes per fact, without indexes |
 
 #### When to use a table
 
@@ -691,3 +787,8 @@ Open:
 
  1. The default for this flag.  Measurements suggest 8, see step 5.
  2. Provide a Prolog flag to disable all lazy loading, for debugging?
+ 3. Step 7: is a segment in the clause list the right representation and do
+    we merge clauses instead of appending rows?  See "Updates".
+ 4. Step 7: the minimal size of a run to merge.  Probably larger than for
+    static predicates, e.g., 1,000, as merging and retract are not free.
+ 5. Step 7: may a clause reference prevent merging?
