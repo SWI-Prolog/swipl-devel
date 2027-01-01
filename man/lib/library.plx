@@ -74,6 +74,7 @@ documented at all.
 \input{prologjiti}
 \input{prologproof}
 \input{prologproofsearch}
+\input{prologtabledependencies}
 \input{prologtrace}
 \input{prologversions}
 \input{prologxref}

@@ -52,6 +52,7 @@
             print_proof/2,              % +Proof, +Options
                                         % Shared with prolog_proof_search
             negated_goal/2,             % +Goal0, -Goal
+            table_answer/4,             % +Table, -Variant, ?Answer, -Condition
             moded_goal/2,               % +Goal, -General
             combines_answers/1,         % +Goal
             proof_leaf/2,               % +Goal, -Proof

@@ -43,6 +43,7 @@
 #include "pl-gc.h"
 #include "pl-modul.h"
 #include "pl-tabling.h"
+#include "pl-trie.h"
 #include "pl-wam.h"
 #include "pl-wrap.h"
 
@@ -95,6 +96,9 @@ If Search is not [], we also store all calls with all their answers in this
 object, see pl-ddsearch.c.  The state remains the one described above,  so
 it follows backtracking.  In this mode, Size of a node is the index of the
 call in Search.  The index can be reused, so we must check Id.
+
+If Search is a trie we do not create any of the above.  We only add the
+goals for tabled and dynamic predicates to the trie, see collectGoal().
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 enum
@@ -679,7 +683,8 @@ isTrusted(Definition def)
 /* Hazards.  Predicates can be flagged P_HAZARD_* to tell why proving
    a goal that calls them again may not be possible or give a different
    result.  The declared hazards cover anything the predicate calls.  We
-   mark the frame FRP_QUIET to ignore the hazards of its callees.
+   mark the frame FRP_QUIET to ignore the hazards of its callees.  FRP_LEAF
+   is passed to callees the same way.
 
    A predicate that is flagged both `output` and `external` writes to the
    stream that is its first argument:
@@ -689,15 +694,15 @@ isTrusted(Definition def)
      - Writing to other streams is `external`.
 */
 
-#define isQuietCaller(fr) LDFUNC(isQuietCaller, fr)
-static bool
-isQuietCaller(DECL_LD LocalFrame fr)
+#define callerFlags(fr) LDFUNC(callerFlags, fr)
+static uintptr_t
+callerFlags(DECL_LD LocalFrame fr)
 { if ( isoff(fr, FR_LCO) )
   { if ( !(fr=parentFrame(fr)) || isoff(fr, FR_PROOF) )
-      return false;
+      return 0;
   }					/* else still holds old value */
 
-  return !!(fr->proof_info & FRP_QUIET);
+  return fr->proof_info & (FRP_QUIET|FRP_LEAF);
 }
 
 #define callHazards(fr, def) LDFUNC(callHazards, fr, def)
@@ -737,6 +742,116 @@ dd_hazard(DECL_LD uint64_t flag)
 }
 
 
+/* Called instead of recording the call if we only collect goals.  This is
+   used to find the tables and dynamic predicates used by a table, so we
+   collect
+
+     - goals for tabled predicates, unless we call the implementation.
+     - goals for dynamic predicates, except for system and library ones.
+     - tnot/1 and not_exists/1, which tell the goal is used negatively.
+
+   We do not collect goals called by a tabled goal or negation.  Each variant
+   is stored once and calls are not related to each other, so programs that
+   make many calls need little memory.
+
+   Returns `false` with an exception on a stack overflow or if there are more
+   than `max_nodes` goals.
+*/
+
+static inline bool
+isTabledCall(Definition def)
+{ return ( def->tabling && ison(def->tabling, TP_TABLED) &&
+	   isCallWrapper(*def->codes) );
+}
+
+static inline bool
+isTabledNegation(Definition def)
+{ return ( def->module->class == ATOM_system &&
+	   ( def->functor->functor == FUNCTOR_tnot1 ||
+	     def->functor->functor == FUNCTOR_not_exists1 ) );
+}
+
+static inline bool
+isUserDynamic(Definition def)
+{ return ( ison(def, P_DYNAMIC) && !isTrusted(def) &&
+	   !(def->tabling && ison(def->tabling, TP_TABLED)) );
+}
+
+/* Set ddebug.tmp to the qualified goal of the environment or, if `general`
+   is true, to the most general goal for this predicate.
+*/
+
+#define putCalledGoal(def, general) LDFUNC(putCalledGoal, def, general)
+static bool
+putCalledGoal(DECL_LD Definition def, bool general)
+{ size_t arity = def->functor->arity;
+  LocalFrame fr;
+  Word p;
+
+  if ( !ensureStackSpace(3+arity+1, arity) )
+    return false;
+  fr = environment_frame;		/* may be shifted */
+
+  p = gTop;
+  gTop += 3;
+  p[0] = FUNCTOR_colon2;
+  p[1] = ison(def, P_TRANSPARENT) ? contextModule(fr)->name
+				  : def->module->name;
+  if ( arity == 0 )
+  { p[2] = def->functor->name;
+  } else
+  { Word ap = argFrameP(fr, 0);
+    Word a = gTop;
+
+    gTop += arity+1;
+    p[2] = consCompound(a);
+    *a++ = def->functor->functor;
+    for(size_t i=0; i<arity; i++, a++, ap++)
+    { if ( general )
+	setVar(*a);
+      else
+	bArgVar(a, ap);
+    }
+  }
+  *valTermRef(LD->ddebug.tmp) = consCompound(p);
+
+  return true;
+}
+
+#define collectGoal(def, flags) LDFUNC(collectGoal, def, flags)
+static bool
+collectGoal(DECL_LD Definition def, uintptr_t flags)
+{ trie *goals = LD->ddebug.goals;
+  bool leaf = isTabledCall(def) || isTabledNegation(def);
+  trie_node *node;
+  int rc;
+
+  setProofFrame(environment_frame, flags|(leaf ? FRP_LEAF : 0));
+  if ( (flags&FRP_LEAF) || !(leaf || isUserDynamic(def)) )
+    return true;
+
+  if ( !putCalledGoal(def, false) )
+    return false;
+  rc = trie_lookup(goals, NULL, &node, valTermRef(LD->ddebug.tmp), true, NULL);
+  if ( rc == TRIE_LOOKUP_CYCLIC )
+  { if ( !putCalledGoal(def, true) )
+      return false;
+    rc = trie_lookup(goals, NULL, &node, valTermRef(LD->ddebug.tmp), true,
+		     NULL);
+  }
+  if ( rc == true )
+  { set_trie_value_word(goals, node, ATOM_true);
+    if ( goals->value_count > LD->ddebug.max_nodes )
+      rc = PL_error(NULL, 0, NULL, ERR_RESOURCE, ATOM_max_nodes);
+  } else
+  { rc = trie_error(rc, LD->ddebug.tmp);
+  }
+  setVar(*valTermRef(LD->ddebug.tmp));
+
+  return rc == true;
+}
+
+
 /* Call hook.  The environment is the new frame and lTop is above its
    arguments.  `pc` points after the call instruction.  This may call GC.
    Returns `false` with an exception on a stack overflow.
@@ -763,12 +878,15 @@ dd_call(DECL_LD Code pc)
   depth = open ? nodeDepth(open) : 0;
   if ( isTrusted(def) )
     info |= PRF_TRUSTED;
-  quiet = isQuietCaller(fr) ? FRP_QUIET : 0;
-  if ( unlikely(ison(def, P_HAZARDS)) && !quiet && !LD->ddebug.suspended )
+  quiet = callerFlags(fr);
+  if ( unlikely(ison(def, P_HAZARDS)) && !(quiet&FRP_QUIET) &&
+       !LD->ddebug.suspended )
   { info |= callHazards(fr, def);
     addHazards(open, info&PRF_HAZARDS);
-    quiet = FRP_QUIET;
+    quiet |= FRP_QUIET;
   }
+  if ( LD->ddebug.goals && !LD->ddebug.suspended )
+    return collectGoal(def, quiet);
   if ( LD->ddebug.suspended ||
        (open && ( (nodeInfo(open)&PRF_LEAF) ||
 		  (nodeInfo(open)&info&PRF_TRUSTED) )) )
@@ -991,7 +1109,7 @@ dd_open_query(DECL_LD LocalFrame top)
   uintptr_t quiet = 0;
 
   if ( env && ison(env, FR_PROOF) )
-    quiet = env->proof_info & FRP_QUIET;
+    quiet = env->proof_info & (FRP_QUIET|FRP_LEAF);
   setProofFrame(top, open ? (nodeDepth(open)<<FRP_BITS)|quiet : 0);
 }
 
@@ -1013,6 +1131,10 @@ startRecording(DECL_LD term_t root, int64_t session)
   LD->ddebug.hazards   = valInt(p[RT_HAZARDS]);
   LD->ddebug.search    = p[RT_SEARCH] == ATOM_nil ? NULL
 						  : get_search(p[RT_SEARCH]);
+  LD->ddebug.goals     = p[RT_SEARCH] == ATOM_nil || LD->ddebug.search ?
+				NULL : symbol_trie(p[RT_SEARCH]);
+  if ( LD->ddebug.goals && isoff(LD->ddebug.goals, TRIE_ISMAP) )
+    set(LD->ddebug.goals, TRIE_ISMAP);
   if ( LD->ddebug.search && LD->ddebug.search->shed_at )
     LD->ddebug.shed_at = LD->ddebug.search->shed_at;
   LD->ddebug.session   = session;
@@ -1035,6 +1157,7 @@ stopRecording(DECL_LD)
     LD->ddebug.search->shed_at = LD->ddebug.shed_at;
   LD->ddebug.active = false;
   LD->ddebug.search = NULL;
+  LD->ddebug.goals  = NULL;
   freeClauseCache();
   setVar(*valTermRef(LD->ddebug.root));
   updateAlerted(LD);
@@ -1044,7 +1167,7 @@ stopRecording(DECL_LD)
 
 Start recording.  Root is '$proof_root'([],MaxNodes,MaxDepth,Search,0),
 where both limits are small positive integers and Search is created by
-'$search_new'/2 or [].  It is created by the
+'$search_new'/2, [] or a trie to collect the goals called.  It is created by the
 caller, such that it is still valid after backtracking to this predicate.
 Stops recording if the recorded goal fails or raises.
 */

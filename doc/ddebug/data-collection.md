@@ -233,6 +233,26 @@ answer A, run A instead of the original call:
     delay.  This deserves its own message, as no question about the
     intended meaning can find it.
 
+## Collecting goals only
+
+To find which tables and dynamic predicates a table depends on we run its
+clauses again and only need the goals that are called.  Search mode is not
+suitable: it copies all calls and answers and if these exceed the budget,
+goals that are only called deep in the program are missing.  If the
+`Search` argument of the root is a trie, `dd_call()` creates no nodes.  It
+adds the variants of these goals to the trie:
+
+  - Goals for tabled predicates, unless the implementation is called.
+  - Goals for dynamic predicates, except for system and library ones.
+  - `tnot/1` and `not_exists/1`, which tell that the goal is negated.
+
+What is called by a tabled goal or negation is not collected.  Frames pass
+this to the frames they call using `FRP_LEAF`.  This is used by
+`library(prolog_table_dependencies)`.  Finding the 5,419 dependencies
+between the 243 tables for `californiawine(_)` of `wine.P` (OpenRuleBench)
+takes 2.3 sec; creating the tables takes 2.5 sec.  Using search mode, this
+takes 16 sec and misses some of them.
+
 ## Scale: budget and expansion
 
   - **Budget in nodes** (`max_nodes(N)`, default 100,000), not a depth.

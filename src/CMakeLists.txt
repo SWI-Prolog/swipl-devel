@@ -200,7 +200,8 @@ if(MULTI_THREADED)
        rwlocks.pl)
 endif()
 list(APPEND SWIPL_DATA_library prolog_proof.pl prolog_proof_search.pl
-     prolog_diagnose.pl prolog_ddebug_session.pl prolog_ddebug.pl)
+     prolog_diagnose.pl prolog_ddebug_session.pl prolog_ddebug.pl
+     prolog_table_dependencies.pl)
 if(O_PROFILE)
   list(APPEND SWIPL_DATA_library prolog_profile.pl)
 endif()

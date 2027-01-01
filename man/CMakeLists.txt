@@ -204,7 +204,8 @@ libsdoc(apply dicts error url pairs option optparse ordsets aggregate
         increval prolog_debug prolog_trace rbtrees statistics heaps fastrw gensym
         www_browser macros prolog_versions prolog_coverage exceptions
 	tableutil shell prolog_auto_table prolog_call_cycles
-	prolog_ddebug prolog_diagnose prolog_proof prolog_proof_search)
+	prolog_ddebug prolog_diagnose prolog_proof prolog_proof_search
+	prolog_table_dependencies)
 if(MULTI_THREADED)
   libsdoc(thread_pool thread rwlocks threadutil)
 endif()

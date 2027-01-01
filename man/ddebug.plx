@@ -419,6 +419,10 @@ Record how an answer was proved.  See record_proof/3 and
 Record all calls and answers.  See record_search/3 and
 \secref{prologproofsearch}.
 
+    \definition{\pllib{prolog_table_dependencies}}
+Find which tables depend on which other tables.  See table_dependencies/3 and
+\secref{prologtabledependencies}.
+
     \definition{\pllib{prolog_diagnose}}
 Uniform access to the above and finding bugs without a user, where another
 program tells what is correct.  See dd_diagnose/4 and

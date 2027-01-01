@@ -1068,6 +1068,7 @@ struct PL_local_data
     size_t	shed_at;		/* Prune if we have more nodes */
     size_t	max_depth;		/* Do not record deeper calls */
     struct dd_search *search;		/* Also record all calls and answers */
+    struct trie	*goals;			/* Only collect the goals called */
     term_t	tmp;			/* Term to be recorded */
     struct dd_clause_cache *clauses;	/* Clause --> clause reference */
   } ddebug;

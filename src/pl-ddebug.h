@@ -44,7 +44,8 @@
 
 #define FRP_RECORDED	0x1		/* The frame has its own open call */
 #define FRP_QUIET	0x2		/* Ignore hazards of what we call */
-#define FRP_BITS	2
+#define FRP_LEAF	0x4		/* Do not collect the goals we call */
+#define FRP_BITS	3
 
 /* Flag of a recorded call.  The others are private to pl-ddebug.c */
 #define PRF_CUT		0x4		/* Children were not kept */
