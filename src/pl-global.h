@@ -1020,7 +1020,7 @@ struct PL_local_data
   } thread;
 #endif
 
-  struct
+  struct tr_state
   { gen_t	      gen_start;	/* Global start generation */
     gen_t	      gen_base;		/* Local  start generation */
     gen_t	      gen_max;		/* Transaction max gen */
@@ -1033,6 +1033,7 @@ struct PL_local_data
     term_t	      id;		/* Default the goal */
     struct tr_stack  *stack;		/* Nested transaction stack */
     unsigned int      flags;		/*  */
+    struct tr_state  *suspended;	/* Suspended for loading a file */
   } transaction;
 
 #ifdef O_LOCALE

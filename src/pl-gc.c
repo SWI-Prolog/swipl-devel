@@ -48,6 +48,7 @@
 #include "pl-util.h"
 #include "pl-attvar.h"
 #include "pl-proc.h"
+#include "pl-transaction.h"
 #include "pl-funct.h"
 #include "pl-setup.h"
 #include "pl-bag.h"
@@ -6823,16 +6824,21 @@ markPredicatesInEnvironments(PL_local_data_t *ld, void *ctx)
   if ( !ld->magic )
     return;				/* thread is exiting; see */
 					/* freePrologThread() */
-  if ( ld->transaction.gen_start )
-  { Buffer tr_starts = ctx;
+  tmp_buffer starts;
+  initBuffer(&starts);
+  transaction_access_gens(ld, (Buffer)&starts, ctx);
+  if ( !isEmptyBuffer(&starts) )
+  { gen_t *top = topBuffer(&starts, gen_t);
 
     FOR_TABLE(GD->procedures.dirty, n, v)
-    { DirtyDefInfo ddi = val2ptr(v);
+    { Definition def = key2ptr(n);
+      DirtyDefInfo ddi = val2ptr(v);
 
-      ddi_add_access_gen(ddi, ld->transaction.gen_start);
+      for(gen_t *g = baseBuffer(&starts, gen_t); g < top; g++)
+	ddi_add_access_gen(ddi, transaction_view(def, *g));
     }
-    addBuffer(tr_starts, ld->transaction.generation, gen_t);
   }
+  discardBuffer(&starts);
 
   lbase = (Word)ld->stacks.local.base;
   lend  = (Word)ld->stacks.local.top;		/* see (*) */

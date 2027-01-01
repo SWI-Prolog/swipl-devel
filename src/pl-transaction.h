@@ -50,6 +50,7 @@
 #define	transaction_retract_clause(clause)		LDFUNC(transaction_retract_clause, clause)
 #define	transaction_assert_clause(clause, where)	LDFUNC(transaction_assert_clause, clause, where)
 #define	transaction_visible_clause(cl, gen)		LDFUNC(transaction_visible_clause, cl, gen)
+#define	transaction_start(_)				LDFUNC(transaction_start, _)
 #define	transaction_changed_source(sf)			LDFUNC(transaction_changed_source, sf)
 #define	transaction_last_modified_predicate(def)	LDFUNC(transaction_last_modified_predicate, def)
 #endif /*USE_LD_MACROS*/
@@ -59,11 +60,15 @@
 int	transaction_retract_clause(Clause clause);
 int	transaction_assert_clause(Clause clause, ClauseRef where);
 int	transaction_visible_clause(Clause cl, gen_t gen);
+gen_t	transaction_start(void);
 void	transaction_changed_source(SourceFile sf);
 gen_t	transaction_last_modified_predicate(Definition def);
 void	transaction_set_last_modified(Definition def,
 				      gen_t gen, int flags);
 
 #undef LDFUNC_DECLARATIONS
+
+void	transaction_access_gens(PL_local_data_t *ld, Buffer starts,
+				Buffer gens);
 
 #endif /*_PL_TRANSACTION_H*/

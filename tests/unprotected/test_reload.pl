@@ -326,18 +326,6 @@ test(rollback_outdated_nested, [X-Y] == [true-false]) :-
     '$source_file_property'(File, outdated, X),
     transaction(transaction(reload(snapshot_reload, 3))),
     '$source_file_property'(File, outdated, Y).
-test(rollback_first_load,
-     [ setup(( tmp_file_stream(File, Out, [extension(pl)]),
-               format(Out, ':- dynamic rb_fact/1.~nrb_fact(1).~n', []),
-               close(Out) )),
-       cleanup(( unload_file(File), delete_file(File) )),
-       [X0,X1] == [[],[1]]
-     ]) :-
-    Load = load_files(test_rollback:File, [if(changed), silent(true)]),
-    snapshot(Load),
-    findall(X, test_rollback:rb_fact(X), X0),
-    Load,
-    findall(X, test_rollback:rb_fact(X), X1).
 test(snapshot_reload_isolation, [condition(current_prolog_flag(threads,true))]) :-
     reload(snapshot_reload, 1),
     snapshot((reload(snapshot_reload, 3),

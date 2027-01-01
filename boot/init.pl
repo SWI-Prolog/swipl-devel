@@ -2942,9 +2942,28 @@ load_files(Module:Files, Options) :-
 
 %!  '$qdo_load_file'(+Spec, +FullFile, +ContextModule, +Options) is det.
 %
-%   Switch to qcompile mode if requested by the option '$qlf'(+Out)
+%   Load a file.  If this is the first time we load this file, the load
+%   and its initialization goals are not part of the current transaction
+%   and the resulting dynamic predicates are visible to all (running)
+%   transactions. Reloading a file is subject to the transaction.
 
 '$qdo_load_file'(File, FullFile, Module, Options) :-
+    '$first_load'(FullFile, Generation),
+    !,
+    (   current_transaction(_)
+    ->  '$suspend_transaction'(
+            '$qdo_load_file1'(File, FullFile, Module, Options))
+    ;   '$qdo_load_file1'(File, FullFile, Module, Options)
+    ),
+    '$source_loaded'(FullFile, Generation).
+'$qdo_load_file'(File, FullFile, Module, Options) :-
+    '$qdo_load_file1'(File, FullFile, Module, Options).
+
+%!  '$qdo_load_file1'(+Spec, +FullFile, +ContextModule, +Options) is det.
+%
+%   Switch to qcompile mode if requested by the option '$qlf'(+Out)
+
+'$qdo_load_file1'(File, FullFile, Module, Options) :-
     '$qdo_load_file2'(File, FullFile, Module, Action, Options),
     '$register_resource_file'(FullFile),
     '$run_initialization'(FullFile, Action, Options).

@@ -4308,7 +4308,7 @@ localClauseGC(DECL_LD)
   size_t left = 0, live = 0;
   bool rc = true;
 
-  if ( LD->transaction.generation || LD->clauses.local.active )
+  if ( transaction_start() || LD->clauses.local.active )
   { postponeLocalClauseGC();
     return 0;
   }

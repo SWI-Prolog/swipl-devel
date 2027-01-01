@@ -994,7 +994,7 @@ free_update_entries(tbl_update *entries, size_t size)
 #define subscribe_in_transaction(_) LDFUNC(subscribe_in_transaction, _)
 static void
 subscribe_in_transaction(DECL_LD)
-{ gen_t start = LD->transaction.gen_start;
+{ gen_t start = transaction_start();
   uint64_t seq = ULOG.head;
 
   while( seq > ULOG.tail &&
@@ -1024,7 +1024,7 @@ update_log_subscribe(DECL_LD)
     ULOG.subscribers++;
     LD->tabling.update_log.cursor = ULOG.head;
     LD->tabling.update_log.subscribed = true;
-    if ( LD->transaction.generation )
+    if ( transaction_start() )
       subscribe_in_transaction();
     PL_UNLOCK(L_GENERATION);
   }
@@ -1101,13 +1101,16 @@ retry:
 
 
 /* The generation of the database we see: inside a transaction the
- * database at the start of the transaction.
+ * database at the start of the transaction.  This includes suspended
+ * transactions as they still need later updates when they end.
  */
 
 #define visible_generation(_) LDFUNC(visible_generation, _)
 static inline gen_t
 visible_generation(DECL_LD)
-{ return LD->transaction.generation ? LD->transaction.gen_start : GEN_MAX;
+{ gen_t start = transaction_start();
+
+  return start ? start : GEN_MAX;
 }
 
 /* True if we can see some updates that are lost from the log.  The

@@ -81,6 +81,23 @@ A clause is visible iff
     latter is the case if `clause.tr_erased_no > 0`, the clause is in
     our LD->transaction.clauses table at a generation smaller than the
     current.
+
+Loading files
+
+Loading a file for the first time is not part of a transaction. If it
+were, rolling back would discard the clauses for dynamic predicates,
+while the file remains loaded.  So,
+
+  - '$suspend_transaction'/1 runs the load outside the transaction.
+  - After the load, '$source_loaded'/2 sets def->loaded for the dynamic
+    predicates created by the load.  A transaction that started before
+    this generation sees the predicate as of def->loaded instead of its
+    start generation.  See transaction_view().
+
+A transaction may be started while loading.  As the clauses of the
+suspended transaction must remain invisible, it uses other generations:
+the first transaction uses the lower half of the segment of the thread,
+the next half of the remainder, etc.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 
@@ -254,8 +271,10 @@ transaction_assert_clause(DECL_LD Clause clause, ClauseRef where)
 
 int
 transaction_visible_clause(DECL_LD Clause cl, gen_t gen)
-{ if ( cl->generation.created <= LD->transaction.gen_start &&
-       cl->generation.erased   > LD->transaction.gen_start )
+{ gen_t start = transaction_view(cl->predicate, LD->transaction.gen_start);
+
+  if ( cl->generation.created <= start &&
+       cl->generation.erased   > start )
   { if ( cl->tr_erased_no )
     { tr_stack s = { .clauses = LD->transaction.clauses,
                      .parent  = LD->transaction.stack
@@ -777,6 +796,83 @@ setTransactionStart(DECL_LD)
  * recorded as part of the transaction.
  */
 
+/* Suspended transactions.  These are linked from LD->transaction.suspended
+ * and live on the C-stack.  Clause GC may run in another thread and
+ * accesses the list.  Therefore we change the list and the current
+ * transaction holding L_GENERATION.
+ */
+
+#define MAX_SUSPENDED 16
+
+#define suspended_transactions(_) LDFUNC(suspended_transactions, _)
+static int
+suspended_transactions(DECL_LD)
+{ int count = 0;
+
+  for(struct tr_state *s = LD->transaction.suspended; s; s = s->suspended)
+    count++;
+
+  return count;
+}
+
+/* Start of the oldest active or suspended transaction or 0 */
+
+gen_t
+transaction_start(DECL_LD)
+{ gen_t start = LD->transaction.generation ? LD->transaction.gen_start : 0;
+
+  for(struct tr_state *s = LD->transaction.suspended; s; s = s->suspended)
+    start = s->gen_start;
+
+  return start;
+}
+
+/* Add the start and current generation of all transactions of ld */
+
+void
+transaction_access_gens(PL_local_data_t *ld, Buffer starts, Buffer gens)
+{ PL_LOCK(L_GENERATION);
+  for(struct tr_state *s = &ld->transaction; s; s = s->suspended)
+  { if ( s->gen_start )
+    { addBuffer(starts, s->gen_start, gen_t);
+      addBuffer(gens, s->generation, gen_t);
+    }
+  }
+  PL_UNLOCK(L_GENERATION);
+}
+
+/** '$suspend_transaction'(:Goal) is semidet.
+ *
+ * Run Goal as once/1 outside the current transaction.  Used for loading
+ * files.  If we have too many suspended transactions, Goal simply runs
+ * in the transaction.
+ */
+
+static
+PRED_IMPL("$suspend_transaction", 1, suspend_transaction, PL_FA_TRANSPARENT)
+{ PRED_LD
+
+  if ( !LD->transaction.generation ||
+       suspended_transactions() >= MAX_SUSPENDED )
+    return callProlog(NULL, A1, PL_Q_PASS_EXCEPTION, NULL);
+
+  struct tr_state saved = LD->transaction;
+
+  PL_LOCK(L_GENERATION);
+  memset(&LD->transaction, 0, sizeof(LD->transaction));
+  LD->transaction.gen_base  = GEN_INFINITE;
+  LD->transaction.suspended = &saved;
+  PL_UNLOCK(L_GENERATION);
+
+  int rc = callProlog(NULL, A1, PL_Q_PASS_EXCEPTION, NULL);
+
+  PL_LOCK(L_GENERATION);
+  LD->transaction = saved;
+  PL_UNLOCK(L_GENERATION);
+
+  return rc;
+}
+
 #define transaction(goal, constraint, lock, flags) LDFUNC(transaction, goal, constraint, lock, flags)
 static int
 transaction(DECL_LD term_t goal, term_t constraint, term_t lock, int flags)
@@ -876,8 +972,11 @@ transaction(DECL_LD term_t goal, term_t constraint, term_t lock, int flags)
     initBuffer(&shared);
 
     setTransactionStart();
-    LD->transaction.gen_base   = GEN_TRANSACTION_BASE + tid*GEN_TRANSACTION_SIZE;
-    LD->transaction.gen_max    = LD->transaction.gen_base+GEN_TRANSACTION_SIZE-6;
+    int depth = suspended_transactions();	/* see "Loading files" */
+    LD->transaction.gen_base   = GEN_TRANSACTION_BASE + tid*GEN_TRANSACTION_SIZE +
+      (GEN_TRANSACTION_SIZE - (GEN_TRANSACTION_SIZE>>depth));
+    LD->transaction.gen_max    = LD->transaction.gen_base +
+      (GEN_TRANSACTION_SIZE>>(depth+1)) - 6;
     LD->transaction.generation = LD->transaction.gen_base;
     LD->transaction.id         = goal;
     LD->transaction.flags      = flags;
@@ -1109,6 +1208,7 @@ BeginPredDefs(transaction)
   PRED_DEF("$transaction",        2, transaction,         META)
   PRED_DEF("$transaction",        3, transaction,         META)
   PRED_DEF("$snapshot",           1, snapshot,            META)
+  PRED_DEF("$suspend_transaction", 1, suspend_transaction, META)
   PRED_DEF("current_transaction", 1, current_transaction, NDET|META)
   PRED_DEF("transaction_updates", 1, transaction_updates, 0)
 #ifdef O_DEBUG

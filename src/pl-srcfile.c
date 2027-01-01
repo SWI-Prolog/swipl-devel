@@ -2099,6 +2099,114 @@ PRED_IMPL("$start_consult", 2, start_consult, 0)
 }
 
 
+/** '$first_load'(+File, -Start) is semidet.
+ *
+ * True if loading File is not a reconsult.  Start is the current
+ * generation.
+ */
+
+static
+PRED_IMPL("$first_load", 2, first_load, 0)
+{ PRED_LD
+  atom_t name;
+  SourceFile sf;
+  bool first = true;
+
+  if ( !PL_get_atom_ex(A1, &name) )
+    return false;
+  if ( (sf = lookupSourceFile(name, false)) )
+  { first = ( sf->count == 0 ||		/* or unloaded */
+	      (!sf->procedures && !sf->modules) );
+    releaseSourceFile(sf);
+  }
+
+  return first && PL_unify_int64(A2, global_generation());
+}
+
+
+/* Set def->loaded if proc is a transactional predicate that has been
+   created by the load that started at `start`.  If it had clauses at that
+   time, it existed before and the normal transaction isolation applies. */
+
+#define set_loaded_procedure(proc, start, now) \
+	LDFUNC(set_loaded_procedure, proc, start, now)
+static void
+set_loaded_procedure(DECL_LD Procedure proc, gen_t start, gen_t now)
+{ Definition def = proc->definition;
+  bool isnew = true;
+
+  if ( isoff(def, P_TRANSACT) || ison(def, P_FOREIGN|P_THREAD_LOCAL) )
+    return;
+
+  acquire_def(def);
+  for(ClauseRef c=def->impl.clauses.first_clause; c; c=c->next)
+  { Clause cl = c->value.clause;
+
+    if ( GLOBALLY_VISIBLE_CLAUSE(cl, start) )
+    { isnew = false;
+      break;
+    }
+  }
+  release_def(def);
+
+  if ( isnew )
+    STORE_RELEASE(def->loaded, now);
+}
+
+/** '$source_loaded'(+File, +Start) is det.
+ *
+ * Called after File was loaded for the first time, including running
+ * its initialization goals.  Makes transactions that are already active
+ * see the dynamic predicates of File.  See pl-transaction.c.
+ */
+
+static
+PRED_IMPL("$source_loaded", 2, source_loaded, 0)
+{ PRED_LD
+  atom_t name;
+  int64_t start;
+  SourceFile sf;
+
+  if ( !PL_get_atom_ex(A1, &name) ||
+       !PL_get_int64_ex(A2, &start) )
+    return false;
+
+  if ( (sf = lookupSourceFile(name, false)) )
+  { gen_t now = global_generation();
+
+    LOCKSRCFILE(sf);
+    for(ListCell cell=sf->procedures; cell; cell=cell->next)
+    { Procedure proc = cell->value;
+      Definition def = proc->definition;
+
+      if ( isoff(def, P_MULTIFILE) || def->module->file == sf )
+	set_loaded_procedure(proc, start, now);
+    }
+    for(ListCell cell=sf->modules; cell; cell=cell->next)
+    { Module m = cell->value;
+      TableEnum e = newTableEnumWP(m->procedures);
+      table_key_t k;
+      table_value_t v;
+
+      while( advanceTableEnum(e, &k, &v) )
+      { Procedure proc = val2ptr(v);
+
+	if ( acquireTableProcedure(m, (functor_t)k, proc) )
+	{ if ( proc->definition->module == m )
+	    set_loaded_procedure(proc, start, now);
+	  releaseProcedureRef(proc);
+	}
+      }
+      freeTableEnum(e);
+    }
+    UNLOCKSRCFILE(sf);
+    releaseSourceFile(sf);
+  }
+
+  return true;
+}
+
+
 bool
 endConsult(DECL_LD SourceFile sf)
 { bool rc;
@@ -2336,6 +2444,8 @@ BeginPredDefs(srcfile)
   PRED_DEF("$unload_file",		1, unload_file,		     0)
   PRED_DEF("$start_consult",		2, start_consult,	     0)
   PRED_DEF("$end_consult",		1, end_consult,		     0)
+  PRED_DEF("$first_load",		2, first_load,		     0)
+  PRED_DEF("$source_loaded",		2, source_loaded,	     0)
   PRED_DEF("$fixup_reconsult",		1, fixup_reconsult,          0)
   PRED_DEF("$set_source_files",		1, set_source_files,	     0)
   PRED_DEF("$flush_predicate",		1, flush_predicate,          0)

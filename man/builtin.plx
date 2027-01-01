@@ -4520,17 +4520,26 @@ update_temperature(Temp) :-
 \end{itemize}
 
 SWI-Prolog transactions only affect the \emph{dynamic} database.
-Loading a file (e.g., due to \jargon{autoloading}) still updates static
-code, module declarations and the record that the file is loaded
-globally. Changes to clauses of dynamic predicates, however, are part
-of the transaction. For example, reloading a file inside snapshot/1
-lets the goal see the replacement dynamic clauses without publishing
-them to other threads. On leaving the snapshot the original clauses
-remain, subject to concurrent updates. A successful transaction/1
-commits the replacements. Rolling back the dynamic clauses does not
-undo the other effects of loading the file. In this case the file is
-considered modified and is loaded again by make/0 or when loaded using
-the load_files/2 option \term{if}{changed}.
+Loading a file for the first time (e.g., due to \jargon{autoloading}) is
+not part of the transaction. While the file is being loaded, including
+running its initialization/1 goals, the transaction is suspended. Thus,
+the loaded code does not see uncommitted changes of the transaction and
+the file is loaded once, regardless of whether the transaction succeeds.
+Transactions that are active when the file is loaded, including those
+of other threads, see the dynamic predicates created by loading the file
+as they are after loading completed.
+
+\emph{Reloading} a file inside a transaction updates static code,
+module declarations and the record that the file is loaded globally.
+Changes to clauses of dynamic predicates, however, are part of the
+transaction. For example, reloading a file inside snapshot/1 lets the
+goal see the replacement dynamic clauses without publishing them to
+other threads. On leaving the snapshot the original clauses remain,
+subject to concurrent updates. A successful transaction/1 commits the
+replacements. Rolling back the dynamic clauses does not undo the other
+effects of reloading the file. In this case the file is considered
+modified and is loaded again by make/0 or when loaded using the
+load_files/2 option \term{if}{changed}.
 
 \begin{description}
     \predicate{transaction}{1}{:Goal}

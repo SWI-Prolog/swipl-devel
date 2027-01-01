@@ -2038,6 +2038,7 @@ struct definition
   struct linger_list  *lingering;	/* Assocated lingering objects */
   gen_t		last_modified;		/* Generation I was last modified */
   gen_t		last_erased;		/* Generation I last erased a clause */
+  gen_t		loaded;			/* Generation my file was first loaded */
   arg_info     *erased_args;		/* Assessments of old goals */
   struct event_list  *events;		/* Forward update events */
   struct table_props *tabling;		/* Extended properties for tabling */

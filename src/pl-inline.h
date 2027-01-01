@@ -760,6 +760,17 @@ register_attvar(DECL_LD Word gp)
   LD->attvar.attvars = gp;
 }
 
+/* The generation at which a transaction that started at `start` sees the
+   global clauses of def.  This is `start`, unless the file that defines
+   def was loaded for the first time after `start`. */
+
+static inline gen_t
+transaction_view(Definition def, gen_t start)
+{ gen_t loaded = LOAD_SEQ_CST(def->loaded);
+
+  return loaded > start ? loaded : start;
+}
+
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 True when clause  is visible at generation.  This notably  needs to be
 critically aligned with committing  or discarding transactions.  These
