@@ -2397,20 +2397,60 @@ used before inspecting or changing the clauses.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 static bool
-canAttachBody(wic_state *state, Definition def, unsigned int flags,
-	      uint32_t count)
+eagerLoading(void)
 { static int eager = -1;
 
   if ( eager < 0 )
     eager = getenv("SWIPL_QLF_EAGER") != NULL;
 
-  return ( !eager && count > 0 &&
+  return eager;
+}
+
+static bool
+canAttachBody(wic_state *state, Definition def, unsigned int flags,
+	      uint32_t count)
+{ return ( !eagerLoading() && count > 0 &&
 	   !(flags&(PRED_DYNAMIC|PRED_MULTIFILE|PRED_MULTI_OWNER|
 		    PRED_BLOBS)) &&
 	   isoff(def, PROC_DEFINED|P_THREAD_LOCAL) &&
 	   !def->impl.any.defined &&
 	   def != PROCEDURE_catch3->definition && /* see I_CALLCATCH */
 	   !(state->currentSource && state->currentSource->reload) );
+}
+
+/* Add the table as a clause to a dynamic predicate.  We do not do so if
+   somebody needs to know about the individual clauses, and only if the
+   predicate has no clauses. */
+
+#define canAddSegment(state, def, flags) \
+	LDFUNC(canAddSegment, state, def, flags)
+#define addSegment(proc, body, ft) LDFUNC(addSegment, proc, body, ft)
+
+static bool
+canAddSegment(DECL_LD const wic_state *state, Definition def,
+	      unsigned int flags)
+{ return ( !eagerLoading() &&
+	   (flags&PRED_DYNAMIC) && ison(def, P_DYNAMIC) &&
+	   !(flags&(PRED_MULTIFILE|PRED_MULTI_OWNER|PRED_BLOBS)) &&
+	   isoff(def, P_MULTIFILE|P_THREAD_LOCAL) &&
+	   !def->impl.any.defined &&
+	   !def->events && !def->tabling &&
+	   !LD->transaction.generation &&
+	   !(state->currentSource && state->currentSource->reload) );
+}
+
+static bool
+addSegment(DECL_LD Procedure proc, const qlf_body *body, FactTable ft)
+{ Clause clause = newSegmentClause(ft);
+
+  ATOMIC_ADD(&proc->definition->module->code_size, clauseMemory(clause));
+  if ( body->owner )
+  { addProcedureSourceFile(body->source, proc);
+    body->owner->current_procedure = proc;
+    body->owner->number_of_clauses += body->count-1;
+  }
+
+  return assertProcedureSource(body->owner, proc, clause) != NULL;
 }
 
 #define attachBody(state, proc, body) LDFUNC(attachBody, state, proc, body)
@@ -2869,6 +2909,9 @@ loadPredicate(DECL_LD wic_state *state, int skip)
     return true;
   if ( body.is_facts )
   { FactTable ft = takeFactTable(state, proc->definition, &body);
+
+    if ( ft && canAddSegment(state, proc->definition, flags) )
+      return addSegment(proc, &body, ft);
 
     rc = ft && factsToClauses(ft, proc, &body, NULL);
     if ( ft )
@@ -4618,7 +4661,7 @@ writeWicClause(wic_state *state, Clause clause)
 static void
 openFactsWic(wic_state *state, Definition def)
 { if ( !state->obfuscate &&
-       isoff(def, P_DYNAMIC|P_MULTIFILE|P_THREAD_LOCAL) &&
+       isoff(def, P_MULTIFILE|P_THREAD_LOCAL) &&
        !needsSupervisorPrefix(def) )
     state->pred.facts = newFactBuilder(def->functor->arity);
 }
@@ -4683,9 +4726,10 @@ saveWicClause(wic_state *state, Clause clause)
 static void
 writeFacts(wic_state *state)
 { FactBuilder fb = state->pred.facts;
+  size_t threshold = ison(state->pred.def, P_DYNAMIC)
+			? GD->facts.dynamic_threshold : GD->facts.threshold;
 
-  if ( factBuilderRows(fb) == 0 ||
-       factBuilderRows(fb) <= GD->facts.threshold )
+  if ( factBuilderRows(fb) == 0 || factBuilderRows(fb) <= threshold )
   { writeFactsAsClauses(state);
   } else
   { tmp_buffer image;

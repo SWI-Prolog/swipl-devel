@@ -1200,6 +1200,7 @@ with one operation, it turns out to be faster as well.
 #define P_FUSED			FLAG64(42) /* Clauses are fused (fuseDefinition()) */
 #define P_QLF_PENDING		FLAG64(50) /* See loadPendingClauses() */
 #define P_FACTS			FLAG64(51) /* Hidden predicate of a fact table */
+#define P_SEGMENTS		FLAG64(52) /* Has CL_SEGMENT clauses */
 
 /* Flags on clauses (unsigned int) */
 
@@ -1217,6 +1218,7 @@ with one operation, it turns out to be faster as well.
 #define CL_HEAD_TERMS		(0x0400) /* Head contains terms used in body */
 #define CL_SHARED_SLOTS		(0x0800) /* Branch-local variables share slots */
 #define CL_DEF_REF		(0x1000) /* Counted in predicate->clause_refs */
+#define CL_SEGMENT		(0x2000) /* Is a fact table, see pl-facts.c */
 #define CL_ARGS_REUSED		(0xffff0000) /* Argument slots holding variables */
 #define CL_ARGS_REUSED_SHIFT	16	 /* see reusedArgsClause() */
 #define MAX_REUSED_ARGS		16

@@ -1862,6 +1862,12 @@ fset_fact_table_threshold(prolog_flag *f, Module m, atom_t k,
 }
 
 static int
+fset_dynamic_fact_table_threshold(prolog_flag *f, Module m, atom_t k,
+				  term_t value, flag_value *v)
+{ return SETRC(size_flag(value, v, &GD->facts.dynamic_threshold));
+}
+
+static int
 fset_qlf_map_threshold(prolog_flag *f, Module m, atom_t k,
 		       term_t value, flag_value *v)
 { return SETRC(size_flag(value, v, &GD->qlf.map_threshold));
@@ -2006,6 +2012,7 @@ static const flag_special special_flags[] =
 #endif
   SET(table_compile_threshold,	  FT_INTEGER),
   SET(fact_table_threshold,	  FT_INTEGER),
+  SET(dynamic_fact_table_threshold, FT_INTEGER),
   SET(qlf_map_threshold,	  FT_INTEGER),
   SET(qlf_verify,		  FT_ATOM),
   SET(table_drop_intermediate,	  FT_INTEGER),
@@ -3255,6 +3262,9 @@ initPrologFlags(void)
   GD->facts.threshold = FACT_TABLE_THRESHOLD;
   setPrologFlag("fact_table_threshold", FT_INTEGER,
 		(intptr_t)GD->facts.threshold);
+  GD->facts.dynamic_threshold = DYNAMIC_FACT_TABLE_THRESHOLD;
+  setPrologFlag("dynamic_fact_table_threshold", FT_INTEGER,
+		(intptr_t)GD->facts.dynamic_threshold);
   GD->qlf.map_threshold = QLF_MAP_THRESHOLD;
   setPrologFlag("qlf_map_threshold", FT_INTEGER,
 		(intptr_t)GD->qlf.map_threshold);

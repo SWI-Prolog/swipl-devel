@@ -1842,6 +1842,12 @@ True if engines are supported.  This is always the case on the
 multi-threaded versions.   Engines may be enabled on single
 threaded versions of SWI-Prolog.
 
+    \prologflagitem{dynamic_fact_table_threshold}{integer}{rw}
+As \prologflag{fact_table_threshold}, but for dynamic predicates.  Clauses
+that are added to the predicate are normal clauses.  Any operation that
+needs the real clauses, including clause/2 and retract/1, transparently
+converts the table to clauses.  Default is 1,000.
+
     \prologflagitem{exit_status}{integer}{r}
 Set by halt/1 to its argument, making the exit status available to
 hooks registered with at_halt/1.

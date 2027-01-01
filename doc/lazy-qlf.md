@@ -338,8 +338,8 @@ and match Apache Arrow.
 
 #### Updates
 
-*Proposal for step 7, to be reviewed.  This replaces the earlier plan to
-append rows to the table, see "Rejected" below.*
+*Design for step 7.  This replaces the earlier plan to append rows to the
+table, see "Rejected" below.*
 
 **A table is a clause.**  The clause list of a predicate may hold a
 *segment*: a special clause that represents a table.  For example:
@@ -443,14 +443,44 @@ If that matters, it can be added later as bulk loading.
 
 ##### Steps
 
-  - **7a** Segments in the clause list, created when loading dynamic facts
-    from a .qlf file.  Calls, `clause/2` and retract, including in
-    transactions.  Anything else converts to clauses.  This is useful by
-    itself, and shows whether the idea works.
+  - **7a-1** *Done*.  Segments in the clause list, created when loading
+    dynamic facts from a .qlf file.  Calling and adding clauses uses the
+    table.  Anything else, including `clause/2` and retract, converts the
+    segment to clauses (`expandSegments()`).
+  - **7a-2** `clause/2`, `nth_clause/3` and retract on rows, including in
+    transactions.
   - **7b** Merging clauses into segments.
   - **7c** Merging segments, dead rows and `retractall/1`.
   - Possibly: use the same representation for static predicates, replacing
     the hidden predicate.  Then multifile predicates can use tables as well.
+
+The segment clause runs in the frame of the predicate (`I_FACTS`,
+`I_FACTS_REDO`), using space after the arguments for its state.  So, there
+is no hidden predicate as for static code.
+
+Replacing a segment by clauses is not an update.  The clauses get the
+generations of the segment and replace it in the list in one step.  Goals
+that are running the segment continue in the table and find the next clause
+through the old segment, which is freed when they are done.  Merging clauses
+can do the same if all clauses are older than any running goal or
+transaction.  This avoids the generation *M* above.
+
+We do not create a segment when loading in a transaction, reloading a file,
+or if the predicate is multifile, tabled (incremental) or has event hooks.
+
+Results for 1M facts `d(Int,Atom,Int)`.  Times include 32 ns for the loop:
+
+| | Table | Clauses |
+|---|---|---|
+| Load | 4.4 ms | 139 ms |
+| Memory, including an index | 18 Mb | 202 Mb |
+| Call on first argument | 90 ns | 210 ns |
+| Same after adding 100,000 clauses | 158 ns | 210 ns |
+| Enumerate | 29 ns | 29 ns |
+| `assertz/1` | 256 ns | 275 ns |
+| First `retract/1` | 117 ms | 0.01 ms |
+
+The last is the time to convert the table and is solved by 7a-2.
 
 Each step is tested using *N* = 0, merging as soon as possible and by
 comparing random updates from concurrent threads and transactions with the
@@ -782,13 +812,12 @@ Jan, 2027-01-01:
  6. The number of clauses before using a table is a flag.  0 is valid.
     The default is probably a low number.
  7. Skip step 4.
+ 8. Step 7: a table for a dynamic predicate is a segment in the clause list
+    and clauses are merged into segments.
+ 9. Step 7: the minimal number of clauses to merge is a flag.
+10. Step 7: a clause reference may prevent merging the clause.
 
 Open:
 
  1. The default for this flag.  Measurements suggest 8, see step 5.
  2. Provide a Prolog flag to disable all lazy loading, for debugging?
- 3. Step 7: is a segment in the clause list the right representation and do
-    we merge clauses instead of appending rows?  See "Updates".
- 4. Step 7: the minimal size of a run to merge.  Probably larger than for
-    static predicates, e.g., 1,000, as merging and retract are not free.
- 5. Step 7: may a clause reference prevent merging?

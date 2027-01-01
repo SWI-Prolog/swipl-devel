@@ -6,7 +6,8 @@
 #
 #   scripts/test-qlf-pending [swipl] [jobs] [threshold]
 #
-# The threshold is the value for the flag fact_table_threshold.  Using 0,
+# The threshold is the value for the flags fact_table_threshold and
+# dynamic_fact_table_threshold.  Using 0,
 # all predicates with facts that fit use a table (see src/pl-facts.c).
 # Tests that examine the clause indexes or supervisor of such facts fail.
 # These are in `expected` below.
@@ -21,7 +22,7 @@ export SDL_VIDEODRIVER=dummy SDL_AUDIO_DRIVER=dummy
 root=$(cd "$(dirname "$0")/.." && pwd)
 swipl=$(realpath "${1:-$root/build/src/swipl}")
 jobs=${2:-8}
-flags=${3:+-Dfact_table_threshold=$3}
+flags=${3:+-Dfact_table_threshold=$3 -Ddynamic_fact_table_threshold=$3}
 dir=$(mktemp -d "${TMPDIR:-/tmp}/qlf-pending.XXXXXX") || exit 1
 trap 'rm -rf "$dir"' EXIT
 

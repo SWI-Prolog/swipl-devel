@@ -56,11 +56,25 @@ bool		factsProperty(Definition def, atom_t key, term_t value);
 size_t		dropPendingClauses(Definition def);
 bool		openedFacts(Definition def);
 
-/* Must be called before inspecting or changing the clauses of def */
+bool		expandSegments(Definition def); /* pl-proc.c */
+
+/* Must be called before adding a clause to def. */
+
+static inline bool
+ensureLoaded(Definition def)
+{ return likely(isoff(def, P_QLF_PENDING)) || loadPendingClauses(def);
+}
+
+/* Must be called before inspecting or changing the clauses of def.  This
+   also replaces fact tables in the clause list (CL_SEGMENT) by clauses.  If
+   the clauses are used at some generation, get the generation before calling
+   this.  Thus, a table that is added later is not visible. */
 
 static inline bool
 ensureClauses(Definition def)
-{ return likely(isoff(def, P_QLF_PENDING)) || loadPendingClauses(def);
+{ return ( likely(isoff(def, P_QLF_PENDING|P_SEGMENTS)) ||
+	   ((isoff(def, P_QLF_PENDING) || loadPendingClauses(def)) &&
+	    (isoff(def, P_SEGMENTS) || expandSegments(def))) );
 }
 
 void		qlfPutStringW(const pl_wchar_t *w, size_t len, IOSTREAM *fd);

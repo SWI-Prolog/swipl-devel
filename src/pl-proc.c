@@ -587,7 +587,7 @@ unpinProcedure(Procedure proc, Module m)
 
   if ( !(LOAD_SEQ_CST(proc->flags)&PROC_PINNED) )
     return;
-  if ( !ensureClauses(def) )
+  if ( !ensureLoaded(def) )
     PL_clear_exception();
 
   LOCKDEF(def);
@@ -1753,7 +1753,7 @@ get_procedure(term_t descr, Procedure *proc, term_t h, int how)
       goto notfound;
     case GP_DEFINE:
       if ( (p = lookupProcedureToDefine(fdef, m)) )
-      { if ( !ensureClauses(p->definition) )
+      { if ( !ensureLoaded(p->definition) )
 	  return false;
 	*proc = p;
 	break;
@@ -1825,7 +1825,7 @@ get_procedure_ref(DECL_LD term_t descr, Procedure *proc, term_t h, int how)
       case GP_DEFINE:
 	if ( !(p = lookupProcedureToDefineRef(fdef, m)) )
 	  goto failed;		/* permission error */
-	if ( !ensureClauses(p->definition) )
+	if ( !ensureLoaded(p->definition) )
 	{ releaseProcedureRef(p);
 	  goto failed;
 	}
@@ -2262,7 +2262,7 @@ acquire_clause(Clause cl)
 void
 release_clause(Clause cl)
 { if ( ATOMIC_DEC(&cl->references) == 0 )
-  { size_t size = sizeofClause(cl->code_size) + SIZEOF_CREF_CLAUSE;
+  { size_t size = clauseMemory(cl);
 
     ATOMIC_SUB(&GD->clauses.erased_size, size);
     ATOMIC_DEC(&GD->clauses.erased);
@@ -2649,6 +2649,8 @@ assertDefinition_(DECL_LD Definition def, Clause clause, ClauseRef where,
     setDynamicDefinition_unlocked(def, true);
   if ( proc && unlikely(!(LOAD_SEQ_CST(proc->flags)&PROC_PINNED)) )
     unvolatileProcedure(proc);
+  if ( unlikely(ison(clause, CL_SEGMENT)) )
+    set(def, P_SEGMENTS);
   acquire_def(def);
   waitIndexFills(def);
   if ( !def->impl.clauses.last_clause )
@@ -2782,6 +2784,144 @@ installClauses(Definition def, Clause *clauses, size_t count, gen_t generation)
     ATOMIC_ADD(&GD->clauses.dirty, count);
   def->impl.clauses.last_clause = last;
   STORE_RELEASE(def->impl.clauses.first_clause, first);
+}
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+expandSegments() replaces the fact tables in the clause list by clauses.
+This is not an update: the clauses get the generations of the segment.
+
+We create the clauses without holding a lock and replace the segment by the
+new list in one step.  Goals that start later find the clauses.  Goals that
+are running the segment or have it in a choice point continue using the
+table.  They find the remaining clauses as the segment is still linked to
+the next clause.  The segment is freed if there are no more such goals.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+/* Find the first segment.  Caller holds the lock. */
+
+static ClauseRef
+findSegment(Definition def, ClauseRef *prevp)
+{ ClauseRef prev = NULL;
+
+  for(ClauseRef c = def->impl.clauses.first_clause; c; prev = c, c = c->next)
+  { if ( ison(c->value.clause, CL_SEGMENT) )
+    { *prevp = prev;
+      return c;
+    }
+  }
+
+  return NULL;
+}
+
+static void
+replaceSegment(Definition def, ClauseRef prev, ClauseRef seg,
+	       Clause *clauses, size_t count)
+{ ClauseRef first = NULL, last = NULL;
+  Clause from = seg->value.clause;
+  size_t memory = 0;
+
+  for(size_t i=0; i<count; i++)
+  { Clause clause = clauses[i];
+    ClauseRef cref;
+    word key;
+
+    if ( ison(def, P_FUSED) )
+      fuseClauseCodes(clause->codes, clause->codes+clause->code_size);
+    argKey(clause->codes, def->impl.clauses.primary_index, &key);
+    cref = newClauseRef(clause, key);
+    clause->generation.created = from->generation.created;
+    clause->generation.erased  = from->generation.erased;
+    memory += clauseMemory(clause);
+    if ( ison(from, CL_ERASED) )
+      set(clause, CL_ERASED);
+    if ( last )
+      last->next = cref;
+    else
+      first = cref;
+    last = cref;
+  }
+  assert(first);			/* a table has rows */
+
+  waitIndexFills(def);
+  last->next = seg->next;
+  if ( prev )
+    STORE_RELEASE(prev->next, first);
+  else
+    STORE_RELEASE(def->impl.clauses.first_clause, first);
+  if ( def->impl.clauses.last_clause == seg )
+    def->impl.clauses.last_clause = last;
+
+  if ( ison(from, CL_ERASED) )
+  { def->impl.clauses.erased_clauses += (unsigned int)count-1;
+    ATOMIC_ADD(&GD->clauses.erased_size, memory);
+    ATOMIC_ADD(&GD->clauses.erased, count);
+  } else
+  { def->impl.clauses.number_of_clauses += (unsigned int)count-1;
+    if ( def->module )
+    { ATOMIC_ADD(&def->module->code_size, memory);
+      ATOMIC_SUB(&def->module->code_size, clauseMemory(from));
+    }
+    if ( ison(def, P_DIRTYREG) )
+      ATOMIC_ADD(&GD->clauses.dirty, count-1);
+  }
+  deleteIndexes(def, &def->impl.clauses, false);
+  linger_segment(def, seg);
+}
+
+bool
+expandSegments(Definition def)
+{ bool rc = true;
+
+  while(rc)
+  { ClauseRef prev, seg;
+    Clause sclause;
+    FactTable ft;
+    Clause *clauses;
+    size_t rows, count;
+    bool replaced = false;
+
+    LOCKDEF(def);
+    if ( !(seg=findSegment(def, &prev)) )
+    { clear(def, P_SEGMENTS);
+      UNLOCKDEF(def);
+      break;
+    }
+    sclause = seg->value.clause;
+    acquire_clause(sclause);
+    UNLOCKDEF(def);
+
+    ft	 = segmentTable(sclause);
+    rows = factTableRows(ft);
+    if ( !(clauses = malloc(rows*sizeof(*clauses))) )
+      outOfCore();
+    for(count=0; count<rows; count++)
+    { if ( !(clauses[count] = convertFact(ft, count)) )
+      { if ( !PL_exception(0) )
+	  PL_warning("Invalid fact table for %s", predicateName(def));
+	rc = false;
+	break;
+      }
+    }
+
+    if ( rc )
+    { LOCKDEF(def);
+      if ( (seg=findSegment(def, &prev)) && seg->value.clause == sclause )
+      { replaceSegment(def, prev, seg, clauses, count);
+	replaced = true;
+      }				/* else another thread did the job */
+      UNLOCKDEF(def);
+    }
+    if ( replaced )
+    { registerDroppedFacts(def);
+    } else
+    { for(size_t i=0; i<count; i++)
+	discardClause(clauses[i]);
+    }
+    free(clauses);
+    release_clause(sclause);
+  }
+
+  return rc;
 }
 
 
@@ -3015,7 +3155,7 @@ removeClausesPredicate(Definition def, size_t sfindex, int fromfile)
 #endif
 	setLastErased(def, update);
 	deleted++;
-	memory += sizeofClause(cl->code_size) + SIZEOF_CREF_CLAUSE;
+	memory += clauseMemory(cl);
 	def->impl.clauses.erased_clauses++;
 	MEMORY_RELEASE();		/* see setLastErased() */
 	def->impl.clauses.number_of_clauses--;
@@ -3075,7 +3215,7 @@ update the global generation.
 bool
 retract_clause(DECL_LD Clause clause, gen_t generation)
 { Definition def = clause->predicate;
-  size_t size = sizeofClause(clause->code_size) + SIZEOF_CREF_CLAUSE;
+  size_t size = clauseMemory(clause);
 
   if ( def && isoff(def, PROC_DEFINED) )	/* may become undefined */
     MCALL_CACHE_INVALIDATE();
@@ -3190,7 +3330,9 @@ countNewClause(Clause c)
 
 void
 unallocClause(Clause c)
-{ if ( ison(c, CL_DEF_REF) )
+{ if ( unlikely(ison(c, CL_SEGMENT)) )
+    freeFactTable(segmentTable(c));
+  if ( ison(c, CL_DEF_REF) )
     releaseDefinitionClause(c->predicate);
   ATOMIC_SUB(&GD->statistics.codes, c->code_size);
   ATOMIC_DEC(&GD->statistics.clauses);
@@ -3435,7 +3577,7 @@ reconsultFinalizePredicate(DECL_LD sf_reload *rl, Definition def, p_reload *r)
 	cl->generation.erased = update;
 	setLastErased(def, update);
 	deleted++;
-	memory += sizeofClause(cl->code_size) + SIZEOF_CREF_CLAUSE;
+	memory += clauseMemory(cl);
 	def->impl.clauses.erased_clauses++;
 	MEMORY_RELEASE();		/* see setLastErased() */
 	def->impl.clauses.number_of_clauses--;
@@ -5484,6 +5626,11 @@ PRED_IMPL("retract", 1, retract,
       { leaveDefinition(def);
 	return false;
       }
+      if ( !ensureClauses(def) )
+      { popPredicateAccess(def);
+	leaveDefinition(def);
+	return false;
+      }
       setGenerationFrameVal(environment_frame, dref->generation);
       cref = firstClause(argv, environment_frame, def, &ctxbuf.chp);
       DEBUG(MSG_CGC_RETRACT,
@@ -5633,6 +5780,10 @@ PRED_IMPL("retractall", 1, retractall, PL_FA_NONDETERMINISTIC|PL_FA_ISO)
     return false;
   }
   releaseProcedureRef(proc);		/* def is now accessed */
+  if ( !ensureClauses(def) )
+  { popPredicateAccess(def);
+    return false;
+  }
 
   argv = valTermRef(thehead);
   deRef(argv);
@@ -5872,7 +6023,7 @@ num_visible_clauses(DECL_LD Definition def, atom_t key, gen_t gen)
       if ( key == ATOM_number_of_rules && ison(cl, UNIT_CLAUSE) )
 	continue;
       if ( visibleClause(cl, gen) )
-	count++;
+	count += clauseFacts(cl);
     }
     release_def(def);
   }
@@ -5900,6 +6051,8 @@ sizeof_predicate(Definition def)
 
       size += sizeofClause(cl->code_size);
       size += SIZEOF_CREF_CLAUSE;
+      if ( ison(cl, CL_SEGMENT) )
+	size += factTableSize(segmentTable(cl));
     }
     release_def(def);
 
@@ -5929,8 +6082,7 @@ sizeof_erased_clauses(Definition def)
   { Clause cl = c->value.clause;
 
     if ( ison(cl, CL_ERASED) )
-    { size += sizeofClause(cl->code_size);
-      size += SIZEOF_CREF_CLAUSE;
+    { size += clauseMemory(cl);
     }
   }
   release_def(def);
@@ -5971,7 +6123,8 @@ get_predicate_attribute(DECL_LD Module module, Procedure proc,
   }
 
   if ( key == ATOM_fact_table )
-    return PL_unify_bool(value, pendingFacts(def));
+    return PL_unify_bool(value, pendingFacts(def) ||
+				!!ison(def, P_SEGMENTS));
   if ( key == ATOM_qlf_pending )
     return PL_unify_bool(value, !!ison(def, P_QLF_PENDING));
 
@@ -6230,6 +6383,9 @@ implicitDynamicProcedure(Procedure proc)
 bool
 setDynamicDefinition(Definition def, bool isdyn)
 { bool rc;
+
+  if ( !isdyn && ison(def, P_SEGMENTS) && !expandSegments(def) )
+    return false;
 
   LOCKDEF(def);
   rc = setDynamicDefinition_unlocked(def, isdyn);

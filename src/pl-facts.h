@@ -55,6 +55,9 @@ void		initFacts(void);
 void		cleanupFacts(void);
 size_t		factTableRows(const FactTable ft);
 size_t		factTableSize(FactTable ft);
+size_t		factImageSize(const FactTable ft);
+Clause		newSegmentClause(FactTable ft);
+void		linger_segment(Definition def, ClauseRef cref);
 int64_t		factTableLine(const FactTable ft, size_t row);
 bool		factClause(FactTable ft, size_t row, Buffer b);
 void		setFactTableSource(FactTable ft, gen_t generation,
@@ -111,6 +114,11 @@ facts_rc	redoFacts(DECL_LD Definition facts, fact_state *state,
 bool		returnFact(DECL_LD Definition facts, const fact_state *state,
 			   size_t row, Word argv);
 size_t		nextFactRow(const fact_state *state);
+#define solveSegment(ft, t0, row, next) \
+	LDFUNC(solveSegment, ft, t0, row, next)
+bool		solveSegment(DECL_LD FactTable ft, term_t t0, size_t row,
+			     size_t *next);
+void		setSegmentRow(fact_state *state, size_t row);
 void	       *factsChoice(fact_state *state);
 Code		factsRedoCode(Definition facts);
 Code		factsForeignRedoCode(Definition facts);
@@ -136,6 +144,36 @@ scannedDefinition(Definition def)
     return owner;
 
   return def;
+}
+
+/* The table of a CL_SEGMENT clause.  See newSegmentClause() */
+
+#define SEGMENT_REDO 2			/* I_FACTS_REDO */
+#define SEGMENT_EXIT 3			/* I_EXITFACT */
+
+static inline FactTable
+segmentTable(const struct clause *clause)
+{ return code2ptr(FactTable, clause->codes[1]);
+}
+
+/* Number of facts for a clause in the clause list */
+
+static inline size_t
+clauseFacts(const struct clause *clause)
+{ return unlikely(ison(clause, CL_SEGMENT))
+		? factTableRows(segmentTable(clause)) : 1;
+}
+
+/* Memory to account for an (erased) clause in the clause list */
+
+static inline size_t
+clauseMemory(const struct clause *clause)
+{ size_t size = sizeofClause(clause->code_size) + SIZEOF_CREF_CLAUSE;
+
+  if ( unlikely(ison(clause, CL_SEGMENT)) )
+    size += factImageSize(segmentTable(clause));
+
+  return size;
 }
 
 #endif /*_PL_FACTS_H*/

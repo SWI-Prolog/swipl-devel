@@ -982,10 +982,12 @@ dropFactTable(Definition def, FactTable ft)
   linger_always(&def->lingering, freeDroppedFactTable, ft);
 }
 
+static void	freeSegmentRef(void *ptr);
+
 bool
 hasDroppedFactTable(Definition def)
 { for(linger_list *l=def->lingering; l; l=l->next)
-  { if ( l->unalloc == freeDroppedFactTable )
+  { if ( l->unalloc == freeDroppedFactTable || l->unalloc == freeSegmentRef )
       return true;
   }
 
@@ -2586,13 +2588,14 @@ facts_rc
 quickRedoFacts(DECL_LD Definition facts, fact_state *state, Word argv)
 { FactTable ft = (FactTable)facts;
   const fact_plan *plan = state->plan;
-  const uint8_t *columns = plan->columns+plan->bound;
+  const uint8_t *columns;
   word values[MAX_DIRECT];
   size_t row = state->next;
   size_t next;
 
-  if ( !plan->simple || !spaceForRow(plan) )
+  if ( !plan || !plan->simple || !spaceForRow(plan) )
     return FACTS_CALL;
+  columns = plan->columns+plan->bound;
   for(size_t i=0; i<plan->unbound; i++)
   { if ( !(values[i]=simpleCell(ft, columns[i], row)) )
       return FACTS_CALL;
@@ -2683,7 +2686,7 @@ redoFacts(DECL_LD Definition facts, fact_state *state, size_t *row)
 { FactTable ft = (FactTable)facts;
 
   *row = state->next;
-  if ( !spaceForRow(state->plan) )
+  if ( !state->plan || !spaceForRow(state->plan) )
     return FACTS_CALL;
   state->next = stateRowAfter(ft, state, *row);
 
@@ -2764,6 +2767,93 @@ returnFact(DECL_LD Definition facts, const fact_state *state, size_t row,
 /* Debugging and system flags are changed on the real predicate */
 
 #define FACTS_SHARED_FLAGS (SPY_ME|TRACE_ME|HIDE_CHILDS|P_LOCKED|P_NOPROFILE)
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Segments: fact tables for dynamic predicates.
+
+A segment is a clause (CL_SEGMENT) in the clause list of a dynamic
+predicate that represents all rows of a table.  Its code is
+
+	I_FACTS <table>
+	I_FACTS_REDO
+	I_EXITFACT
+
+I_FACTS runs in the frame of the predicate.  The state for finding the
+next row (fact_state) is in the frame after the arguments.  This space is
+part of clause->variables, but not of clause->prolog_vars and thus ignored
+by GC.  If there is a next row it leaves a CHP_JUMP choice point that runs
+I_FACTS_REDO.  This choice point is newer than the one that tries the next
+clause.
+
+If the fast functions that are shared with S_FACTS cannot do the job, or we
+are debugging, we use solveSegment().  In this case fact_state.plan is NULL.
+
+Code that needs the clauses must call ensureClauses(), which replaces the
+segment by clauses.  See expandSegments().
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+size_t
+factImageSize(const FactTable ft)
+{ return ft->size;
+}
+
+Clause
+newSegmentClause(FactTable ft)
+{ const size_t ncodes = 4;
+  size_t state = sizeof(fact_state)+ft->arity*sizeof(fact_key);
+  Clause clause = PL_malloc_atomic(sizeofClause(ncodes));
+
+  memset(clause, 0, sizeofClause(0));
+  clause->flags	      = UNIT_CLAUSE|CL_SEGMENT;
+  clause->predicate   = ft->owner;
+  clause->prolog_vars = (clsize_t)ft->arity;
+  clause->variables   = (clsize_t)(ft->arity +
+				   (state+sizeof(word)-1)/sizeof(word));
+  clause->line_no     = (unsigned int)factTableLine(ft, 0);
+  clause->owner_no    = ft->owner_no;
+  clause->source_no   = ft->source_no;
+  clause->code_size   = (clsize_t)ncodes;
+  clause->codes[0]	      = encode(I_FACTS);
+  clause->codes[1]	      = ptr2code(ft);
+  clause->codes[SEGMENT_REDO] = encode(I_FACTS_REDO);
+  clause->codes[SEGMENT_EXIT] = encode(I_EXITFACT);
+  countNewClause(clause);
+
+  return clause;
+}
+
+/* Solve a call on a segment for what is not handled by startFacts() and
+   friends.  The caller created a choice point. */
+
+bool
+solveSegment(DECL_LD FactTable ft, term_t t0, size_t row, size_t *next)
+{ return solveFacts(ft, t0, 0, 0, row == NO_ROW ? FACTS_FIRST : row, next);
+}
+
+void
+setSegmentRow(fact_state *state, size_t row)
+{ state->plan = NULL;
+  state->next = row;
+}
+
+/* A segment that has been replaced by clauses may be in use by goals that
+   started before this.  The caller holds the lock on def and must call
+   registerDroppedFacts() after releasing it. */
+
+static void
+freeSegmentRef(void *ptr)
+{ ClauseRef cref = ptr;
+
+  set(cref->value.clause, CL_ERASED);
+  freeClauseRef(cref);
+}
+
+void
+linger_segment(Definition def, ClauseRef cref)
+{ ATOMIC_ADD(&GD->clauses.erased_size, clauseMemory(cref->value.clause));
+  ATOMIC_INC(&GD->clauses.erased);
+  linger_always(&def->lingering, freeSegmentRef, cref);
+}
 
 Code
 factSupervisor(FactTable ft)

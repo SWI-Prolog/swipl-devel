@@ -6296,7 +6296,7 @@ assert_proc(DECL_LD Procedure proc, Module mhead, Module module,
   Definition def;
   Word h, b;
 
-  if ( !ensureClauses(proc->definition) )
+  if ( !ensureLoaded(proc->definition) )
     return NULL;
 
   if ( flags && !isDefinedProcedure(proc) )
@@ -6811,6 +6811,7 @@ skipArgs(Code PC, ssize_t skip, ssize_t *in_hvoid)
 	}
 	continue;
       case I_EXITFACT:
+      case I_FACTS:
       case I_EXIT:
       case I_ENTER:			/* fix H_VOID, H_VOID, I_ENTER */
       case T_TRIE_GEN2:
@@ -6915,6 +6916,7 @@ argKey(Code PC, size_t skip, word *key)
       case I_EXITCATCH:
       case I_EXITRESET:
       case I_EXITFACT:
+      case I_FACTS:
       case I_EXIT:			/* fact */
       case I_ENTER:			/* fix H_VOID, H_VOID, I_ENTER */
       case T_TRIE_GEN2:
@@ -6998,6 +7000,7 @@ arg1Key(Code PC, word *key)
       case I_EXITCATCH:
       case I_EXITRESET:
       case I_EXITFACT:
+      case I_FACTS:
       case I_EXIT:			/* fact */
       case I_ENTER:			/* fix H_VOID, H_VOID, I_ENTER */
       case I_SSU_CHOICE:
@@ -9095,6 +9098,11 @@ clause(term_t head, term_t body, term_t ref, term_t bindings, int flags,
 	return false;
       }
       releaseProcedureRef(proc);	/* def is now accessed */
+
+      if ( !ensureClauses(def) )	/* added since the above call */
+      { popPredicateAccess(def);
+	return false;
+      }
 
       chp = NULL;
       setGenerationFrameVal(environment_frame, dref->generation);

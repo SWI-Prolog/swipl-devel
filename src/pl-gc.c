@@ -1445,6 +1445,8 @@ clearUninitialisedVarsFrame(LocalFrame fr, Code PC)
 	case S_LIST_FF:
 	case S_FACTS:
 	case S_FACTS_REDO:
+	case I_FACTS:
+	case I_FACTS_REDO:
 	  return;
 
 	case C_JMP:			/* jumps */
@@ -2106,6 +2108,8 @@ walk_and_mark(DECL_LD walk_state *state, Code PC, code end)
 	return PC-1;
       case I_FREDO:
       case S_FACTS_REDO:
+      case I_FACTS:
+      case I_FACTS_REDO:
 	mark_arguments(state->frame);
 	return PC-1;
 

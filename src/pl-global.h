@@ -52,6 +52,9 @@
 #ifndef FACT_TABLE_THRESHOLD		/* set to 0 for testing */
 #define FACT_TABLE_THRESHOLD 8		/* default for the Prolog flag */
 #endif
+#ifndef DYNAMIC_FACT_TABLE_THRESHOLD	/* set to 0 for testing */
+#define DYNAMIC_FACT_TABLE_THRESHOLD 1000 /* default for the Prolog flag */
+#endif
 #ifndef QLF_MAP_THRESHOLD		/* set to 0 for testing */
 #define QLF_MAP_THRESHOLD (1024*1024)	/* default for the Prolog flag */
 #endif
@@ -117,6 +120,7 @@ struct PL_global_data
 
   struct				/* see pl-facts.c */
   { size_t	threshold;		/* flag fact_table_threshold */
+    size_t	dynamic_threshold;	/* dynamic_fact_table_threshold */
     TablePP	tables;			/* hidden predicate --> predicate */
     TablePP	rows;			/* Clause --> fact_row */
   } facts;

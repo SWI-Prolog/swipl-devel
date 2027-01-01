@@ -3469,6 +3469,7 @@ skipToTerm(Clause clause, const iarg_t *position, ssize_t *in_hvoid)
       case I_EXITCATCH:
       case I_EXITRESET:
       case I_EXITFACT:
+      case I_FACTS:
       case I_EXIT:			/* fact */
       case I_ENTER:			/* fix H_VOID, H_VOID, I_ENTER */
 	return pc;
@@ -3521,6 +3522,7 @@ indexableCompound(Code pc)
 	    case I_EXITCATCH:		/* idem for an H_R* last argument */
 	    case I_EXITRESET:
 	    case I_EXITFACT:
+	    case I_FACTS:
 	    case I_EXIT:
 	    case I_ENTER:
 	    case I_SSU_COMMIT:
@@ -4359,7 +4361,7 @@ PRED_IMPL("$candidate_indexes", 3, candidate_indexes, PL_FA_TRANSPARENT)
   int max;
 
   if ( !get_procedure(A1, &proc, 0, GP_RESOLVE|GP_NAMEARITY) ||
-       !ensureClauses(proc->definition) )
+       !ensureLoaded(proc->definition) )
     return false;
   if ( !PL_get_integer_ex(A3, &max) )
     return false;
