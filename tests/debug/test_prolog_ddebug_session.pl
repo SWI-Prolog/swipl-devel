@@ -423,6 +423,13 @@ tb_win_truth(tnot(tb_win(2)), true).
 tb_win_truth(tb_move(1,2),    true).
 tb_win_truth(tb_move(2,1),    false).
 
+so_top :- so_sort([2,1], _), so_sort([2,1], _).
+so_sort([], []).
+so_sort([H|T], L) :- so_sort(T, L0), so_insert(H, L0, L).
+so_insert(X, [], [X]).
+so_insert(X, [H|T], [X,H|T]) :- X =< H.
+so_insert(X, [H|T], [H|R]) :- X > H, so_insert(X, T, R).
+
 tb_proof(Goal, Node) :-
     abolish_all_tables,
     once(record_proof(Goal, Root)),
@@ -432,7 +439,7 @@ tb_proof(Goal, Node) :-
 
 tb_tree(Node, Options, Dict, Goals) :-
     dd_session(Node, [], S),
-    dd_tabled(S, _, Dict, Options),
+    dd_outline(S, _, Dict, Options),
     findall(Path-Parent-Properties,
             ( member(G, Dict.goals),
               _{path:Path, parent:Parent} :< G,
@@ -583,7 +590,7 @@ test(tabled_none_undefined, L-Opened == []-[top]) :-
 test(tabled_once, true) :-              % no table is open twice
     tb_proof(tb_no_win(1), Node),
     dd_session(Node, [], S0),
-    dd_tabled(S0, S, Dict, [open(all)]),
+    dd_outline(S0, S, Dict, [open(all)]),
     findall(P, member(_-P, S.tables), Paths),
     sort(Paths, Set),
     msort(Dict.opened, Opened),
@@ -597,7 +604,7 @@ test(tabled_decisive, L == [ td_ok(a)-[td_bad(a)],
                            ]) :-         % does not open td_known(a)
     tb_proof(td_ok(a), Node),
     dd_session(Node, [], S0),
-    dd_tabled(S0, _, Dict, [open(decisive)]),
+    dd_outline(S0, _, Dict, [open(decisive)]),
     findall(Goal-Below,
             ( member(Path, Dict.opened),
               path_goal(S0, Path, Goal),
@@ -619,14 +626,31 @@ test(tabled_move, L1-L2 == ['2.1','2.1.2.1']-
                            ['2.1','2.1.2.1','2.1.2.1.2.1']) :-
     tb_proof(tb_no_win(1), Node),
     dd_session(Node, [], S0),
-    dd_tabled(S0, S1, _, []),
+    dd_outline(S0, S1, _, []),
     dd_move(path('2.1'), S1, S2),
-    dd_tabled(S2, S3, D1, []),
+    dd_outline(S2, S3, D1, []),
     dd_path(S3, '2.1'),
     dd_move(path('2.1.2.1'), S3, S4),
-    dd_tabled(S4, _, D2, []),
+    dd_outline(S4, _, D2, []),
     findall(P, (member(G,D1.goals),P=G.path), L1),
     findall(P, (member(G,D2.goals),P=G.path), L2).
+test(outline_predicates, L == ['1'-top-[], '2'-top-[]]) :-
+    so_outline([so_sort/2], [], L).
+test(outline_all, L == [ '1'-top-[], '2'-top-[],     % no goals are shared
+                         '1.1'-'1'-[], '2.1'-'2'-[],
+                         '1.1.1'-'1.1'-[], '2.1.1'-'2.1'-[]
+                       ]) :-
+    so_outline([so_sort/2], [open(all)], L).
+test(outline_skip, L == ['1.1.2'-top-[], '1.2'-top-[],
+                         '2.1.2'-top-[], '2.2'-top-[]]) :-
+    so_outline([so_insert/3], [], L).
+
+so_outline(PIs, Options, L) :-
+    context_module(M),
+    findall(M:PI, member(PI, PIs), Selected),
+    tb_proof(so_top, Node),
+    tb_tree(Node, [select(predicates(Selected))|Options], _, L).
+
 test(residual, Clauses == [ (tb_win(1):-tnot(tb_win(2))),
                             (tb_win(2):-tnot(tb_win(1)))
                           ]) :-
