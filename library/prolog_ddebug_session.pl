@@ -1172,14 +1172,36 @@ selected(Node, Options) :-
 selected_by(tabled, Node) =>
     is_tabled(Node).
 selected_by(predicates(PIs), Node) =>
-    dd_goal(Node, M0:Goal),
+    dd_goal(Node, Goal),
+    goal_predicate(Goal, PI),
+    memberchk(PI, PIs).
+
+%   goal_predicate(+Goal, -PI) is semidet.
+%
+%   PI is the predicate Module:Name/Arity, where Module is where it is
+%   defined.
+
+goal_predicate(M0:Goal, PI) :-
     callable(Goal),
     (   predicate_property(M0:Goal, imported_from(M1))
     ->  M = M1
     ;   M = M0
     ),
     functor(Goal, Name, Arity),
-    memberchk(M:Name/Arity, PIs).
+    PI = M:Name/Arity.
+
+%   positive(+Goal, -Positive)
+%
+%   Positive is the goal that is negated by Goal or Goal if this is not a
+%   negation.
+
+positive(M0:Goal0, Positive) :-
+    strip_module(M0:Goal0, M, Goal),
+    (   negation(Goal, _)
+    ->  arg(1, Goal, Goal1),
+        positive(M:Goal1, Positive)
+    ;   Positive = M:Goal
+    ).
 
 is_tabled(Node) :-
     child_description(tabled, -, Node, true, []),
@@ -1280,6 +1302,11 @@ goal_matches(Term, _:Goal) :-
 %       the well-founded semantics.
 %     - tabled
 %       `true` if this is a goal for a tabled predicate.
+%     - predicate
+%       Predicate of the goal as Module:Name/Arity, where Module is where
+%       it is defined.  For a negated goal this is the predicate that is
+%       negated.  Only if the option predicate(true) is given, as this is
+%       a term.
 %     - undefined_count
 %       Number of answers of a call that are undefined.  Not present if
 %       there are none.
@@ -1314,6 +1341,10 @@ goal_matches(Term, _:Goal) :-
 %     - max_children(+Count)
 %       Maximum number of children.  Default is 100.  If there are more,
 %       `child_count` is the number of children.
+%     - predicate(+Boolean)
+%       If `true` (default `false`), add the key `predicate` to the node and
+%       its children.  This option is also processed by dd_filter/4 and
+%       dd_outline/4.
 
 dd_describe(Session, Dict, Options) :-
     dd_current(Session, Node),
@@ -1392,6 +1423,11 @@ child_description(tabled, _, Node, true, _) :-
     Goal = _:Plain,
     callable(Plain),
     \+ \+ predicate_property(Goal, tabled).
+child_description(predicate, _, Node, PI, Options) :-
+    option(predicate(true), Options),
+    dd_goal(Node, Goal),
+    positive(Goal, Positive),
+    goal_predicate(Positive, PI).
 child_description(combined, _, Node, true, _) :-
     dd_kind(Node, proof),
     \+ \+ dd_property(Node, combined).

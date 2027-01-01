@@ -699,6 +699,23 @@ test(describe_failed, Status-Count-Tabled == failed-0-true) :-
     dd_describe(S, Dict, []),
     Status-Count-Tabled = Dict.status-Dict.answer_count-Dict.tabled.
 
+test(describe_predicate, [ Top-PIs == (M:tn_unreachable/2)-[M:tn_reach/2],
+                           Default == false ]) :-
+    tb_proof(tn_unreachable(1,_), Node),
+    dd_session(Node, [], S),
+    dd_describe(S, Dict, [predicate(true)]),
+    Top = Dict.predicate,
+    Top = M:_,
+    findall(PI, ( member(Child, Dict.children),
+                  PI = Child.predicate,
+                  PI = _:tn_reach/2
+                ), PIs),
+    dd_describe(S, Dict0, []),
+    (   get_dict(predicate, Dict0, _)
+    ->  Default = true
+    ;   Default = false
+    ).
+
 test(tnot, Kind-Goal-Count == call-tn_reach(1,3)-0) :-
     tb_proof(tn_unreachable(1,_), Node),
     once(( tb_child(Node, TNot), dd_goal(TNot, _:tnot(_)) )),
