@@ -39,7 +39,7 @@
           [ print_term/2        % +Term, +Options
           ]).
 :- autoload(library(option),
-            [merge_options/3, select_option/3, select_option/4,
+            [meta_options/3, merge_options/3, select_option/3, select_option/4,
              option/2, option/3]).
 :- autoload(library(error), [must_be/2]).
 
@@ -60,8 +60,12 @@ etc.
      terms.
 */
 
+:- meta_predicate
+    print_term(+, :).
+
 :- predicate_options(print_term/2, 2,
-                     [ output(stream),
+                     [ abbreviate(callable),
+                       output(stream),
                        right_margin(integer),
                        left_margin(integer),
                        tab_width(integer),
@@ -125,14 +129,26 @@ etc.
 %             portray(true)
 %           ]
 %       ```
+%       The option portray_goal(:Goal) is also used for terms that are
+%       processed by print_term/2.
+%     - abbreviate(:Goal)
+%       Call call(Goal, Index, Term0, Term) before printing to replace
+%       subterms the user should not see, normally by a term that is
+%       printed by portray_goal(:Goal).  This happens after naming the
+%       variables and removing cycles, so this does not affect the names of
+%       variables.  Index is 0 for the term itself and counts from 1 for
+%       the cycles and constraints that are printed below the term.
 %     - fullstop(Boolean)
 %       If `true` (default `false`), add a full stop (.) to the output.
 %     - nl(Boolean)
 %       If `true` (default `false`), add a newline to the output.
 
-print_term(Term, Options) :-
+print_term(Term, M:Options0) :-
+    meta_options(is_meta, M:Options0, Options),
     combine_options(Options, Options1),
     \+ \+ print_term_2(Term, Options1).
+
+is_meta(abbreviate).
 
 combine_options(Options0, Options) :-
     defaults(Defs0),
@@ -155,7 +171,9 @@ neg(true, false).
 neg(false, true).
 
 print_term_2(Term, Options) :-
-    prepare_term(Term, Template, Cycles, Constraints),
+    prepare_term(Term, Template0, Cycles0, Constraints0),
+    abbreviate(Template0, Cycles0, Constraints0,
+               Template, Cycles, Constraints, Options),
     option(write_options(WrtOpts), Options),
     option(max_depth(MaxDepth), WrtOpts, infinite),
 
@@ -173,6 +191,21 @@ print_term_2(Term, Options) :-
         nl(Out2)
     ;   true
     ).
+
+abbreviate(Template0, Cycles0, Constraints0,
+           Template, Cycles, Constraints, Options) :-
+    option(abbreviate(Goal), Options),
+    !,
+    call(Goal, 0, Template0, Template),
+    abbreviate_extra(Cycles0, 1, I, Goal, Cycles),
+    abbreviate_extra(Constraints0, I, _, Goal, Constraints).
+abbreviate(Template, Cycles, Constraints, Template, Cycles, Constraints, _).
+
+abbreviate_extra([], I, I, _, []).
+abbreviate_extra([H0|T0], I0, I, Goal, [H|T]) :-
+    call(Goal, I0, H0, H),
+    I1 is I0+1,
+    abbreviate_extra(T0, I1, I, Goal, T).
 
 print_extra([], _, _, _) :- !.
 print_extra(List, Context, Comment, Options) :-
@@ -309,7 +342,10 @@ pp(Portray, _Ctx, Options) :-
     option(write_options(WriteOptions), Options),
     option(portray(true), WriteOptions),
     option(output(Out), Options),
-    with_output_to(Out, user:portray(Portray)),
+    (   option(portray_goal(Goal), WriteOptions)
+    ->  with_output_to(Out, call(Goal, Portray, WriteOptions))
+    ;   with_output_to(Out, user:portray(Portray))
+    ),
     !.
 pp(List, Ctx, Options) :-
     List = [_|_],
@@ -583,7 +619,7 @@ pp_list_elements(_, Ctx, Options) :-
     context(Ctx, max_depth, 0),
     !,
     option(output(Out), Options),
-    write(Out, '...').
+    write_ellipsis(Out).
 pp_list_elements([H|T], Ctx0, Options) :-
     dec_depth(Ctx0, Ctx),
     pp(H, Ctx, Options),
@@ -698,10 +734,27 @@ pprint(Out, Term, Ctx, Options) :-
     (   MaxDepth == infinite
     ->  write_term(Out, Term, WriteOptions)
     ;   MaxDepth =< 0
-    ->  format(Out, '...', [])
+    ->  write_ellipsis(Out)
     ;   write_term(Out, Term, [max_depth(MaxDepth)|WriteOptions])
     ).
 
+
+%   As write_term/3, use the Unicode ellipsis if the stream supports this.
+
+write_ellipsis(Out) :-
+    stream_property(Out, encoding(Encoding)),
+    unicode_encoding(Encoding),
+    !,
+    put_char(Out, '\u2026').
+write_ellipsis(Out) :-
+    write(Out, '...').
+
+unicode_encoding(utf8).
+unicode_encoding(utf16be).
+unicode_encoding(utf16le).
+unicode_encoding(unicode_be).
+unicode_encoding(unicode_le).
+unicode_encoding(wchar_t).
 
 		 /*******************************
 		 *    SHARED WITH term_html.pl	*
