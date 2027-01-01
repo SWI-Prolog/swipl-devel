@@ -50,6 +50,7 @@
 test_prolog_ddebug_session :-
     run_tests([ dd_bindings,
                 dd_session,
+                dd_query,
                 dd_tabled,
                 dd_moded,
                 dd_shared_session
@@ -262,10 +263,13 @@ test(filter_search_below, Goals == ['1.s.1'-true]) :-
 test(filter_none, Dict == #{count:0, shown:0, goals:[]}) :-
     session(srt([1,2,3],_), S),
     dd_filter(text("nomatch"), S, Dict, []).
-test(text_matches) :-
-    dd_text_matches("[1,2", "srt([1, 2], X)"),
-    dd_text_matches("srt", "Srt(x)"),
-    \+ dd_text_matches("Srt", "srt(x)").
+test(describe_match, Steps == [2]) :-
+    session(srt([1,2,3],_), S),
+    dd_describe(S, Dict, [match(text("insb("))]),
+    findall(Step, ( member(C, Dict.children),
+                    get_dict(match, C, true),
+                    Step = C.step
+                  ), Steps).
 
 path_matches(Dict, Goals) :-
     findall(Path-Match,
@@ -299,6 +303,93 @@ diagnose(question, S0, S) :-
     diagnose(Next, S1, S).
 
 :- end_tests(dd_session).
+
+:- begin_tests(dd_query).
+
+test(text, T == text("srt(")) :-
+    dd_query("srt(", T, []).
+test(text, Ts == [text(" = x"), text("=.. x"), text("=:="), text("=<")]) :-
+    findall(T, ( member(Text, [" = x", "=.. x", "=:=", "=<"]),
+                 dd_query(Text, T, [])
+               ), Ts).
+test(unify, T =@= match(=, f(X,_,X), user:true)) :-
+    dd_query('=f(X,_,X)', T, [module(user)]).
+test(equal, T == match(==, m:f(x), user:true)) :-
+    dd_query("== m:f(x)", T, [module(user)]).
+test(variant, T =@= match(=@=, f(_), user:true)) :-
+    dd_query("=@= f(_)", T, [module(user)]).
+test(condition, T =@= match(=, f(L), user:(length(L,N), N > 3))) :-
+    dd_query("= f(L), length(L,N), N > 3", T, [module(user)]).
+test(prefix, [C1-R1,C2-R2] == [(=)-"",(=@=)-" f(_)"]) :-
+    dd_query_prefix("=", C1, R1),
+    dd_query_prefix("=@= f(_)", C2, R2).
+test(prefix, fail) :-
+    dd_query_prefix("=:= x", _, _).
+test(no_pattern, error(syntax_error(_))) :-
+    dd_query("= ", _, []).
+test(syntax, error(syntax_error(_))) :-
+    dd_query("= f(", _, []).
+test(pattern, error(type_error(callable, 1))) :-
+    dd_query("= 1", _, []).
+test(condition, error(instantiation_error)) :-
+    dd_query("= f(X), X", _, []).
+
+%   insb/3 is called as insb(3,[],_), insb(2,[3],_) and insb(1,[2,3],_).
+%   As this is the proof, we see the answers.
+
+test(find_unify, Ps == ['1.2','2']) :-
+    found("= insb(_, [_|_], _)", Ps).
+test(find_shared, Ps-None == ['1','1.1','1.1.1']-[]) :-
+    found("= srt(X, X)", Ps),
+    found("= insb(X, [X|_], _)", None).
+test(find_module, Ps == ['1.1.1']) :-
+    found("= test_prolog_ddebug_session:srt([],_)", Ps).
+test(find_other_module, Ps == []) :-
+    found("= no_such_module:srt(_,_)", Ps).
+test(find_any_module, Ps == ['1','1.1','1.1.1']) :-
+    found("= _:srt(_,_)", Ps).
+test(find_strict, Ps == []) :-          % an atom is not a predicate name
+    found("= srt", Ps).
+test(find_equal, Ps-None == ['1.1.1']-[]) :-
+    found("== srt([],[])", Ps),
+    found("== srt([],_)", None).
+test(find_condition, Ps == ['1']) :-
+    found("= srt(L,_), length(L,N), N > 1", Ps).
+test(find_condition_any_goal, Ps == ['1','1.1','1.1.1']) :-
+    found("= G, functor(G, srt, 2)", Ps).
+test(no_bindings, Ps == ['1.1.1']) :-   % every goal starts with a new pattern
+    found("= srt(L,S), L == [], S = []", Ps).
+test(data_error, Ps == ['2.1']) :-      % [] and [_|_] are not numbers
+    found("= G, arg(2, G, X), X =:= 2", Ps).
+test(unknown, error(existence_error(procedure, _))) :-
+    found("= srt(L,_), no_such_predicate(L)", _).
+
+%   Calls have unbound arguments.
+
+test(call_variant, Ps == ['1.1.1']) :-
+    found_call("=@= srt([],_)", Ps).
+test(call_unify, Ps == ['1','1.1','1.1.1']) :-
+    found_call("= srt(_,[_|_])", Ps).
+test(partial_list, Ps == []) :-         % condition may not instantiate
+    found_call("= srt(_,L), length(L,N), N > 1000", Ps).
+
+found(Text, Paths) :-
+    session(srt([1,2,3],_), S),
+    found_in(Text, S, Paths).
+
+found_call(Text, Paths) :-
+    record_search(srt([1,2,3],_), Root, []),
+    dd_start(Root, Call),
+    dd_session(Call, [], S),
+    found_in(Text, S, Paths).
+
+found_in(Text, S, Paths) :-
+    dd_query(Text, Term, []),
+    dd_find(Term, S, Hits),
+    pairs_keys(Hits, Steps),
+    maplist(dd_path_below(S), Steps, Paths).
+
+:- end_tests(dd_query).
 
 :- begin_tests(dd_tabled, [cleanup(abolish_all_tables)]).
 

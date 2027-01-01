@@ -51,7 +51,8 @@
             dd_verdict/3,               % +Session, +Node, -Verdict
             dd_find/3,                  % +Term, +Session, -Hits
             dd_filter/4,                % +Term, +Session, -Dict, +Options
-            dd_text_matches/2,          % +Text, +String
+            dd_query/3,                 % +Text, -Term, +Options
+            dd_query_prefix/3,          % +Text, -Compare, -Rest
             dd_outline/4,                % +Session0, -Session, -Dict, +Options
             dd_question/2,              % +Node, -Question
             dd_named_bindings/2,        % +Node, -Bindings
@@ -89,7 +90,7 @@ of the clause.
 */
 
 :- autoload(library(apply), [exclude/3, include/3, maplist/3, foldl/4]).
-:- autoload(library(error), [must_be/2, existence_error/2]).
+:- autoload(library(error), [must_be/2, existence_error/2, syntax_error/1]).
 :- autoload(library(lists),
             [ last/2, member/2, nth1/3, reverse/2, append/3, append/2 ]).
 :- autoload(library(solution_sequences), [distinct/2, limit/2]).
@@ -643,10 +644,12 @@ is_contribution(Node) :-
 %   Find goals below the current node.  Hits is a list Steps-Node.  Use
 %   dd_path_below/3 to get the path from Steps.  Term is text(Text) to find
 %   goals whose printed text contains Text.  This ignores white space and,
-%   if Text has no upper case characters, case.  Otherwise Term unifies with the goal or
-%   is an atom that is the name of the predicate.  Does not run goals.  This
-%   includes the goals below a node for which the user asked for all calls
-%   (move `search`) and below tabled goals that have been visited.
+%   if Text has no upper case characters, case.  If Term is
+%   match(Compare,Pattern,Condition), find goals as described with
+%   dd_query/3.  Otherwise Term unifies with the goal or is an atom that is
+%   the name of the predicate.  Does not run goals, except for Condition.
+%   This includes the goals below a node for which the user asked for all
+%   calls (move `search`) and below tabled goals that have been visited.
 
 dd_find(text(Text), Session, Hits) =>
     find_text(Text, Find),
@@ -1245,14 +1248,88 @@ table_dict([at(Step,Node,_,_)|_], Path, Parent, Negated, S, Dict, Options) :-
     dict_pairs(Extra, #, [path-Path,parent-Parent|Pairs]),
     Dict = Dict0.put(Extra).
 
-%!  dd_text_matches(+Text, +String) is semidet.
+%!  dd_query(+Text, -Term, +Options) is det.
 %
-%   True if String contains Text, comparing as dd_find/3 does.
+%   Translate what a user typed to find goals into Term for dd_find/3.  If
+%   Text starts with `=`, `==` or `=@=` it is followed by a pattern that is
+%   compared to the goals, optionally followed by a condition.  For example,
+%   this finds calls to member/2 on a list with more than 1,000 elements:
+%
+%       = member(_,L), length(L,N), N > 1000
+%
+%   This is translated to match(Compare,Pattern,Condition):
+%
+%     - Compare is one of `=`, `==` or `=@=`.
+%     - Pattern is compared to the goal without its module, unless Pattern
+%       is a term `Module:Goal`.  In the latter case Module is the module
+%       that defines the predicate.
+%     - Condition is called after unifying Pattern with the goal.  The goal
+%       matches if the first solution of Condition does not instantiate the
+%       goal.  So, the above does not match a partial list.   A condition
+%       that raises an error because the goal is not sufficiently
+%       instantiated or has arguments of the wrong type is false.  Other
+%       errors, e.g., for a procedure that does not exist, are passed to the
+%       caller of dd_find/3.
+%
+%   Any other text is translated to text(Text).  This includes text that
+%   starts with white space and longer symbols such as ``=..`` and ``=:=``.
+%   Options:
+%
+%     - module(+Module)
+%       Module used for the syntax and for calling the condition.  Default
+%       is the typein module.
+%
+%   @error syntax_error(Message) if the pattern is not valid syntax.
+%   @error type_error(callable, Term) if Pattern or Condition is not
+%   callable.
 
-dd_text_matches(Text, String) :-
-    find_text(Text, find_text(Find, Case)),
-    normal_text(Case, String, Normal),
-    once(sub_string(Normal, _, _, _, Find)).
+dd_query(Text, Term, Options) :-
+    (   dd_query_prefix(Text, Compare, Rest)
+    ->  (   option(module(M), Options)
+        ->  true
+        ;   '$current_typein_module'(M)
+        ),
+        read_query(Rest, M, Query),
+        query_condition(Query, Pattern, Condition),
+        (   var(Pattern)
+        ->  true
+        ;   must_be(callable, Pattern)
+        ),
+        must_be(callable, Condition),
+        Term = match(Compare, Pattern, M:Condition)
+    ;   text_to_string(Text, String),
+        Term = text(String)
+    ).
+
+%!  dd_query_prefix(+Text, -Compare, -Rest:string) is semidet.
+%
+%   True if dd_query/3 considers Text to be Compare, one of `=`, `==` or
+%   `=@=`, followed by the pattern Rest.  Does not check the syntax of Rest.
+
+dd_query_prefix(Text, Compare, Rest) :-
+    text_to_string(Text, String),
+    member(Compare, [=@=, ==, =]),
+    string_concat(Compare, Rest, String),
+    !,
+    \+ ( sub_string(Rest, 0, 1, _, Next),
+         char_type(Next, prolog_symbol)
+       ).
+
+read_query(Text, _, _),
+    split_string(Text, "", " \t\n", [""]) =>
+    syntax_error(end_of_file).
+read_query(Text, M, Query) =>
+    term_string(Query, Text, [module(M)]).
+
+query_condition(Query, Pattern, Condition), var(Query) =>
+    Pattern = Query,
+    Condition = true.
+query_condition((Pattern0,Condition0), Pattern, Condition) =>
+    Pattern = Pattern0,
+    Condition = Condition0.
+query_condition(Query, Pattern, Condition) =>
+    Pattern = Query,
+    Condition = true.
 
 find_text(Text, find_text(Normal, Case)) :-
     (   string_lower(Text, Lower),
@@ -1271,21 +1348,76 @@ normal_text(Case, Text, Normal) :-
     ;   string_lower(Normal0, Normal)
     ).
 
-goal_matches(find_text(Text, Case), Goal) :-
-    !,
+%   goal_matches(+Term, +Goal) is semidet.
+%
+%   Term is as for dd_find/3 or the result of find_text/2.
+
+goal_matches(text(Text), Goal) =>
+    find_text(Text, Find),
+    goal_matches(Find, Goal).
+goal_matches(find_text(Text, Case), Goal) =>
     text_of_goal(Goal, String, [max_depth(0)]),
     normal_text(Case, String, Normal),
     once(sub_string(Normal, _, _, _, Text)).
-goal_matches(Term, Goal) :-
-    \+ Term \= Goal,
-    !.
-goal_matches(Term, _:Goal) :-
-    (   \+ Term \= Goal
-    ->  true
-    ;   atom(Term),
-        callable(Goal),
-        functor(Goal, Term, _)
+goal_matches(match(Compare, Pattern, Condition), Goal0) =>
+    pattern_goal(Pattern, Goal0, Goal),
+    \+ \+ ( compare_goal(Compare, Pattern, Goal),
+            goal_condition(Condition, Goal)
+          ).
+goal_matches(Term, Goal), \+ Term \= Goal =>
+    true.
+goal_matches(Term, _:Goal), \+ Term \= Goal =>
+    true.
+goal_matches(Term, _:Goal) =>
+    atom(Term),
+    callable(Goal),
+    functor(Goal, Term, _).
+goal_matches(_, _) =>
+    fail.
+
+pattern_goal(Pattern, Goal0, Goal), nonvar(Pattern), Pattern = _:_ =>
+    Goal = Goal0.
+pattern_goal(_, _:Goal0, Goal) =>
+    Goal = Goal0.
+pattern_goal(_, Goal0, Goal) =>
+    Goal = Goal0.
+
+compare_goal(=, Pattern, Goal) =>
+    Pattern = Goal.
+compare_goal(==, Pattern, Goal) =>
+    Pattern == Goal.
+compare_goal(=@=, Pattern, Goal) =>
+    Pattern =@= Goal,
+    Pattern = Goal.
+
+%   Using the first solution avoids that e.g., length/2 on a partial list
+%   keeps creating longer lists.
+
+goal_condition(_:true, _) =>
+    true.
+goal_condition(Condition, Goal) =>
+    term_variables(Goal, Vars),
+    catch(once(Condition), error(Error, Context),
+          condition_error(Error, Context)),
+    term_variables(Vars, After),
+    After == Vars.
+
+%   True if the error is raised because this goal has other arguments than
+%   the condition expects.  Fails as this means the condition is false.
+
+condition_error(Error, Context) :-
+    (   argument_error(Error)
+    ->  fail
+    ;   throw(error(Error, Context))
     ).
+
+argument_error(instantiation_error)          => true.
+argument_error(uninstantiation_error(_))     => true.
+argument_error(type_error(_, _))             => true.
+argument_error(domain_error(_, _))           => true.
+argument_error(representation_error(_))      => true.
+argument_error(evaluation_error(_))          => true.
+argument_error(_)                            => fail.
 
                 /*******************************
                 *         DESCRIPTION          *
@@ -1307,6 +1439,8 @@ goal_matches(Term, _:Goal) :-
 %       it is defined.  For a negated goal this is the predicate that is
 %       negated.  Only if the option predicate(true) is given, as this is
 %       a term.
+%     - match
+%       `true` if the goal matches the option match(Term).
 %     - undefined_count
 %       Number of answers of a call that are undefined.  Not present if
 %       there are none.
@@ -1344,6 +1478,10 @@ goal_matches(Term, _:Goal) :-
 %     - predicate(+Boolean)
 %       If `true` (default `false`), add the key `predicate` to the node and
 %       its children.  This option is also processed by dd_filter/4 and
+%       dd_outline/4.
+%     - match(+Term)
+%       Add the key `match` to the node and its children if they match Term.
+%       See dd_find/3 for Term.  This option is also processed by
 %       dd_outline/4.
 
 dd_describe(Session, Dict, Options) :-
@@ -1428,6 +1566,10 @@ child_description(predicate, _, Node, PI, Options) :-
     dd_goal(Node, Goal),
     positive(Goal, Positive),
     goal_predicate(Positive, PI).
+child_description(match, _, Node, true, Options) :-
+    option(match(Term), Options),
+    dd_goal(Node, Goal),
+    goal_matches(Term, Goal).
 child_description(combined, _, Node, true, _) :-
     dd_kind(Node, proof),
     \+ \+ dd_property(Node, combined).
