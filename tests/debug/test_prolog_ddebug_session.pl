@@ -274,6 +274,55 @@ test(describe_match, Steps == [2]) :-
                     Step = C.step
                   ), Steps).
 
+%   Goals that have no children are described as `leaf`.
+
+test(describe_leaf, Leafs == [[1,2],[]]) :-
+    session(srt([1],_), S0),
+    leafs(S0, L0),
+    session(srt([2,1],_), S1),
+    leafs(S1, L1),
+    Leafs = [L0,L1].
+
+leafs(S, Steps) :-
+    dd_describe(S, Dict, []),
+    findall(Step, ( member(C, Dict.children),
+                    get_dict(leaf, C, true),
+                    Step = C.step
+                  ), Steps).
+
+%   A leaf is a goal that turns out to have no children if we open it.  Not
+%   keeping the children must not make a goal a leaf.
+
+test(is_leaf, [ forall(( member(Kind, [proof,call,answer]),
+                         member(Options, [[],[max_nodes(3)]])
+                       )),
+                Wrong == []
+              ]) :-
+    start(Kind, srt([4,1,3,2],_), Options, Node),
+    findall(Goal, wrong_leaf(Node, Goal), Wrong).
+
+start(proof, Goal, Options, Node) =>
+    once(record_proof(Goal, Root, Options)),
+    dd_start(Root, Node).
+start(call, Goal, Options, Node) =>
+    record_search(Goal, Root, Options),
+    dd_start(Root, Node).
+start(answer, Goal, Options, Node) =>
+    start(call, Goal, Options, Call),
+    search_answers(Call, [Node|_]).
+
+wrong_leaf(Node, Goal) :-
+    dd_children(Node, Children),
+    (   dd_is_leaf(Node)
+    ->  Children \== [],
+        dd_goal(Node, Goal)
+    ;   Children == []
+    ->  \+ dd_property(Node, cut),
+        dd_goal(Node, Goal)
+    ;   member(Child, Children),
+        wrong_leaf(Child, Goal)
+    ).
+
 %   Only the ellipsis that hides the text.  The text may be partly hidden,
 %   also if it starts or ends in the visible part.
 

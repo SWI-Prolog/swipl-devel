@@ -103,7 +103,8 @@ of the clause.
               dd_search/3, dd_normal_verdict/3,
               dd_must_search/2, dd_may_search/1,
               dd_start/2, dd_next_question/6, dd_location/2,
-              dd_call_location/2, dd_bindings/2, dd_hides_goals/1
+              dd_call_location/2, dd_bindings/2, dd_hides_goals/1,
+              dd_is_leaf/1
             ]).
 :- autoload(library(prolog_proof),
             [ record_proof/3, replay/4, proof_tables/1,
@@ -1455,6 +1456,9 @@ argument_error(_)                            => fail.
 %       there are none.
 %     - combined
 %       `true` if this is an answer that combines the results in `children`.
+%     - leaf
+%       `true` if we know there are no children.  Not present if we must run
+%       the goal to find out.
 %     - location, called_from
 %       Text File:Line for the clause and the call.
 %     - question
@@ -1466,7 +1470,8 @@ argument_error(_)                            => fail.
 %       List of dicts with keys `name` and `value`.
 %     - children
 %       List of dicts with keys `step`, `goal`, `verdict`, `undefined`,
-%       `trusted`, `tabled`, `status`, `answer_count` and `undefined_count`.
+%       `trusted`, `tabled`, `leaf`, `status`, `answer_count` and
+%       `undefined_count`.
 %     - no_children
 %       Reasons for not being allowed to find the children.
 %     - hides_goals
@@ -1603,6 +1608,8 @@ child_description(undefined_count, _, Node, Count, _) :-
     include(is_undefined, Answers, Undefined),
     length(Undefined, Count),
     Count > 0.
+child_description(leaf, _, Node, true, _) :-
+    dd_is_leaf(Node).
 child_description(trusted, _, Node, true, _) :-
     \+ \+ dd_property(Node, trusted).
 

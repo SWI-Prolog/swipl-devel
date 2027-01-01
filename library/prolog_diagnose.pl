@@ -52,6 +52,7 @@
             dd_residual_program/2,    % +Node, -Clauses
             dd_start/2,               % +Root, -Node
             dd_hides_goals/1,         % +Node
+            dd_is_leaf/1,             % +Node
             dd_normal_verdict/3,      % +Node, +Verdict0, -Verdict
             dd_must_search/2,         % +Node, +Verdict
             dd_may_search/1,          % +Node
@@ -139,7 +140,7 @@ selected or combined from all results of the clauses.
               answer_children/3,
               answer_call/2, answer_clause/2, search_call_pc/3,
               search_property/2, search_answers/2, search_started/2,
-              search_status/2
+              search_status/2, search_is_leaf/1
             ]).
 :- autoload(library(solution_sequences), [limit/2]).
 :- autoload(library(prolog_stack), [clause_goal_lines/4]).
@@ -761,6 +762,27 @@ unifications(A=B) =>
     ignore(A=B).
 unifications(_) =>
     true.
+
+%!  dd_is_leaf(+Node) is semidet.
+%
+%   True if we know that Node has no children, i.e., dd_children/2 succeeds
+%   with an empty list.  This does not run goals.  Fails if we must run a goal
+%   to find out: for tabled goals, negated tabled goals and if the children
+%   were not kept.
+
+dd_is_leaf(Node) :-
+    \+ dd_property(Node, tabled),
+    \+ dd_property(Node, cut),
+    dd_goal(Node, Goal),
+    \+ negated_goal(Goal, _),
+    dd_kind(Node, Kind),
+    no_children(Kind, Node).
+
+no_children(call, Node) :-              % may have many children
+    !,
+    search_is_leaf(Node).
+no_children(_, Node) :-
+    dd_children(Node, [], [expand(false)]).
 
 %!  dd_hides_goals(+Node) is semidet.
 %

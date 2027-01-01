@@ -54,6 +54,7 @@
             answer_undefined/1,         % +Answer
             search_call_pc/3,           % +Call, -ClauseRef, -PC
             search_property/2,          % +Call, ?Property
+            search_is_leaf/1,           % +Call
             print_search/1,             % +Call
             print_search/2              % +Call, +Options
           ]).
@@ -353,6 +354,12 @@ calls(I, S, Calls) =>
     Calls = ['$search'(S, I)|Rest],
     call_field(next, S, I, Next),
     calls(Next, S, Rest).
+
+%   True if no children of Call are recorded.  Not a PlDoc comment as this is
+%   only exported for library(prolog_diagnose).
+
+search_is_leaf('$search'(S, I)) :-
+    call_field(first_child, S, I, 0).
 
 %!  search_open(+Call0, -Call, +Options) is det.
 %
