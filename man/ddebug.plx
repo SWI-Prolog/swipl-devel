@@ -336,9 +336,15 @@ Two other entries of this menu show the predicate of the goal in its context.
 \textsf{Show file call graph} opens the cross-referencer (see gxref/0) on the
 call graph of the file that defines the predicate.  The predicate is marked with
 a star.  For a large file this shows a summary in which the groups that hide the
-predicate are opened.  \textsf{Show dependencies} is for incremental tabling (see
-\secref{tabling-incremental}).  It shows what affects the predicate and what it
-affects, using the tables of the thread that runs the goal.
+predicate are opened.  \textsf{Show dependencies} shows what affects the predicate and what it affects.
+For incremental tabling (see \secref{tabling-incremental}) this uses the
+dependencies maintained for the tables of the thread that runs the goal.
+For other tabled goals we find the tables and dynamic predicates that are used
+by the table of the goal, directly or not, by running the clauses of these tables
+again.  See table_dependencies/3.  Dashed red arrows are dependencies due to
+negation, e.g., tnot/1.  Predicates with undefined answers are marked.  So, if a goal
+is undefined, we can see the loops through negation.  As above, this can be
+interrupted and asks for confirmation if creating the tables had side effects.
 
 \subsection{What to be aware of}
 \label{sec:ddebug-limits}

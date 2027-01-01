@@ -20,8 +20,12 @@ Added to step 3 (2026-12-31):
   - **Residual program** of an undefined goal, in a PceEmacs buffer in Prolog
     mode, one for each goal.  See `dd_residual_program/2`.
   - **Other tools** (2027-01-01) from the popup of a goal: the call graph of
-    the file in the cross-referencer and, for incremental predicates, the
-    dependency graph.  Both mark the predicate.  The descriptions of the goals
+    the file in the cross-referencer and, for tabled goals and incremental
+    predicates, the dependency graph.  For tables that are not incremental, the
+    debugged thread finds the dependencies using `table_dependencies/3`. The
+    viewer shows this graph instead of the IDG of a thread, with negative
+    dependencies and undefined answers.  Side effects are only known if the
+    tables were created while recording.  Both mark the predicate.  The descriptions of the goals
     have the predicate, because selecting a goal to open the popup makes the
     debugged thread busy.
 

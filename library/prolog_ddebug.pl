@@ -1245,7 +1245,7 @@ dd_message(select(What, High)) -->
 dd_message(ask_truth) -->
     [ ansi(bold, 'Should it be (t)rue or (f)alse: ', []), flush ].
 dd_message(side_effects(Goal, Hazards)) -->
-    [ 'To show all calls we must run ~p again.  This goal'-[Goal] ],
+    [ 'To show this we must run ~p again.  This goal'-[Goal] ],
     side_effects(Hazards).
 dd_message(ask_again) -->
     [ ansi(bold, 'Run it again? (y/n) ', []), flush ].

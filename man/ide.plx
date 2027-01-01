@@ -743,7 +743,9 @@ unless it is pinned.  The \textit{Overview} tab shows the graph by
 module and, for the non-modular code in \const{user}, by file;
 clicking a group shows it as a box holding its parts.  Predicates and
 nodes that hold invalid tables are shown in red.  The browser shows the
-incremental dynamic predicates in italics.  Requires Graphviz.
+incremental dynamic predicates in italics.  The viewer can also show the
+dependencies between tables that are not incremental.  See
+\textsf{Show dependencies} of gddebug/1.  Requires Graphviz.
 
     \termitem{sdg_viewer}{}
     \termitem{sdg_viewer}{+Thread}
