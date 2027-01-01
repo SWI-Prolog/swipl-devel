@@ -1,0 +1,523 @@
+# Lazy loading of .qlf files and saved states: design options
+
+Status: steps 1 and 2 of the plan are done.  Starting point is
+the work by Pieter Van den Abeele: PRs #1708-#1711 and the paper "Lazy
+loading of Quick Load Files in SWI-Prolog" (draft, January 2027).
+
+**Contents**
+
+  - [Goals](#goals)
+  - [Measurements](#measurements)
+  - [Pieter's design](#pieters-design)
+  - [Option 1: file layout](#option-1-file-layout)
+  - [Option 2: what to create when attaching](#option-2-what-to-create-when-attaching)
+  - [Option 3: access to the file](#option-3-access-to-the-file)
+  - [Option 4: large predicates](#option-4-large-predicates)
+  - [Semantics](#semantics)
+  - [Saved states and boot.prc](#saved-states-and-bootprc)
+  - [Proposed plan](#proposed-plan)
+  - [Decisions](#decisions)
+
+## Goals
+
+  - Attach *all* .qlf files and saved states lazily, with no option to
+    ask for it and no difference the user can see.
+  - Load a normal predicate as a whole on its first call.
+  - Do not load a large fact table as a whole to answer one query, and
+    make that first query fast.
+  - The format may change completely.  Files may become somewhat larger,
+    not several times.
+
+## Measurements
+
+Made on 2027-01-01 at 40ad276bc on an AMD Ryzen AI Max+ 395.  Times of
+individual predicates include some overhead of the instrumentation.
+
+### Normal code: most of it is never called
+
+| Program | Predicates loaded | Called | Clauses in memory | Decoding | Of which for called predicates |
+|---|---|---|---|---|---|
+| `swipl -g halt`, boot file | 1523 | 28% | 1044 Kb | 3.0-4.6 ms | 1/3 |
+| `clpfd`, small puzzle (9 files) | 967 | 14% | 844 Kb | 2.4 ms | 0.7 ms |
+| `http_server`, start a server (36 files) | 1468 | 5% | 1048 Kb | 3.1 ms | 0.2 ms |
+| `prolog_xref` + `prolog_colour`, xref a file (18 files) | 1078 | 24% | 820 Kb | 2.0 ms | 0.6 ms |
+
+  - Predicates are small: the median is about 450 bytes in memory and
+    the 90th percentile 1.3 Kb.  The largest one (`run_propagator/2` of
+    clpfd, 150 Kb) takes 0.33 ms to load.  *No* rule predicate we have
+    needs partial loading.
+  - Clauses take about 4 times more space in memory than in the file.
+
+### Decoding is not the main cost of loading libraries
+
+Share of the instructions of the whole process, `callgrind`:
+
+| | `-g halt` (102M) | `http_server` (435M) |
+|---|---|---|
+| Decoding predicates (`loadPredicate()`) | 24% | 10% |
+| First call: head selection (`hsel_build()`) | 17% | 17% |
+| Inflating the state | 5% | 1% |
+| Converting file names to the locale (`PL_mb_text()`) | not measured | 19% |
+| Converting file names back (`mbrtowc()`) | not measured | about 11% |
+
+Instructions are not time: `callgrind` counts copying large blocks as
+many instructions, while the hardware does this fast.  Measured in
+cycles, head selection is 8% for `http_server`.  Copying less and
+computing the paths only once reduced the instructions by 4% and the time
+by about 1%.  This is not worth the additional code.
+
+Startup takes 15 ms and loading `http_server` 37 ms in total.  So, lazy
+loading can win roughly 2-3 ms in both cases and avoids creating 75-95%
+of the clauses.  That is worth having, but for libraries, finding the
+files is at least as important:
+
+  - Converting file names is now fast for ASCII (7d9c158b9).  This
+    reduced the instructions for `http_server` by 33% and the time by
+    about 10%.
+  - Loading `http_server` still does 1,604 `access()` calls that fail,
+    notably as `library(http/...)` is searched for in the directory of
+    each package.  To be done later.
+
+### Large fact tables
+
+One million facts `phone(n1, f1, 1)`, source 28.6 Mb, .qlf 31.9 Mb:
+
+| | Now | Prototype table |
+|---|---|---|
+| Load | 360-410 ms | 0.02 ms |
+| First lookup, 1st argument | 205 ms | 0.02 ms |
+| First lookup, 3rd argument | 90 ms | 0.005 ms |
+| The same, file not in the OS cache | | 9 ms and 3.5 ms |
+| Memory for facts and atoms (process growth) | 224 Mb | 31 Mb, shared file pages |
+| Memory for the two indexes | 117 Mb | 16 Mb, shared file pages |
+| Building one index in memory | 90-205 ms | 7 ms |
+
+The prototype is a 60 line C program that maps a file with an atom
+table, rows of 32-bit symbol numbers and two hash indexes (47.5 Mb in
+total).  It shows what the data structure can do.  It does not include
+calling from Prolog, unification, or creating atoms for the answers.
+
+## Pieter's design
+
+  - The traditional file stays as it is.  An optional directory at the
+    end holds the offset of each symbol and a list of *regions*: the
+    offset, symbol count and clause count of each deferred predicate.
+  - A flag in `PROC_DEFINED` makes a deferred predicate defined.
+    `S_VIRGIN` loads it on the first call.  Inspection loads it first.
+  - Facts that are ground are split into pages of 1,024 clauses.  The
+    compiler selects one key.  Pages are loaded into private modules and
+    a dispatcher calls the goal in each page that may have the key.  If
+    this becomes too expensive, the predicate is loaded as a whole.
+  - Must be requested, both for compiling and for loading.
+
+The first-call mechanism and the analysis of what must load a predicate
+first are sound and I propose to reuse them, as well as the tests.  What
+I would change:
+
+| Issue | Consequence | Proposal |
+|---|---|---|
+| Symbols are defined inside clauses | Needs symbol offsets and jumping between clauses | Separate symbol table |
+| Predicates are in the middle of other statements | A directive that is not recognised, or `use_module`, makes predicates eager or drops the directory | Separate statements from bodies |
+| Keeps the file open, limited number | Fails if the file is changed in place; falls back to eager | Keep small files in memory |
+| First indexed call builds a trie of all keys | 65 of 95 ms for the first call on 400k facts | Index that is searched in the file |
+| One key; other calls load everything | First call on another argument costs as much as now | Any argument |
+| Pages are clauses in private modules | No memory saved for what is loaded; dispatch through Prolog | Table without clauses |
+| Policy in Prolog (720 lines), based on time | Cannot be used for boot; not reproducible | In C, and no policy needed |
+
+## Option 1: file layout
+
+  - **A. Traditional file + directory** (Pieter).  Old versions can read
+    it.  This has no value to us, as the version and VM signature
+    usually change anyway.
+  - **B. Sections** (proposed).
+  - **C. Clauses in their memory layout**, with a list of places to
+    relocate.  Files grow by about a factor 4.  Resolving atoms,
+    functors and procedures remains, and that plus allocation and
+    administration is more than half of the instructions of
+    `loadPredicate()`.  As only the called predicates are decoded, there
+    is little left to win.  Rejected.
+
+Layout B:
+
+    header      magic, version, VM signature, path, section sizes, checksums
+    sources     files, times, hashes, includes, dependencies
+    symbols     count, size of each symbol, definitions
+    statements  what the loader runs, in order
+    bodies      clauses of the predicates
+    tables      large fact tables (option 4)
+
+  - **Symbols** are referred to by number and resolved when first used.
+    The loader keeps an array from number to atom, functor, etc.  The
+    atoms of predicates that are never called are not created.
+  - **Statements** are executed in order, as now.  `P` does not hold the
+    clauses, but the predicate, its flags, the number of clauses and the
+    offset and size of the body.
+  - **Bodies** hold the clauses as now, except that the source file moves
+    to the body header as it is almost always the same.
+  - Everything about the sources is at the start, so checking whether a
+    file is up to date and loading it can use one read.  Now this opens
+    the file twice.
+
+Keeping the statements in order solves **directives**.  A directive sees
+exactly the predicates that precede it, as now.  If it calls one, that
+one is loaded.  The compiler does not need to understand directives.  If
+a predicate is not together in the file (`discontiguous`, or a directive
+between its clauses), it simply has more `P` statements, each with its
+own body.
+
+*Size* (implemented): all library .qlf files together shrink by 2.7%,
+`boot.prc` grows by 3.2% and the 1M facts shrink by 16%.  Storing the
+*size* of each symbol (mostly 1 byte) instead of a 32-bit offset was worth
+about 8%.  The loader turns these into offsets when it opens the file.
+Further savings come from storing the line number as the difference to
+the previous clause, the source file only if it changes and no type for
+references if only one type is possible.
+
+*Checksums* are kept for each section, such that reading only the sources
+or module of a file verifies what it reads and large tables can be
+skipped.  This processes 8 bytes at a time.
+
+*Writing*: the sections are collected in memory and written by
+`$qlf_close`.  For huge fact files we can write bodies to the file
+directly and add the other sections at the end, with their offset in a
+trailer.
+
+## Option 2: what to create when attaching
+
+  - **A. A definition for each predicate, without clauses** (proposed).
+    `current_predicate/1`, import, export, redefinition checks and
+    procedure GC work unchanged.  Costs about 200 bytes and two hash
+    table additions for each predicate.
+  - **B. Nothing.**  The module refers to the file and we search there if
+    a predicate is not found.  Attaching costs the same for any file,
+    but every lookup and every enumeration of a module's predicates must
+    know about it.  Can be added later if measurements show A is too
+    slow.
+
+With A, a definition gets a list of *pending bodies*: file, offset, size,
+clause count and the generation at which it was attached.
+
+  - `P_QLF_PENDING` is part of `PROC_DEFINED`, so the predicate is
+    defined.
+  - On the first call, `S_VIRGIN` loads the pending bodies, holding a
+    lock on the definition, and then selects the supervisor as usual.
+    We do not really need a separate `S_QLFLAZY`: calling a predicate
+    that already has a supervisor is not affected at all.
+  - Loading creates the clauses with the generation of attaching.  They
+    look as if they have always been there, also for transactions and
+    snapshots that are active.  This combines with `def->loaded`
+    (40ad276bc).
+  - A list allows for multifile predicates: if another file adds
+    clauses, the body is appended, preserving the order.  Adding a
+    clause using assert loads the pending bodies first.
+
+Dynamic and multifile predicates are 4-13% of the predicates.  They can
+be lazy too, but I propose to start loading these immediately.
+
+**Everything that looks at clauses** must load the pending bodies.  This
+is the main risk.  `pl-proc.c` and `pl-index.c` have about 160 lines that
+access the clause list and other files about 35, though many can only be
+reached after a call.  Proposal: access the list only through an inline
+function that checks the flag in debug mode, and run the complete test
+suite in a mode where *every* predicate is pending.  The number of
+clauses, flags, file and line must be available without loading, such
+that `predicate_property/2` and the cross referencer do not load all
+code.
+
+## Option 3: access to the file
+
+| | Memory | File replaced | File changed in place | Windows | WASM |
+|---|---|---|---|---|---|
+| Keep open, seek (Pieter) | none | ok | wrong code | replacing may fail | ok |
+| Map the file | shared | ok | wrong code or crash (truncated) | replacing fails | no |
+| Read into memory | file size | ok | ok | ok | ok |
+
+Proposed: **read normal files into memory and close them**.  The 36 files
+of `http_server` are 260 Kb together, less than the clauses we avoid.
+The copy can be freed when all its predicates are loaded.  The code only
+sees an address and a size.  Only files with large tables are mapped,
+from some size, say 1 Mb.  Notes:
+
+  - `qcompile/1` must always write a new file and rename it.
+  - Windows does not allow replacing a mapped file.  Possibly rename the
+    old file first.  To be verified.
+  - Without `mmap()` (WASM) we read the file, and a table still saves
+    decoding and most of the memory.
+  - Checksum: verify the whole file if we read it.  For mapped files,
+    verify all but the tables, or we must read them after all.
+
+## Option 4: large predicates
+
+Only predicates that are huge need partial loading.  In practice these
+are facts.  Large rule predicates are loaded as a whole: 400k facts
+decode in 120 ms, so even 10,000 rules take some milliseconds.
+
+  - **A. Pages in private modules** (Pieter).  See above.
+  - **B. Partial clause list.**  The file holds an index from key to
+    clause numbers.  A call loads the clauses for its key and adds these
+    to the normal predicate.  Supports any clause, including rules.
+    Needs clause lists with holes, which touches the most delicate code
+    we have: clause indexing, clause GC and logical update view.  What
+    has been used takes 280 bytes per fact, as now.
+  - **C. Fact tables** (proposed).  Rows are not clauses at all.
+
+### Fact tables
+
+Applies to predicates with many facts whose arguments are all atomic and
+have the same type in each fact, except for NULL (see below).  This is *exo-compilation* as in
+BigYAP, see `strategy.md`, section 5.  BigYAP stores static facts with
+atoms and integers as rows of tagged words.  We differ in using typed
+columns, NULL and, later, supporting updates.
+
+#### Columns and types
+
+Each argument is an array (column) of a type that is fixed for the table:
+
+| Type | Stored as | Bytes |
+|---|---|---|
+| Integer | 64-bit integer, or smaller if all values fit | 1, 2, 4 or 8 |
+| Float | double | 8 |
+| Atom | number in the dictionary of the table (file) or atom table (memory) | 4 |
+| String | number in the dictionary of the table | 4 |
+
+  - The type is derived from the facts.  There are no declarations.
+    Anything else, such as big integers, mixed types or compound terms,
+    makes the predicate use clauses.
+  - As a column is one array, a cell is found as `base + row*width`, and
+    a huge table in a file can be mapped and used as is.
+  - Rows that are added at runtime go to a new *chunk* in memory: the
+    mapped part is never written.  Chunks have the same types, but the
+    width of an integer and the numbering of atoms may differ.  Chunks
+    are also the unit for the generations, see "Updates".
+  - Later: if an argument always is a compound with the same functor and
+    atomic arguments, e.g., `date(Y,M,D)`, store it as three columns.
+
+*NULL*: a column may have a bitmap (one bit per row, as Apache Arrow) that
+tells which cells have no value.  The column says what such a cell means:
+
+  - **A variable.**  `phone(jan, _)`: a variable that appears once in the
+    fact.
+  - **A constant.**  One specific value that does not have the type of
+    the column, e.g., `null`, `unknown` or `''` in a column of integers.
+
+Both are derived from the facts and behave exactly as the clause would.
+So, a fact table remains transparent.  A column that needs both, or two
+different constants, does not fit.  Sources that have a NULL, such as
+Arrow or a database, can choose the mapping.  Note that neither is the
+NULL of SQL: a variable matches everything and a constant matches itself,
+while in SQL NULL is not equal to anything.
+
+For a constant, NULL is just another key for an index.  For a variable,
+the NULL rows match *any* key and must be merged with the rows for the
+key in the order of the rows.  If there are many, the index is useless
+and we do not create it, as for clauses now.
+
+*Columns or rows?*  A Prolog call typically finds one row and needs most
+of its arguments, which suggests rows.  The difference is small though:
+fetching a random row of 6 arguments from 10 million takes 190 ns from
+columns and 160 ns from rows.  If only two arguments are used, columns
+win (137 against 161 ns), as they do for a scan without index (1.5
+against 6.5 ms).  Columns have no alignment issues if the widths differ
+and match Apache Arrow.
+
+#### Calling
+
+  - A supervisor `S_FACTS` translates the instantiated arguments, finds
+    the rows and unifies the remaining arguments.  It leaves no choice
+    point after the last match, as now.
+  - If a value does not have the type of the column, or is an atom that is
+    not in the dictionary, only NULL can match.
+  - **Indexes** work as now: created when a call needs them, for any
+    combination of arguments, but as two arrays of row numbers, which
+    takes 7 ms per million rows.  They hash the *value*, not its
+    encoding, such that one index covers all chunks.  So, indexes in the
+    file are an *optimisation* for short processes.  I propose to write
+    one for the first argument if it is selective and others on request.
+    Each adds about 8 bytes per row.
+  - Atoms in answers are created when needed and remembered for
+    the dictionary.
+
+#### Updates
+
+A predicate becomes a sequence of *segments*, each a table or a list of
+normal clauses.  Solutions come from the segments in order.
+
+  - **Fact that fits**: `assertz/1` appends a row.  An integer that is
+    too large for the width of the last chunk starts a new chunk.
+  - **Clause that does not fit** (rule, other type): add it to a list of
+    clauses *after* the table.  Next clauses go there too, to preserve
+    the order.  Likewise `asserta/1` adds to a list *before* the table.
+    The table itself is not converted.  Converting everything would make
+    one odd fact added to 10 million cost seconds and gigabytes.
+  - If the list after the table gets as long as the table and its facts
+    fit a table, possibly using other types, start a second table.  This
+    keeps the number of segments logarithmic, while a single odd fact in
+    the beginning does not exclude the predicate from using tables.
+  - **Retract** marks the row as erased.
+  - **Generations**: the logical update view needs the generations at
+    which a row was created and erased.  Storing these takes 16 bytes per
+    row, often more than the row itself.  Instead, a chunk has one
+    `created` generation if its rows were loaded together, and arrays
+    for `created` and `erased` only if needed.  Clause GC removes the
+    arrays if no goal can see the difference and compacts chunks with
+    many erased rows.
+  - **Transactions** administrate changes by clause.  This must be
+    extended to rows.
+  - **Clause references**: a row needs a reference for `clause/3`,
+    `assertz/2`, `erase/1`, etc.  Create a blob holding the table and the
+    row if it is asked for.  Rows must keep their identity while there is
+    such a reference, so these block compaction.
+
+Converting a table to normal clauses remains the fallback for what we do
+not support (yet).  In the first version, for static predicates only,
+that is any change to the predicate.
+
+#### When to use a table
+
+Either (1) start with a table for any predicate whose facts fit, or (2)
+use clauses up to *N* facts and a table after that.  These are the same
+design: (1) is (2) with N=0.  So, we implement (2) with N as a flag.
+
+  - Arguments for N > 0: the first N facts provide the types, where the
+    first fact alone is a guess; small predicates and predicates used as
+    a global variable are not affected at all.
+  - N=0 is used for testing: it runs the complete test suite on tables.
+    It also allows for measuring which N is best, and whether N=0 is good
+    enough to drop the alternative.
+  - Going from clauses to a table needs no conversion.  The first N
+    clauses are simply the list *before* the table.  Thus, running goals
+    and clause references are not affected.  Each call must then look in
+    both.  Clause GC can move these clauses to the table if no goal or
+    reference uses them.
+  - Loading a file knows all facts, so it creates a table immediately if
+    there are more than N.
+
+Applies to static and dynamic predicates.
+
+#### Arrow and MonetDB
+
+Future targets are to use data in Apache Arrow format or from MonetDB as a
+fact table without copying, and to hand our tables to them.  This does
+not need to be implemented now, but the layout should not make it
+impossible.  The details of both must be verified against their
+documentation before we fix the file format.
+
+| | Arrow | MonetDB |
+|---|---|---|
+| Numbers | array, little endian | array |
+| NULL | bitmap, 1 is valid | reserved value of the type, e.g., the smallest integer |
+| Text | UTF-8 data + offsets, or a dictionary + numbers | offsets into a heap with strings |
+| Chunks | record batches, all with the same types and widths | one array |
+| Sharing memory | C data interface: pointers and a release function | embedded library |
+
+Consequences for our design:
+
+  - All access goes through a *column descriptor*: type, width, address,
+    the way NULL is represented (none, bitmap or reserved value) and what
+    NULL means in Prolog (variable or constant).  Nothing else may depend
+    on how the data is stored.
+  - The data of a chunk may be owned by somebody else.  It is never
+    modified and has a function to release it.
+  - Use the layout of Arrow if we have a choice: the bitmap has its
+    meaning and bit order, and arrays are aligned at 64 bytes.
+  - An atom column is an Arrow dictionary.  This requires the texts for
+    the column to be together, as UTF-8 with an array of offsets, instead
+    of in the symbol table of the file, which also holds functors, etc.
+    So, a table has its own dictionary that can be shared by its columns.
+    Creating the atom when it is needed remains the same.
+  - Integer widths that differ between chunks are not possible in Arrow.
+    Exporting such a table must copy the narrow chunks.  A table in a
+    file has one width for each column.
+  - Arrow and MonetDB have more types, notably dates, times, decimals and
+    booleans.  Column types must be extensible.
+  - Indexes remain ours: two arrays of row numbers, next to data that may
+    be somebody else's.
+  - Big endian hardware must convert and thus cannot map these files.
+
+#### Costs
+
+It is a new type of predicate, next to clauses and foreign code.  The
+debugger, profiler, `listing/1`, `predicate_property/2`, tabling
+(incremental) and garbage collection of atoms must know about it.
+
+## Semantics
+
+  - Errors in a body, such as an invalid instruction, appear on the first
+    call.  The checksum should make this practically impossible.
+  - A blob that cannot be loaded, now an error when loading, also appears
+    on the first call.  To be decided: load predicates with blobs
+    immediately.
+  - Reloading a file compares clauses, and thus loads its pending bodies
+    first.  Unloading a file drops them.
+  - `qsave_program/2` and `qcompile/1` including other files must load
+    all pending bodies, or copy them.
+  - Atom GC must see the atoms a file has resolved.
+  - `statistics/2` on clauses and codes reports what is loaded.
+  - *Loading* never runs Prolog code, so it is safe in any thread and
+    while holding the lock on the definition.
+
+## Saved states and boot.prc
+
+These use the same loader, so most of this applies as is.
+
+  - States can be huge, so they stay compressed.  One compressed stream
+    does not allow for random access.  Inflating all to memory undoes
+    much of what we win.  Therefore we compress *inside* the file, in
+    blocks of 64 Kb, with a table of block offsets, and store the member
+    uncompressed in the zip.  Attaching inflates the symbols and
+    statements; the first call to a predicate inflates its block.  This
+    costs hardly any space:
+
+    | | Raw | One stream | 64 Kb blocks | Inflate one block |
+    |---|---|---|---|---|
+    | boot.prc | 257 Kb | 122 Kb | 126 Kb | 0.16 ms |
+    | .qlf of 1M facts | 31.9 Mb | 6.5 Mb | 6.8 Mb | 0.06 ms |
+
+    Predicates that are likely called together, such as those called when
+    starting, should be in the same blocks.  The same option can be used
+    for .qlf files, by default not compressed.
+  - Tables are also compressed in blocks.  They are inflated by chunk and
+    column when needed, and not mapped.  Indexes compress badly, so they
+    are left out and created when needed.
+  - System predicates are also visited by code that enumerates all
+    predicates when starting.  This must not load them.
+  - Resources linked into the executable (`PL_set_resource_db_mem()`)
+    and WASM are already in memory.
+
+## Proposed plan
+
+Each step is useful by itself and can be measured.
+
+ 1. Fast conversion of ASCII file names.  *Done* (7d9c158b9).
+ 2. New file layout with sections, still loading everything.  Includes
+    boot.prc and saved states.  *Done*.  Loading takes the same time as
+    before for `halt`, `clpfd` and `http_server`.  Not done: compression
+    in blocks for states.  This has no value while loading everything and
+    is moved to step 3.
+ 3. Pending bodies for static predicates: libraries, boot.prc and states.
+    Test mode where everything is pending.
+ 4. Dynamic and multifile predicates, if measurements show a gain.
+ 5. Fact tables for static predicates loaded from .qlf.  Any change to
+    the predicate converts it to clauses.
+ 6. Mapped files and indexes in the file.
+ 7. Fact tables for dynamic predicates: segments, updates, transactions.
+ 8. Possibly: store the head selection code in the body instead of
+    computing it on the first call.  This is about 8% of the time for
+    loading `http_server`.
+
+## Decisions
+
+Jan, 2027-01-01:
+
+ 1. The layout need not be compatible with older versions.
+ 2. Large facts use a new type of predicate (4C).
+ 3. This is automatic, for static and dynamic predicates.
+ 4. Saved states, including boot.prc, stay compressed.
+
+ 5. The type of a column is fixed.  Columns support NULL, which maps to a
+    variable or constant.
+
+Open:
+
+ 1. The number of clauses before using a table, including 0.  To be
+    measured.
