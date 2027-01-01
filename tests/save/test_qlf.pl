@@ -44,7 +44,7 @@
 :- use_module(library(debug), [assertion/1, debug/3]).
 :- use_module(library(apply), [maplist/3, maplist/2]).
 :- use_module(library(prolog_code), [pi_head/2]).
-:- use_module(library(lists), [memberchk/2, member/2]).
+:- use_module(library(lists), [append/3, memberchk/2, member/2]).
 :- use_module(library(prolog_qlfmake), []).
 
 test_qlf :-
@@ -114,6 +114,56 @@ test(unicode,
              [data(_)],
              Expected, Found),
     debug(qlf(result), '~q~n~q', [Expected, Found]).
+% Strings with code points above 0xffff.  These are surrogate pairs if
+% wchar_t is 16 bits (Windows).  Use various lengths to get different
+% padding and mix with characters that need a single wchar_t.
+test(non_bmp_string,
+     [ Found == Expected,
+       setup((tmp_file(qlf_non_bmp, Base),
+              file_name_extension(Base, pl, Pl),
+              file_name_extension(Base, qlf, Qlf))),
+       cleanup((unload_file(Pl), remove_files([Pl,Qlf])))
+     ]) :-
+    findall(S, non_bmp_string(S), Strings),
+    setup_call_cleanup(
+        open(Pl, write, Out, [encoding(utf8)]),
+        ( format(Out, ':- module(qlf_non_bmp, []).~n', []),
+          forall(member(S, Strings),
+                 format(Out, 'h(~q, x).~nb(X) :- X = ~q.~n', [S,S]))
+        ),
+        close(Out)),
+    findall(S-x, member(S, Strings), Heads),
+    Expected = Heads/Strings,
+    qcompile(Pl, [imports([])]),
+    unload_file(Pl),
+    load_files(Qlf, [imports([])]),
+    findall(H-X, qlf_non_bmp:h(H,X), FoundH),
+    findall(B, qlf_non_bmp:b(B), FoundB),
+    Found = FoundH/FoundB.
+% A lone surrogate cannot be saved.  It is replaced by U+FFFD, such that
+% the remainder of the file is read correctly.
+test(lone_surrogate,
+     [ Found == ["\u4e00\uFFFDa"]-['\u4e00\uFFFDa']-[1],
+       setup((tmp_file(qlf_surrogate, Base),
+              file_name_extension(Base, pl, Pl),
+              file_name_extension(Base, qlf, Qlf))),
+       cleanup((unload_file(Pl), remove_files([Pl,Qlf])))
+     ]) :-
+    setup_call_cleanup(
+        open(Pl, write, Out, [encoding(utf8)]),
+        format(Out,
+               ':- module(qlf_surrogate, []).~n\c
+                term_expansion(s, s(S)) :- string_codes(S, [0x4e00,0xD83D,0x61]).~n\c
+                term_expansion(a, a(A)) :- atom_codes(A, [0x4e00,0xD83D,0x61]).~n\c
+                s.~na.~nn(1).~n', []),
+        close(Out)),
+    qcompile(Pl, [imports([])]),
+    unload_file(Pl),
+    load_files(Qlf, [imports([])]),
+    findall(S, qlf_surrogate:s(S), Ss),
+    findall(A, qlf_surrogate:a(A), As),
+    findall(N, qlf_surrogate:n(N), Ns),
+    Found = Ss-As-Ns.
 test(h_integer,
      [ Found =@= Expected,
        setup(test_files(integers, Prolog, Qlf)),
@@ -266,6 +316,13 @@ test(program_size,
     module_property(qlf_size, program_size(Compiled)),
     unload_file(Pl),
     module_property(qlf_size, program_size(Empty)).
+non_bmp_string(S) :-
+    between(1, 5, Len),
+    length(Codes, Len),
+    maplist(=(0x2A88C), Codes),
+    member(Extra, [[], [0'a], [0x4e00, 0'a]]),
+    append(Codes, Extra, AllCodes),
+    string_codes(S, AllCodes).
 
 :- end_tests(qlf).
 
