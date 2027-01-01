@@ -62,6 +62,12 @@
 #ifdef HAVE_UNISTD_H
 #include <unistd.h>
 #endif
+/* Windows cannot replace a mapped file */
+#if defined(HAVE_MMAP) && !defined(__WINDOWS__) && !defined(__EMSCRIPTEN__)
+#define O_QLF_MAP 1
+#include <sys/mman.h>
+#include <sys/stat.h>
+#endif
 
 #define Qgetc(s) Snpgetc(s)		/* we read from memory */
 
@@ -77,7 +83,8 @@ BE READ, PLEASE DO NOT FORGET TO INCREMENT THE VERSION NUMBER!
 See doc/lazy-qlf.md for the design.  A file consists of a header followed
 by four sections.  The sections are collected in memory while writing.
 For reading, we read the sections we need into memory and close the file.
-Each section is accessed as a stream over this memory.
+Each section is accessed as a stream over this memory.  Large .qlf files
+are mapped if the system supports this.  See mapLoadFile().
 
 <qlf-file>	::=	<magic>				% also of states
 			<version-number>
@@ -87,12 +94,14 @@ Each section is accessed as a stream over this memory.
 			{<size> <stored> <checksum>}	% for each section
 			<checksum>			% of the above line
 			<sources> <symbols> <statements> <blocks>
-			{<block>}
+			{<padding> <block>}
 
 These up to <path> never change, such that we can always tell the version.
 Sizes and checksums are 8 bytes, little endian.  A section or block whose
 <stored> size is smaller than its <size> is compressed (zlib).  This is
-used for states.  The checksum is over the data as stored.
+used for states.  The checksum is over the data as stored.  The <padding>
+aligns large blocks to 64 bytes in a .qlf file, such that a fact table can
+be used from a mapped file.
 
 ----------------------------------------------------------------
 <sources>	::=	{<source>}
@@ -164,7 +173,7 @@ when they are first used.
 		      | XV_TERM <ref/functor> {<value>}	% terms only
 		      | XV_SYMBOL+<ref>
 ----------------------------------------------------------------
-<blocks>	::=	{<size> <stored> <checksum> <# bodies>}
+<blocks>	::=	{<size> <stored> <checksum> <# bodies> <# padding>}
 <block>		::=	{<clauses> | <fact table>}	% for each body
 <fact table>	::=	see pl-facts.c			% PRED_FACTS
 <clauses>	::=	{<clause>}
@@ -254,27 +263,40 @@ typedef enum
 
 #define QS_COUNT (QS_BLOCKS+1)
 
+/* A mapped file.  Used by the wic_state and the fact tables. */
+
+typedef struct qlf_map
+{ char	      *start;
+  size_t       size;
+  unsigned int references;
+} qlf_map;
+
 typedef struct qlf_section
 { IOSTREAM *fd;			/* write to data or read from data */
   char	   *data;		/* content */
   size_t    size;		/* size of the content */
-  uint64_t  checksum;		/* checksum of the content */
+  bool	    mapped;		/* data is in the mapped file */
   IOSTREAM  input;		/* Used for `fd` when reading */
 } qlf_section;
 
 #define QLF_DESC_SIZE	(3*8)			/* see describeData() */
-#define QLF_BLOCK_DESC_SIZE (QLF_DESC_SIZE+8)
+#define QLF_BLOCK_DESC_SIZE (QLF_DESC_SIZE+2*8)
+#define QLF_ALIGN	64		/* alignment of large blocks */
 #define QLF_HEADER_SIZE (QS_COUNT*QLF_DESC_SIZE+8)
 
 typedef struct qlf_data			/* Possibly compressed data */
 { char	   *data;
   size_t    size;		/* size of the content */
   size_t    stored;		/* size of `data` */
+  uint64_t  checksum;		/* of `data` */
+  bool	    mapped;		/* data is in the mapped file */
+  bool	    verified;		/* checksum is verified */
 } qlf_data;
 
 typedef struct qlf_block		/* A block holding bodies */
 { qlf_data  content;
   uint64_t  bodies;		/* number of (not yet loaded) bodies */
+  uint32_t  padding;		/* writing: bytes before the block */
 } qlf_block;
 
 typedef struct xr_table			/* Symbols while reading */
@@ -313,6 +335,9 @@ typedef struct wic_state
   qlf_section section[QS_COUNT];	/* sections of the file */
   qlf_section bodies;			/* access to the bodies */
   tmp_buffer blocks;			/* blocks with bodies (qlf_block) */
+  qlf_map *map;				/* mapped file we read */
+  IOSTREAM map_stream;			/* `file` if we use map */
+  qlf_verify_mode verify;		/* when to verify blocks */
   size_t block_start;			/* writing: start of the last block */
   bool compress;			/* writing: compress the data */
 
@@ -544,6 +569,26 @@ seekSection(wic_state *state, qlf_section_id id, uint64_t offset, uint64_t size)
   return true;
 }
 
+static void
+freeData(qlf_data *d)
+{ if ( !d->mapped )
+    free(d->data);
+  d->data = NULL;
+}
+
+/* Verify the data if this is not yet done. */
+
+static bool
+verifyData(wic_state *state, qlf_data *d)
+{ if ( !d->verified )
+  { if ( qlfChecksum(d->data, d->stored) != d->checksum )
+      return qlfError(state, "Invalid checksum in QLF file");
+    d->verified = true;
+  }
+
+  return true;
+}
+
 /* Decompress data if needed */
 
 static bool
@@ -562,9 +607,10 @@ inflateData(wic_state *state, qlf_data *d)
     { free(data);
       return qlfError(state, "Invalid compressed data in QLF file");
     }
-    free(d->data);
+    freeData(d);
     d->data = data;
     d->stored = d->size;
+    d->mapped = false;
   }
 
   return true;
@@ -582,7 +628,7 @@ openBody(wic_state *state, uint64_t block, uint64_t offset, uint64_t size)
   d = &fetchBuffer(&state->blocks, block, qlf_block).content;
   if ( !d->data || offset > d->size || size > d->size-offset )
     return qlfError(state, "Invalid offset for QLF body");
-  if ( !inflateData(state, d) )
+  if ( !verifyData(state, d) || !inflateData(state, d) )
     return false;
 
   setInput(state->bodies.fd, d->data+offset, (size_t)size);
@@ -597,9 +643,7 @@ discardBody(wic_state *state, uint64_t block)
 { qlf_block *b = &fetchBuffer(&state->blocks, block, qlf_block);
 
   if ( b->bodies > 0 && --b->bodies == 0 )
-  { free(b->content.data);
-    b->content.data = NULL;
-  }
+    freeData(&b->content);
 }
 
 static inline bool
@@ -618,7 +662,8 @@ qlfOffset(const wic_state *state)
 }
 
 
-/* Read the data described by `desc`.  See describeData(). */
+/* Read the data described by `desc`.  See describeData().  This does not
+   verify the data.  If the file is mapped, the data is in the map. */
 
 static bool
 readData(wic_state *state, const char *desc, qlf_data *d)
@@ -627,22 +672,43 @@ readData(wic_state *state, const char *desc, qlf_data *d)
 
   if ( stored > size )
     return qlfError(state, "Invalid size in QLF file");
-  if ( size >= SIZE_MAX || !(d->data = malloc((size_t)stored+1)) )
-  { state->read_error = true;
+  if ( size >= SIZE_MAX )
     return PL_no_memory();
-  }
-  d->size   = (size_t)size;
-  d->stored = (size_t)stored;
-  if ( Sfread(d->data, 1, d->stored, state->file) != d->stored )
-    qlfError(state, "Truncated QLF file");
-  else if ( qlfChecksum(d->data, d->stored) != get_le64(desc+16) )
-    qlfError(state, "Invalid checksum in QLF file");
-  else
-    return true;
+  d->size     = (size_t)size;
+  d->stored   = (size_t)stored;
+  d->checksum = get_le64(desc+16);
+  d->verified = state->verify == QLF_VERIFY_NEVER;
+  if ( state->map )
+  { IOSTREAM *fd = state->file;
 
-  free(d->data);
-  d->data = NULL;
-  return false;
+    if ( d->stored > (size_t)(fd->limitp-fd->bufp) )
+      return qlfError(state, "Truncated QLF file");
+    d->data   = fd->bufp;
+    d->mapped = true;
+    fd->bufp += d->stored;
+  } else
+  { if ( !(d->data = malloc(d->stored+1)) )
+    { state->read_error = true;
+      return PL_no_memory();
+    }
+    if ( Sfread(d->data, 1, d->stored, state->file) != d->stored )
+    { freeData(d);
+      return qlfError(state, "Truncated QLF file");
+    }
+  }
+
+  return true;
+}
+
+static bool
+skipPadding(wic_state *state, uint64_t padding)
+{ char buf[QLF_ALIGN];
+
+  if ( padding >= QLF_ALIGN ||
+       Sfread(buf, 1, (size_t)padding, state->file) != padding )
+    return qlfError(state, "Invalid padding in QLF file");
+
+  return true;
 }
 
 static bool
@@ -655,9 +721,15 @@ readBlocks(wic_state *state)
   { const char *desc = &sec->data[i];
     qlf_block block = {0};
 
-    if ( !readData(state, desc, &block.content) )
+    if ( !skipPadding(state, get_le64(desc+QLF_DESC_SIZE+8)) ||
+	 !readData(state, desc, &block.content) )
       return false;
     block.bodies = get_le64(desc+QLF_DESC_SIZE);
+    if ( (!state->map || state->verify == QLF_VERIFY_LOAD) &&
+	 !verifyData(state, &block.content) )
+    { freeData(&block.content);
+      return false;
+    }
     addBuffer(&state->blocks, block, qlf_block);
   }
   state->bodies.fd = Sopen_string(&state->bodies.input, "", 0, "r");
@@ -680,10 +752,13 @@ readSections(wic_state *state, qlf_section_id last)
   for(int i=0; i<=(int)last; i++)
   { qlf_section *sec = &state->section[i];
     qlf_data d = {0};
-    bool rc = ( readData(state, &header[i*QLF_DESC_SIZE], &d) &&
-		inflateData(state, &d) );
+    bool rc = readData(state, &header[i*QLF_DESC_SIZE], &d);
 
-    sec->data = d.data;			/* see closeSections() */
+    d.verified = false;			/* always verify */
+    rc = rc && verifyData(state, &d) && inflateData(state, &d);
+
+    sec->data   = d.data;		/* see closeSections() */
+    sec->mapped = d.mapped;
     if ( !rc )
       return false;
     sec->size = d.size;
@@ -701,13 +776,71 @@ readSections(wic_state *state, qlf_section_id last)
 }
 
 
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Mapped files.  Mapping makes loading independent from the size of the fact
+tables and shares their data between processes.  It is only used for files
+of at least GD->qlf.map_threshold bytes, as reading a small file is faster.
+The sections are verified while loading and the blocks on first use.
+
+Replacing the file is safe because the map refers to the old file.  This is
+what qcompile/1 does.  If the file is overwritten or truncated we get wrong
+data or the process crashes.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+static void
+releaseMap(void *ptr)
+{ qlf_map *map = ptr;
+
+  if ( ATOMIC_DEC(&map->references) == 0 )
+  {
+#ifdef O_QLF_MAP
+    munmap(map->start, map->size);
+#endif
+    free(map);
+  }
+}
+
+/* Called before reading.  If we can map the file, replace state->file by a
+   stream on the mapped memory.  Otherwise do nothing. */
+
+static void
+mapLoadFile(wic_state *state)
+{
+#ifdef O_QLF_MAP
+  int fno = Sfileno(state->file);
+  struct stat buf;
+  char *start;
+  qlf_map *map;
+
+  if ( fno >= 0 && fstat(fno, &buf) == 0 && S_ISREG(buf.st_mode) &&
+       buf.st_size > 0 && (uint64_t)buf.st_size < SIZE_MAX &&
+       (size_t)buf.st_size >= GD->qlf.map_threshold &&
+       lseek(fno, 0, SEEK_CUR) == 0 &&	/* nothing read */
+       (map=malloc(sizeof(*map))) )
+  { start = mmap(NULL, (size_t)buf.st_size, PROT_READ, MAP_SHARED, fno, 0);
+    if ( start == MAP_FAILED )
+    { free(map);
+      return;
+    }
+    map->start	    = start;
+    map->size	    = (size_t)buf.st_size;
+    map->references = 1;
+    state->map	    = map;
+    state->file	    = Sopen_string(&state->map_stream, start, map->size, "r");
+    state->wicFd    = state->file;
+  }
+#endif
+}
+
+
 static void
 closeSection(qlf_section *sec)
 { if ( sec->fd )
   { Sclearerr(sec->fd);
     sec->fd = NULL;
   }
-  free(sec->data);
+  if ( !sec->mapped )
+    free(sec->data);
   sec->data = NULL;
   sec->size = 0;
 }
@@ -721,7 +854,7 @@ closeSections(wic_state *state)
     closeSection(&state->section[i]);
   closeSection(&state->bodies);
   for(size_t i=0; i<count; i++)
-    free(fetchBuffer(&state->blocks, i, qlf_block).content.data);
+    freeData(&fetchBuffer(&state->blocks, i, qlf_block).content);
   emptyBuffer(&state->blocks, 0);
   state->wicFd = state->file;
 }
@@ -1380,6 +1513,7 @@ newLoadState(IOSTREAM *fd)
   memset(state, 0, sizeof(*state));
   state->file = state->wicFd = fd;
   state->references = 1;
+  state->verify = GD->qlf.verify;
   initBuffer(&state->volatile_ids);
   initBuffer(&state->blocks);
 #ifdef O_PLMT
@@ -1393,6 +1527,8 @@ static void
 releaseLoadState(wic_state *state)
 { if ( ATOMIC_DEC(&state->references) == 0 )
   { closeSections(state);
+    if ( state->map )
+      releaseMap(state->map);
     discardBuffer(&state->volatile_ids);
     discardBuffer(&state->blocks);
     if ( state->wicFile )
@@ -2372,6 +2508,14 @@ factsProperty(Definition def, atom_t key, term_t value)
 	i > 0 ? PL_unify_int64(value, i) : false;
 }
 
+/* True if the predicate has a fact table that may be in use.  The caller
+   holds the lock on def. */
+
+bool
+openedFacts(Definition def)
+{ return def->pending && def->pending->facts;
+}
+
 /* Forget the pending clauses, returning how many there were.  The caller
    holds the lock on def if it can be accessed by others. */
 
@@ -2386,8 +2530,7 @@ dropPendingClauses(Definition def)
     clear(def, P_QLF_PENDING);
     if ( body->facts )			/* may be running */
     { freeCodesDefinition(def, true);
-      dropFactRows(body->facts);
-      linger_always(&def->lingering, freeFactTable, body->facts);
+      dropFactTable(def, body->facts);
     }
     releaseLoadState(body->state);
     freeHeap(body, sizeof(*body));
@@ -2407,34 +2550,44 @@ takeFactTable(wic_state *state, Definition def, const qlf_body *body)
   qlf_block *b;
   FactTable ft;
   char *data;
+  void (*release)(void*);
+  void *closure;
   size_t size = (size_t)body->size;
 
   if ( !openBody(state, body->block, body->offset, body->size) )
     return NULL;
   state->wicFd = fd;
   b = &fetchBuffer(&state->blocks, body->block, qlf_block);
-  if ( b->bodies == 1 && body->offset == 0 )
-  { data = b->content.data;
+  data = b->content.data+body->offset;
+  if ( b->content.mapped && (uintptr_t)data%sizeof(int64_t) == 0 )
+  { ATOMIC_INC(&state->map->references);
+    release = releaseMap;
+    closure = state->map;
   } else
-  { if ( !(data = malloc(size+1)) )
-    { PL_no_memory();
-      return NULL;
+  { if ( b->bodies == 1 && body->offset == 0 && !b->content.mapped )
+    { b->content.data = NULL;		/* take the data of the block */
+    } else
+    { char *copy;
+
+      if ( !(copy = malloc(size+1)) )
+      { PL_no_memory();
+	return NULL;
+      }
+      data = memcpy(copy, data, size);
     }
-    memcpy(data, b->content.data+body->offset, size);
+    release = free;
+    closure = data;
   }
-  if ( !(ft=openFactTable(def, data, size)) ||
-       factTableRows(ft) != body->count )
-  { if ( ft )
-      freeFactTable(ft);		/* also frees data */
-    else if ( data != b->content.data )
-      free(data);
-    if ( ft && data == b->content.data )
-      b->content.data = NULL;
-    qlfError(state, "Invalid fact table");
+  if ( !(ft=openFactTable(def, data, size, release, closure)) )
+  { (*release)(closure);
+  } else if ( factTableRows(ft) != body->count )
+  { freeFactTable(ft);
+    ft = NULL;
+  }
+  if ( !ft )
+  { qlfError(state, "Invalid fact table");
     return NULL;
   }
-  if ( data == b->content.data )
-    b->content.data = NULL;
   discardBody(state, body->block);
   setFactTableSource(ft, body->generation,
 		     body->owner ? body->owner->index : 0,
@@ -2623,6 +2776,8 @@ loadPendingClauses(Definition def)
 	if ( ft )
 	  endFactConversion(ft, true);
 	dropPendingClauses(def);
+	if ( ft && !taken )
+	  registerDroppedFacts(def);
 	installed = true;
       }
       UNLOCKDEF(def);
@@ -3594,6 +3749,24 @@ storedData(wic_state *state, char *data, size_t size)
   return d;
 }
 
+/* Location in the file of the first block.  The sizes of the sections are
+   known if we do not compress.  Returns 0 if we do not need to align. */
+
+static int64_t
+locationOfBlocks(wic_state *state, const qlf_section *symbols)
+{ int64_t here;
+
+  if ( state->compress || (here=Stell64(state->file)) < 0 )
+    return 0;
+  here += QLF_HEADER_SIZE;
+  here += state->section[QS_SOURCES].size;
+  here += symbols->size;
+  here += state->section[QS_STATEMENTS].size;
+  here += entriesBuffer(&state->blocks, qlf_block)*QLF_BLOCK_DESC_SIZE;
+
+  return here;
+}
+
 static void
 describeData(char *desc, const qlf_data *d)
 { put_le64(desc,    d->size);
@@ -3605,11 +3778,12 @@ describeData(char *desc, const qlf_data *d)
    in QS_BLOCKS. */
 
 static bool
-storeBlocks(wic_state *state)
+storeBlocks(wic_state *state, const qlf_section *symbols)
 { qlf_block *blocks = baseBuffer(&state->blocks, qlf_block);
   size_t count = entriesBuffer(&state->blocks, qlf_block);
   char *data = state->bodies.data;
   IOSTREAM *fd = state->section[QS_BLOCKS].fd;
+  int64_t here = locationOfBlocks(state, symbols);
 
   for(size_t i=0; i<count; i++)
   { char desc[QLF_BLOCK_DESC_SIZE];
@@ -3618,7 +3792,11 @@ storeBlocks(wic_state *state)
     blocks[i].content = storedData(state, data, size);
     data += size;
     describeData(desc, &blocks[i].content);
+    if ( here && size >= QLF_BLOCK_SIZE )
+      blocks[i].padding = (uint32_t)(-(uint64_t)here%QLF_ALIGN);
+    here += here ? blocks[i].padding+size : 0;
     put_le64(&desc[QLF_DESC_SIZE], blocks[i].bodies);
+    put_le64(&desc[QLF_DESC_SIZE+8], blocks[i].padding);
     Sfwrite(desc, 1, sizeof(desc), fd);
   }
 
@@ -3649,7 +3827,7 @@ writeSections(wic_state *state)
       return PL_no_memory();
   }
 
-  if ( symbolTable(state, &symbols) && storeBlocks(state) )
+  if ( symbolTable(state, &symbols) && storeBlocks(state, &symbols) )
   { const size_t table = QS_COUNT*QLF_DESC_SIZE;
     char header[QLF_HEADER_SIZE];
     qlf_data stored[QS_COUNT];
@@ -3671,7 +3849,10 @@ writeSections(wic_state *state)
       writeData(fd, &stored[i], OUTPUT_SECTION(i)->data);
 #undef OUTPUT_SECTION
     for(size_t i=0; i<count; i++)
-    { writeData(fd, &blocks[i].content, data);
+    { static const char padding[QLF_ALIGN] = {0};
+
+      Sfwrite(padding, 1, blocks[i].padding, fd);
+      writeData(fd, &blocks[i].content, data);
       data += blocks[i].content.size;
     }
     rc = !Sferror(fd);
@@ -4462,7 +4643,7 @@ writeFactsAsClauses(wic_state *state)
       outOfCore();
     memcpy(data, baseBuffer(&image, char), size);
     discardBuffer(&image);
-    if ( !(ft=openFactTable(state->pred.def, data, size)) )
+    if ( !(ft=openFactTable(state->pred.def, data, size, free, data)) )
       outOfCore();			/* we just created it */
     for(size_t row=0; row<rows; row++)
     { if ( !factClause(ft, row, (Buffer)&buf) )
@@ -4511,6 +4692,8 @@ writeFacts(wic_state *state)
 
     initBuffer(&image);
     factImage(fb, (Buffer)&image);
+    if ( !state->compress )		/* indexes compress badly */
+      addFactIndex(state->pred.def, (Buffer)&image);
     Sfwrite(baseBuffer(&image, char), 1, entriesBuffer(&image, char),
 	    state->bodies.fd);
     discardBuffer(&image);
@@ -5108,6 +5291,36 @@ PRED_IMPL("$qlf_is_compatible", 1, qlf_is_compatible, 0)
   return qlfInfo(name, 0, 0, 0, 0, 0, 0, 0, 0);
 }
 
+/** '$qlf_verify'(+File) is det.
+ *
+ * Verify all checksums of a .qlf file.  Raises an exception if the file
+ * is damaged or not compatible with the current version.
+ */
+
+static
+PRED_IMPL("$qlf_verify", 1, qlf_verify, 0)
+{ char *name;
+  IOSTREAM *s;
+  wic_state *state;
+
+  if ( !PL_get_file_name(A1, &name, PL_FILE_ABSOLUTE) ||
+       !open_qlf_file(name, &s) )
+    return false;
+
+  state = newLoadState(s);
+  state->wicFile = store_string(name);
+  state->verify  = QLF_VERIFY_LOAD;
+  mapLoadFile(state);
+  bool rc = ( qlfIsCompatible(state, qlfMagic) &&
+	      qlfGetString(state->wicFd, NULL) != NULL && /* path */
+	      readSections(state, QS_BLOCKS) );
+  releaseLoadState(state);
+  Sclose(s);
+
+  return rc;
+}
+
+
 /** '$qlf_sources'(+File, -SourceFiles) is det.
  *
  * Unify SourceFiles with the files that are  embedded into the QLF file
@@ -5402,6 +5615,7 @@ qlfLoad(DECL_LD wic_state *state, Module *module)
   { absloadname = NULL;
   }
 
+  mapLoadFile(state);
   if ( !qlfIsCompatible(state, qlfMagic) )
     return false;
 
@@ -6407,6 +6621,7 @@ PL_qlf_get_double(IOSTREAM *s, double *fp)
 
 BeginPredDefs(wic)
   PRED_DEF("$qlf_versions",	    6, qlf_versions,	     0)
+  PRED_DEF("$qlf_verify",	    1, qlf_verify,	     0)
   PRED_DEF("$qlf_is_compatible",    1, qlf_is_compatible,    0)
   PRED_DEF("$qlf_sources",	    2, qlf_sources,	     0)
   PRED_DEF("$file_hash",	    2, file_hash,	     0)

@@ -2451,6 +2451,30 @@ production code.
 This option provides the default for the \term{qcompile}{+Atom} option
 of load_files/2.
 
+    \prologflagitem{qlf_map_threshold}{integer}{rw}
+Map \fileext{qlf} files of at least this number of bytes into memory
+instead of reading them.  Loading a mapped file does not depend on the
+size of the large predicates it contains, and processes that load the
+same file share the memory for tables with facts (see
+\prologflag{fact_table_threshold}).  A mapped file may be deleted or
+replaced, for example by qcompile/1 or by renaming a new file to it. It
+must \emph{not} be overwritten or truncated while it is in use: this may
+crash the process.  The value 0 maps all files.  Default is 1~MiB.  The
+flag has no effect on Windows, where a mapped file cannot be replaced,
+and in the WASM version.
+
+    \prologflagitem{qlf_verify}{atom}{rw}
+Defines when to verify the checksums of \fileext{qlf} files.  If a
+checksum does not match, this raises a \const{qlf_format_error}.  The
+default is \const{auto}, which verifies all data when loading the file,
+except for the clauses and facts of a mapped file (see
+\prologflag{qlf_map_threshold}).  These are verified when they are first
+used.  Verifying a table with facts reads all of its data.  Using
+\const{load}, all data is verified when loading the file.  Using
+\const{never}, the clauses and facts are not verified.  This avoids
+reading all data of huge tables, but running a damaged file has undefined
+behaviour.  See also qlf_verify/1.
+
     \prologflagitem{rational_syntax}{atom}{rw}
 Determines the read and write syntax for rational numbers. Possible
 values are \const{natural} (e.g., \exam{1/3}) or \const{compatibility}

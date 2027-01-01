@@ -2977,15 +2977,20 @@ removeClausesPredicate(Definition def, size_t sfindex, int fromfile)
 { GET_LD
   ClauseRef c, next;
   size_t deleted = 0;
+  size_t pending = 0;
   size_t memory = 0;
   gen_t update;
 
   if ( ison(def, P_THREAD_LOCAL) )
     return 0;
   if ( ison(def, P_QLF_PENDING) )	/* static, so all from one file */
-  { MCALL_CACHE_INVALIDATE();
-    deleted = dropPendingClauses(def);
+  { bool facts = openedFacts(def);
+
+    MCALL_CACHE_INVALIDATE();
+    pending = dropPendingClauses(def);
     freeCodesDefinition(def, true);
+    if ( facts )
+      registerDroppedFacts(def);
   }
 					/* before goals can see the erasure */
   if ( isoff(def, P_DYNAMIC) && def->impl.clauses.number_of_clauses )
@@ -3050,7 +3055,7 @@ removeClausesPredicate(Definition def, size_t sfindex, int fromfile)
     def->impl.clauses.last_clause = NULL;
   }
 
-  return deleted;
+  return pending+deleted;
 }
 
 
@@ -3397,7 +3402,8 @@ cleanDefinition(Definition def, DirtyDefInfo ddi, gen_t start,
 
 static bool
 mustCleanDefinition(const Definition def)
-{ return ( def->impl.clauses.erased_clauses > 0 );
+{ return ( def->impl.clauses.erased_clauses > 0 ||
+	   hasDroppedFactTable(def) );
 }
 
 
@@ -4189,6 +4195,18 @@ registerDirtyDefinition(DECL_LD Definition def)
   }
 }
 
+/* Called after dropping a fact table that has been used.  Clause GC must
+   free it.  We advance the generation because goals at the current
+   generation may use the table, while new goals do not. */
+
+void
+registerDroppedFacts(Definition def)
+{ GET_LD
+
+  next_generation(NULL);
+  registerDirtyDefinition(def);
+}
+
 static void
 unregisterDirtyDefinition(Definition def)
 { GET_LD
@@ -4234,11 +4252,11 @@ no_older_goal(Definition def, DirtyDefInfo ddi)
 static void
 maybeUnregisterDirtyDefinition(Definition def, DirtyDefInfo ddi)
 { if ( ison(def, P_DIRTYREG) &&
-       def->impl.clauses.erased_clauses == 0 &&
+       !mustCleanDefinition(def) &&
        ( ison(def, P_DYNAMIC) || no_older_goal(def, ddi) ) )
   { LOCKDEF(def);			/* See (*) */
     if ( ison(def, P_DIRTYREG) &&
-	 def->impl.clauses.erased_clauses == 0 &&
+	 !mustCleanDefinition(def) &&
 	 ( ison(def, P_DYNAMIC) || no_older_goal(def, ddi) ) )
       unregisterDirtyDefinition(def);
     UNLOCKDEF(def);
@@ -4765,7 +4783,7 @@ pl_garbage_collect_clauses(void)
       DirtyDefInfo ddi = val2ptr(v);
 
       if ( isoff(def, P_FOREIGN) &&
-	   def->impl.clauses.erased_clauses > 0 )
+	   mustCleanDefinition(def) )
       { size_t del = cleanDefinition(def, ddi,
 				     start_gen, (Buffer)&tr_starts,
 				     &rc);

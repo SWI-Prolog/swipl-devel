@@ -127,6 +127,7 @@ void		freeClauseRef(ClauseRef cref);
 void		acquire_clause(Clause cl);
 void		release_clause(Clause cl);
 ClauseRef	newClauseRef(Clause cl, word key);
+void		registerDroppedFacts(Definition def);
 size_t		removeClausesPredicate(Definition def,
 				       size_t sfindex, int fromfile);
 void		reconsultFinalizePredicate(sf_reload *rl, Definition def,

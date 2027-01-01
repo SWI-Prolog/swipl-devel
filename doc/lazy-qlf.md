@@ -629,6 +629,45 @@ Each step is useful by itself and can be measured.
     `-DFACT_TABLE_THRESHOLD=0`.  `scripts/test-qlf-pending swipl jobs 0`
     does this for the test programs themselves.
  6. Mapped files and indexes in the file.
+
+      - Mapped files: *done*.  Files from the size in the flag
+        `qlf_map_threshold` (1 Mb) are mapped.  The wic state and each fact
+        table hold a reference to the map.  Large blocks are aligned at 64
+        bytes.  Not for Windows (cannot replace a mapped file), WASM and
+        states (compressed).
+      - Verification: *done*.  The flag `qlf_verify` is one of `auto` (when
+        loading, for blocks of a mapped file on first use), `load` or
+        `never`.  `qlf_verify/1` verifies a file.
+      - A dropped or converted table is freed by clause GC.
+      - Indexes: *done*.  Tables from 100,000 rows (`FACTS_STORE_INDEX`)
+        store one index, on the first argument for which an index is
+        useful.  Smaller tables create it faster than we can notice and
+        states do not store it as it compresses badly.  Other indexes are
+        created on demand.
+      - Links in an index are 32 bits of which the top bit tells that a
+        row is the only one with this hash (`heads`) or that the next row
+        has the same key (`next`).  Rows with the same key follow each
+        other.  This avoids access to memory to find that there are no
+        more answers.  A table has at most 2^31 rows.
+      - Creating an index first distributes the rows over parts that fit
+        in the cache.
+
+    Loading a file with 10M facts, 148 Mb without and 262 Mb with index:
+
+    | | Read | Mapped | Mapped, `never` |
+    |---|---|---|---|
+    | Load | 103 ms | 0.19 ms | 0.17 ms |
+    | First call, on 1st argument | 4 ms | 63 ms | 4 ms |
+    | Same, if the index is not in the file | 225 ms | 225 ms | 220 ms |
+    | Private memory after this call | 281 Mb | 32 Mb | 32 Mb |
+    | Same, if the index is not in the file | 282 Mb | 134 Mb | |
+
+    Using a column that has no index in the file takes 220-290 ms for the
+    first call.  Finding a random row in a table with 100,000 rows takes
+    about the same time as for clauses (was twice as slow).
+
+    Testing: the full test suite passes if the system is built with
+    `-DQLF_MAP_THRESHOLD=0`.
  7. Fact tables for dynamic predicates: segments, updates, transactions.
  8. Possibly: store the head selection code in the body instead of
     computing it on the first call.  This is about 8% of the time for

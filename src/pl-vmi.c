@@ -3832,9 +3832,16 @@ VMI(S_VIRGIN, 0, 0, ())
 
   if ( ison(DEF, P_QLF_PENDING) )
   { bool rc;
+    fid_t fid;
 
     SAVE_REGISTERS(QID);
-    rc = openPendingFacts(DEF) || loadPendingClauses(DEF);
+    if ( (fid = PL_open_foreign_frame()) ) /* may raise exceptions */
+    { rc = openPendingFacts(DEF) ||
+	   (!exception_term && loadPendingClauses(DEF));
+      PL_close_foreign_frame(fid);
+    } else
+    { rc = false;
+    }
     LOAD_REGISTERS(QID);
     if ( !rc )
       THROW_EXCEPTION;

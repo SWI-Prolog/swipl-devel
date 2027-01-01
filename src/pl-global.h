@@ -52,6 +52,9 @@
 #ifndef FACT_TABLE_THRESHOLD		/* set to 0 for testing */
 #define FACT_TABLE_THRESHOLD 8		/* default for the Prolog flag */
 #endif
+#ifndef QLF_MAP_THRESHOLD		/* set to 0 for testing */
+#define QLF_MAP_THRESHOLD (1024*1024)	/* default for the Prolog flag */
+#endif
 #define MODULE_CACHE_SIZE 8		/* Per thread cache of lookupModule() */
 #define FLAG_CACHE_SIZE 16		/* Per thread cache of lookupFlag() */
 #define MCALL_CACHE_SIZE  4		/* Per thread cache of the meta-call */
@@ -117,6 +120,11 @@ struct PL_global_data
     TablePP	tables;			/* hidden predicate --> predicate */
     TablePP	rows;			/* Clause --> fact_row */
   } facts;
+
+  struct				/* see pl-qlf.c */
+  { size_t	map_threshold;		/* flag qlf_map_threshold */
+    qlf_verify_mode verify;		/* flag qlf_verify */
+  } qlf;
 
   struct
   { void *	DB;			/* program resource database */

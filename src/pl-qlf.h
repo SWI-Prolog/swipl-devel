@@ -54,6 +54,7 @@ bool		pendingFacts(Definition def);
 struct fact_table *accessFacts(Definition def);
 bool		factsProperty(Definition def, atom_t key, term_t value);
 size_t		dropPendingClauses(Definition def);
+bool		openedFacts(Definition def);
 
 /* Must be called before inspecting or changing the clauses of def */
 

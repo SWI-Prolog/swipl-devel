@@ -35,6 +35,7 @@
 :- module('$qlf',
           [ qcompile/1,         % :Files
             qcompile/2,         % :Files, +Options
+            qlf_verify/1,       % :File
             '$qload_file'/5,    % +Path, +Module, -Ac, -LM, +Options
             '$qload_stream'/5   % +Stream, +Module, -Ac, -LM, +Options
           ]).
@@ -46,7 +47,8 @@
 
 :- meta_predicate
     qcompile(:),
-    qcompile(:, +).
+    qcompile(:, +),
+    qlf_verify(:).
 
 :- thread_local
     qinclude/1.
@@ -96,6 +98,17 @@ qcompile_(FileName, _Module, _Options) :-
     user:prolog_file_type(PlExt, qlf),
     throw(error(permission_error(compile, qlf, Absolute),
                 context(qcompile/1, 'No Prolog source file'))).
+
+%!  qlf_verify(:File) is det.
+%
+%   Verify that the .qlf file File is not damaged.
+
+qlf_verify(_:Spec) :-
+    absolute_file_name(Spec, File,
+                       [ file_type(qlf),
+                         access(read)
+                       ]),
+    '$qlf_verify'(File).
 
 %!  '$qload_file'(+File, +Module, -Action, -LoadedModule, +Options)
 %
