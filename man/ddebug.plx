@@ -246,6 +246,7 @@ where the variable first appears.  If a goal has no proof, this only shows the
 values from calling the predicate and of goals that were called once and have
 one answer.  In that case the results of the goals are also shown.  This text is
 not part of the source.  Hover a variable or its value to see more of the value.
+The tooltip of a variable without a value is \textsf{(unbound)}.
 The popup menu opens the value in a window or copies it.  The key \const{v}
 opens the value of the variable at the caret or, if there is none, the goal.  Use
 \textsf{View goal} from the popup menu of a goal to see large arguments.  The line above the source tells what is shown.
@@ -265,6 +266,16 @@ the calls made by this goal, such as goals that failed or were called by a
 failure driven loop.  Likewise, the goals called by a tabled goal are searched
 after going to this goal.
 
+A program normally has many auxiliary predicates that only exist to implement
+another predicate.  \const{K} or the first button left of the filter shows only
+the goals of the other predicates, the \emph{key} predicates.  Goals between
+these are hidden.  The key predicates are found from the source, starting with the
+query: predicates that are exported or called from another file of the same
+module, that are called through negation and that are used by more than one of
+these.  Predicates that call each other are represented by one or more of them.
+Predicates that only have facts are not shown.  This is most useful for programs
+that use modules.
+
 For programs that use tabling, \const{T} or the button left of the filter shows
 only the tabled goals.  Goals between these are hidden.  The goals that decide
 the result are opened, such as the undefined goals below an undefined goal and
@@ -274,7 +285,7 @@ negation is true.  Each table is opened only once.  Other goals for the same
 table are marked \textsf{seen}; click them to go to the open one.  \const{U}
 shows only the tabled goals that are undefined, which shows the loops through
 negation.  Use the same key again to show all goals.  The filter can be combined
-with both.  It opens tables to find goals, up to a limit.
+with these.  It opens tables to find goals, up to a limit.
 
 If a goal or one of its answers is undefined, \const{r} or \textsf{Residual
 program} from the popup menu of the goal shows its residual program, i.e.,

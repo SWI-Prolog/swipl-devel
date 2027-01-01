@@ -1,10 +1,10 @@
 # Which part of the tree explains the result?
 
-Status: study.  `dd_tabled/4` and showing only tabled or undefined goals in
+Status: study.  `dd_outline/4` and showing only tabled or undefined goals in
 `gddebug/1` are implemented.  This uses the rules below to decide which goals to
 _open_ (option `open(decisive)`).  It shows all tabled goals below a goal that is
-open, so nothing is hidden if the rules are wrong.  Hiding goals using these
-rules is a prototype.
+open, so nothing is hidden if the rules are wrong.  Showing only goals for _key
+predicates_ is implemented as well (2027-01-01), see below.
 
 The tree of all goals is complete, but too large to read.  We want a small
 tree that tells the user why the result is what it is.
@@ -12,7 +12,7 @@ tree that tells the user why the result is what it is.
 ## Tabled goals only
 
 For programs that use tabling to define the problem (WFS), the tabled goals
-are the concepts and the other goals are plumbing.  `dd_tabled/4` skips the
+are the concepts and the other goals are plumbing.  `dd_outline/4` skips the
 latter.  Two things keep this finite and readable:
 
   - Open a table once.  Other occurrences refer to it.  Without this the
@@ -64,14 +64,16 @@ Known weaknesses:
     `open(decisive)` also opens a failed goal if it is the only one, which
     solves this case.  It leaves a failed goal closed if there are several
     goals below it that all failed, e.g., the RDF rules.
-  - `dd_tabled/4` does not tell which goals belong to the same clause.  We
+  - `dd_outline/4` does not tell which goals belong to the same clause.  We
     need this to say "this clause failed because of this goal" and to drop
     failed goals from clauses that do not matter.
   - One program is not enough to conclude that the rules are good.
 
 ## Hide auxiliary predicates
 
-Proposed by Jan (2026-12-31), not implemented.  The overview of the call graph
+Proposed by Jan (2026-12-31).  Implemented by `key_predicates/2` of
+`library(prolog_key_predicates)` and the option `select(predicates(PIs))` of
+`dd_outline/4`; `K` in `gddebug/1`.  The overview of the call graph
 of a file hides predicates that only support another predicate.  P supports D
 if all calls from the entry points of the file to P go through D, i.e., D
 _dominates_ P.  The entry points are the exported and dynamic predicates and
@@ -96,11 +98,11 @@ overview.
     other file, such as `supportive_rule/3` and `negation/2`.  This needs
     the dominators of the program rather than those of the file.
   - `file_dominators/2` is not exported and uses the model of the xpce tool.
-    The algorithm must move to a library that does not need xpce.
+    Done: the algorithm moved to `library(ugraph_dominators)`.
 
 ## Mutual recursion
 
-Also proposed by Jan (2026-12-31), not implemented.  Dominators do not hide
+Also proposed by Jan (2026-12-31), implemented as above.  Dominators do not hide
 all auxiliaries of a loop: if a loop can be entered at two predicates, neither
 dominates the other.  So, consider the loop (SCC of the call graph) as a unit
 that is represented by one or more of its predicates and skip goals for the
@@ -162,9 +164,19 @@ they treat exported predicates.
     The other predicates are the access to the theory, e.g.,
     `supportive_rule/3`.
 
-So, exported predicates that have rules are good candidates.  This depends on
-the program using modules.  Not yet tried on recorded trees, so we do not know
-how many _goals_ this shows.
+So, exported predicates that have rules are good candidates.  `key_predicates/2`
+implements this (third row).  For `chat_process/2` the tree now opens with the
+phases.  Notes:
+
+  - This depends on the program using modules or several files.  For a program
+    in one file without exports only the query and predicates called through
+    negation remain, and the window tells there is nothing else to show.
+  - It uses the static call graph, so predicates that are only reached by a
+    call we cannot see in the source are not shown.
+  - Goals inside goals that hide their calls, such as findall/3, are only found
+    after `s`, as for all goals.
+  - Goals of untabled predicates are never marked _seen_: the same goal may
+    have another proof.
 
 ## Programs that do not use tabling
 
@@ -195,17 +207,17 @@ explanation from memory, so we can verify what it shows:
      for the text filter.  A path that does not exist is an error for the
      LLM.  All goals, results and bindings come from the recorded data.
 
-This needs a request for `dd_tabled/4` in `dd_request/3` and a way to send a
+This needs a request for `dd_outline/4` in `dd_request/3` and a way to send a
 list of paths to the window of a thread.  Both can use the queue that handles
 the requests of the user.
 
 ## Next steps
 
-  1. Provide the clause of each goal in `dd_tabled/4` and use this in the rule
+  1. Provide the clause of each goal in `dd_outline/4` and use this in the rule
      for failed goals.
   2. Try the rules on more programs: win/1 on larger graphs, the programs in
      `tabling.md` and OpenRuleBench.  Compare to what a user needs to see.
   3. Done for `chat80` and DR-Prolog, see _Results on two programs_.  Next:
      count the goals that remain in recorded trees.
-  4. If this holds, add the rules as a third way to show goals.
+  4. Done: `K` in `gddebug/1`.  Next: get experience and adjust the rules.
   5. Do the LLM experiment on a program without tabling, e.g., `chat80`.

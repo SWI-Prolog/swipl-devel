@@ -10,8 +10,8 @@ Added to step 3 (2026-12-31):
     goals in the thread that is debugged.  The tree combines this with the
     goals it has seen, because the children of a tabled goal are not part of
     the recorded data.
-  - **Tabled goals only** (`T`) and **undefined tabled goals only** (`U`).
-    See `dd_tabled/4` and [explain.md](explain.md).
+  - **Goals for key predicates only** (`K`), **tabled goals only** (`T`) and **undefined tabled goals only** (`U`).
+    See `dd_outline/4` and [explain.md](explain.md).
   - **Residual program** of an undefined goal, in a PceEmacs buffer in Prolog
     mode, one for each goal.  See `dd_residual_program/2`.
 
