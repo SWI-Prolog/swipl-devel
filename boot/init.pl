@@ -2428,6 +2428,10 @@ load_files(Module:Files, Options) :-
 '$noload'(not_loaded, FullFile, _) :-
     source_file(FullFile),
     !.
+'$noload'(changed, FullFile, _) :-      % load was rolled back
+    '$source_file_property'(FullFile, outdated, true),
+    !,
+    fail.
 '$noload'(changed, Derived, _) :-
     '$derived_source'(_FullFile, Derived, LoadTime),
     time_file(Derived, Modified),

@@ -4528,7 +4528,9 @@ lets the goal see the replacement dynamic clauses without publishing
 them to other threads. On leaving the snapshot the original clauses
 remain, subject to concurrent updates. A successful transaction/1
 commits the replacements. Rolling back the dynamic clauses does not
-undo the other effects of loading the file.
+undo the other effects of loading the file. In this case the file is
+considered modified and is loaded again by make/0 or when loaded using
+the load_files/2 option \term{if}{changed}.
 
 \begin{description}
     \predicate{transaction}{1}{:Goal}

@@ -37,6 +37,7 @@
 
 #include "pl-incl.h"
 #include "pl-transaction.h"
+#include "pl-srcfile.h"
 #include "pl-event.h"
 #include "pl-dbref.h"
 #include "pl-tabling.h"
@@ -99,9 +100,66 @@ typedef struct tr_stack
   TablePW	    clauses;		/* Parent changed clauses */
   TablePW	    predicates;		/* Parent changed predicates */
   struct tbl_trail *table_trail;	/* Parent changes to tables */
+  struct tr_source *sources;		/* Parent changed source files */
   term_t	    id;			/* Parent goal */
   unsigned int	    flags;		/* TR_* flags */
 } tr_stack;
+
+/* Loading a file inside a transaction updates static code and the
+ * administration that the file is loaded globally, while its clauses for
+ * dynamic predicates are part of the transaction.  If the transaction is
+ * rolled back, the file is only partially loaded.  We keep track of the
+ * files that changed dynamic predicates, such that we can mark them as
+ * `outdated` on rollback and make/0 reloads them.
+ */
+
+typedef struct tr_source
+{ SourceFile	    file;		/* File (referenced) */
+  struct tr_source *next;
+} tr_source;
+
+void
+transaction_changed_source(DECL_LD SourceFile sf)
+{ for(tr_source *s = LD->transaction.sources; s; s = s->next)
+  { if ( s->file == sf )
+      return;
+  }
+
+  tr_source *s = allocHeapOrHalt(sizeof(*s));
+  acquireSourceFile(sf);
+  s->file = sf;
+  s->next = LD->transaction.sources;
+  LD->transaction.sources = s;
+}
+
+#define finish_sources(rollback) LDFUNC(finish_sources, rollback)
+static void
+finish_sources(DECL_LD bool rollback)
+{ tr_source *s = LD->transaction.sources;
+
+  LD->transaction.sources = NULL;
+  while(s)
+  { tr_source *next = s->next;
+
+    if ( rollback )
+      setOutdatedSourceFile(s->file, true);
+    releaseSourceFile(s->file);
+    freeHeap(s, sizeof(*s));
+    s = next;
+  }
+}
+
+static void
+merge_sources(tr_stack *parent, tr_source *sources)
+{ if ( sources )
+  { tr_source *last = sources;
+
+    while(last->next)
+      last = last->next;
+    last->next = parent->sources;
+    parent->sources = sources;
+  }
+}
 
 static void
 tr_free_clause_symbol(table_key_t k, table_value_t v)
@@ -563,6 +621,7 @@ transaction_discard(DECL_LD)
       LD->transaction.predicates = NULL;
     }
   }
+  finish_sources(true);
 
   return rc;
 }
@@ -732,6 +791,7 @@ transaction(DECL_LD term_t goal, term_t constraint, term_t lock, int flags)
 			.clauses     = LD->transaction.clauses,
 			.predicates  = LD->transaction.predicates,
 			.table_trail = LD->transaction.table_trail,
+			.sources     = LD->transaction.sources,
 			.parent      = LD->transaction.stack,
 			.id          = LD->transaction.id,
 			.flags       = LD->transaction.flags
@@ -744,6 +804,7 @@ transaction(DECL_LD term_t goal, term_t constraint, term_t lock, int flags)
     LD->transaction.gen_nest    = LD->transaction.generation;
     LD->transaction.flags       = flags;
     LD->transaction.table_trail = NULL;
+    LD->transaction.sources     = NULL;
     rc = callProlog(NULL, goal, PL_Q_PASS_EXCEPTION, NULL);
     if ( rc && constraint )
       rc = callProlog(NULL, constraint, PL_Q_PASS_EXCEPTION, NULL);
@@ -780,6 +841,8 @@ transaction(DECL_LD term_t goal, term_t constraint, term_t lock, int flags)
 	{ parent.predicates = LD->transaction.predicates;
 	}
       }
+
+      merge_sources(&parent, LD->transaction.sources);
     } else
     { nested_discard:
       rc = transaction_discard() && rc;
@@ -790,6 +853,7 @@ transaction(DECL_LD term_t goal, term_t constraint, term_t lock, int flags)
     LD->transaction.clauses     = parent.clauses;
     LD->transaction.predicates  = parent.predicates;
     LD->transaction.table_trail = parent.table_trail;
+    LD->transaction.sources     = parent.sources;
     LD->transaction.stack       = parent.parent;
     LD->transaction.id          = parent.id;
     LD->transaction.flags	= parent.flags;
@@ -848,6 +912,7 @@ transaction(DECL_LD term_t goal, term_t constraint, term_t lock, int flags)
     }
     LD->transaction.id         = 0;
     LD->transaction.generation = 0;
+    finish_sources(false);		/* committed */
     LD->transaction.gen_max    = 0;
     LD->transaction.gen_base   = GEN_INFINITE;
     LD->transaction.gen_start  = 0;

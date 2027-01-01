@@ -106,12 +106,22 @@ make_no_trace :-
 %   matching is used to compensate for   inconsistent float handling and
 %   possible timing jitter.
 %
+%   (**) The file was (re)loaded in a transaction that was rolled back.
+%   This discards the clauses for dynamic predicates, but not the rest.
+%
 %   @see https://github.com/SWI-Prolog/swipl-devel/issues/303
 
 modified_file(File) :-
     source_file_property(Source, modified(Time)),
     \+ source_file_property(Source, included_in(_,_)),
     Time > 0.0,                     % See source_file/1
+    (   '$source_file_property'(Source, outdated, true),
+        exists_file(Source)
+    ->  File = Source               % (**)
+    ;   modified_file(Source, Time, File)
+    ).
+
+modified_file(Source, Time, File) :-
     (   source_file_property(Source, derived_from(File, LoadTime))
     ->  true
     ;   File = Source,

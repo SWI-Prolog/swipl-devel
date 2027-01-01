@@ -2500,6 +2500,7 @@ struct sourceFile
   unsigned	from_state : 1;		/* Loaded from resource DB state */
   unsigned	resource   : 1;		/* Loaded from resource DB file */
   unsigned	recount    : 1;		/* transactional reload: count visible clauses */
+  unsigned	outdated   : 1;		/* (re)load was (partly) rolled back */
 };
 
 typedef struct srcfile_array

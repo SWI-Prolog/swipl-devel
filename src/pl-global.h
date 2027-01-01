@@ -1029,6 +1029,7 @@ struct PL_local_data
     TablePW	      clauses;		/* Affected clauses */
     TablePW	      predicates;	/* Pred --> last modified */
     struct tbl_trail *table_trail;	/* Affected tables */
+    struct tr_source *sources;		/* Files that changed clauses */
     term_t	      id;		/* Default the goal */
     struct tr_stack  *stack;		/* Nested transaction stack */
     unsigned int      flags;		/*  */

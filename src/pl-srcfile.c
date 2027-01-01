@@ -36,6 +36,7 @@
 
 /*#define O_DEBUG 1*/
 #include "pl-srcfile.h"
+#include "pl-transaction.h"
 #include "pl-headsel.h"
 #include "pl-comp.h"
 #include "pl-dbref.h"
@@ -486,6 +487,17 @@ addProcedureSourceFile(SourceFile sf, Procedure proc)
 }
 
 
+/* An outdated file is partially loaded because it was (re)loaded in a
+   transaction that was rolled back.  See transaction_changed_source(). */
+
+void
+setOutdatedSourceFile(SourceFile sf, bool outdated)
+{ LOCKSRCFILE(sf);
+  sf->outdated = outdated;
+  UNLOCKSRCFILE(sf);
+}
+
+
 /* Drop the back-reference acquired by addProcedureSourceFile().  An
    unloaded procedure may be defined again by a different file. Leaving
    its old index here reports the wrong source and can skip registration
@@ -882,6 +894,8 @@ PRED_IMPL("$source_file_property", 3, source_file_property, 0)
       rc = PL_unify_integer(A3, sf ? sf->count : 0);
     else if ( property == ATOM_reloading )
       rc = PL_unify_bool(A3, sf ? sf->reload != NULL : 0);
+    else if ( property == ATOM_outdated )
+      rc = PL_unify_bool(A3, sf ? sf->outdated : false);
     else if ( property == ATOM_number_of_clauses )
       rc = PL_unify_int64(A3, sf ? source_clause_count(sf) : 0);
     else if ( property == ATOM_resource )
@@ -1208,6 +1222,20 @@ copy_clause_source(Clause dest, Clause src)
 }
 
 
+/* Add a clause from sf, recording that sf must be reloaded if we are in
+   a transaction that is rolled back. */
+#define assert_source_clause(sf, proc, clause, where) \
+	LDFUNC(assert_source_clause, sf, proc, clause, where)
+static ClauseRef
+assert_source_clause(DECL_LD SourceFile sf, Procedure proc, Clause clause,
+		     ClauseRef where)
+{ if ( sf && transactional_reload(proc->definition) )
+    transaction_changed_source(sf);
+
+  return assertProcedure(proc, clause, where);
+}
+
+
 #define keep_clause(sf, r, clause) LDFUNC(keep_clause, sf, r, clause)
 static ClauseRef
 keep_clause(DECL_LD SourceFile sf, p_reload *r, Clause clause)
@@ -1222,7 +1250,7 @@ keep_clause(DECL_LD SourceFile sf, p_reload *r, Clause clause)
   { /* A line or include change must not mutate the original clause
        while the transaction can still be rolled back. */
     if ( keep->line_no != clause->line_no || keep->source_no != clause->source_no )
-      return assertProcedure(sf->current_procedure, clause, cref);
+      return assert_source_clause(sf, sf->current_procedure, clause, cref);
     deleteHTablePP(LD->reload.pending, keep);
   } else
     keep->generation.erased = GEN_MAX;
@@ -1394,7 +1422,7 @@ assertProcedureSource(DECL_LD SourceFile sf, Procedure proc, Clause clause)
     }
 
     if ( ison(reload, P_NEW|P_NO_CLAUSES) )
-      return assertProcedure(proc, clause, CL_END);
+      return assert_source_clause(sf, proc, clause, CL_END);
 
     if ( (cref = reload->current_clause) )
     { ClauseRef cref2;
@@ -1455,7 +1483,7 @@ assertProcedureSource(DECL_LD SourceFile sf, Procedure proc, Clause clause)
 
     /* assertProcedure() already assigned a transaction generation and
        recorded the new clause. Only ordinary reloads need a fixup. */
-    if ( (cref=assertProcedure(proc, clause, cref)) &&
+    if ( (cref=assert_source_clause(sf, proc, clause, cref)) &&
 	 reload->generation < GEN_TRANSACTION_BASE )
       cref->value.clause->generation.created = sf->reload->reload_gen;
     return cref;
@@ -1463,7 +1491,7 @@ assertProcedureSource(DECL_LD SourceFile sf, Procedure proc, Clause clause)
   { sf->number_of_clauses++;
   }
 
-  return assertProcedure(proc, clause, CL_END);
+  return assert_source_clause(sf, proc, clause, CL_END);
 }
 
 
@@ -1810,6 +1838,7 @@ retract_pending(DECL_LD SourceFile sf, Definition def)
 
       if ( val2ptr(v) == sf && (!def || cl->predicate == def) )
       { deleteHTablePP(pending, cl);
+	transaction_changed_source(sf);
 	if ( rc && !retractClauseDefinition(cl->predicate, cl, true) )
 	  rc = false;
       }
@@ -2020,6 +2049,7 @@ bool
 startConsult(SourceFile sf)
 { acquireSourceFile(sf);
   sf->ltime = WallTime();
+  setOutdatedSourceFile(sf, false);
   if ( sf->count++ > 0 )		/* This is a re-consult */
   { if ( !startReconsultFile(sf) )
     { releaseSourceFile(sf);
