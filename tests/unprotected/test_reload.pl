@@ -364,6 +364,22 @@ test(del_meta_predicate) :-
     assertion(del_meta_predicate:p(x)),
     reload(del_meta_predicate, 2),
     assertion(\+ del_meta_predicate:p(x)).
+test(new_declared,                      % declarations for new predicates
+     [ forall(member(Old, [reconsult, unload])),
+       cleanup(unload_file('new_declared.pl')),
+       M == user
+     ]) :-
+    reload(new_declared, 1),
+    (   Old == unload
+    ->  unload_file('new_declared.pl')
+    ;   true
+    ),
+    reload(new_declared, 2),
+    assertion(\+ new_declared:q(x)),
+    assertion(new_declared:q(y)),
+    assertion(predicate_property(new_declared:q(_), meta_predicate(q(:)))),
+    assertion(predicate_property(new_declared:s, public)),
+    @(new_declared:r(M), user).
 test(del_export, Exports == [p1/0]) :-
     reload(del_export, 1),
     reload(del_export, 2),
