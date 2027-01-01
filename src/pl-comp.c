@@ -60,6 +60,7 @@
 #include "pl-gc.h"
 #include "pl-index.h"
 #include "pl-qlf.h"
+#include "pl-facts.h"
 #include "pl-setup.h"
 #include "pl-termwalk.c"
 #include <limits.h>
@@ -8950,6 +8951,63 @@ protected_predicate(DECL_LD Definition def)
 #define IS_CLAUSE 0x1
 #define IS_RULE   0x2
 
+/* Enumerate the clauses of a fact table without creating clauses.  As for
+   clauses, rule/2,3 only uses the instantiated arguments of the head to
+   select facts and does not bind the head.  The
+   state starts with a clause_choice whose `cref` is NULL to tell it from
+   the state used for real clauses. */
+
+typedef struct facts_choice
+{ struct clause_choice chp;		/* must be first */
+  Definition	def;
+  FactTable	facts;
+  size_t	row;			/* next row */
+} facts_choice;
+
+static foreign_t
+clause_facts(term_t head, term_t body, term_t ref, int flags,
+	     facts_choice *state, control_t PL__ctx)
+{ PRED_LD
+  size_t arity = state->def->functor->arity;
+  term_t plain = PL_new_term_ref();
+  term_t av    = PL_new_term_refs(arity);
+  term_t out   = 0;			/* rule/2,3 */
+  Module m = NULL;
+  size_t next;
+  bool rc;
+
+  rc = ( plain && av && PL_strip_module(head, &m, plain) );
+  for(size_t i=0; i<arity && rc; i++)
+    _PL_get_arg(i+1, plain, av+i);
+  if ( rc )
+  { if ( (flags&IS_CLAUSE) )
+      rc = PL_unify_atom(body, ATOM_true);
+    else
+      rc = ( (out=PL_new_term_refs(arity)) &&
+	     PL_cons_functor_v(plain, state->def->functor->functor, out) &&
+	     PL_unify(body, plain) );
+  }
+  if ( rc )
+    rc = solveFacts(state->facts, av, out, ref, state->row, &next);
+
+  if ( rc && next != NO_ROW )
+  { if ( CTX_CNTRL == FRG_FIRST_CALL )
+    { facts_choice *copy = allocForeignState(sizeof(*copy));
+
+      *copy = *state;
+      state = copy;
+    }
+    state->row = next;
+    ForeignRedoPtr(state);
+  }
+
+  popPredicateAccess(state->def);
+  if ( CTX_CNTRL != FRG_FIRST_CALL )
+    freeForeignState(state, sizeof(*state));
+
+  return rc;
+}
+
 
 static foreign_t
 clause(term_t head, term_t body, term_t ref, term_t bindings, int flags,
@@ -9017,7 +9075,21 @@ clause(term_t head, term_t body, term_t ref, term_t bindings, int flags,
       if ( !isDefinedProcedure(proc) && ison(def, P_AUTOLOAD) )
 	def = trapUndefined(def);
 
-      if ( protected_predicate(def) || !ensureClauses(def) ||
+      if ( protected_predicate(def) )
+      { releaseProcedureRef(proc);
+	return false;
+      }
+      if ( !bindings && ison(def, P_QLF_PENDING) &&
+	   pushPredicateAccessObj(def) )
+      { facts_choice state = { .def = def, .row = FACTS_FIRST };
+
+	if ( (state.facts=accessFacts(def)) )
+	{ releaseProcedureRef(proc);
+	  return clause_facts(head, body, ref, flags, &state, PL__ctx);
+	}
+	popPredicateAccess(def);
+      }
+      if ( !ensureClauses(def) ||
 	   !(dref=pushPredicateAccessObj(def)) )
       { releaseProcedureRef(proc);
 	return false;
@@ -9030,10 +9102,20 @@ clause(term_t head, term_t body, term_t ref, term_t bindings, int flags,
     }
     case FRG_REDO:
       chp = CTX_PTR;
+      if ( !chp->cref )
+	return clause_facts(head, body, ref, flags, (facts_choice*)chp,
+			    PL__ctx);
       def = chp->cref->value.clause->predicate;
       break;
     case FRG_CUTTED:
       chp = CTX_PTR;
+      if ( !chp->cref )
+      { facts_choice *state = (facts_choice*)chp;
+
+	popPredicateAccess(state->def);
+	freeForeignState(state, sizeof(*state));
+	return true;
+      }
       def = chp->cref->value.clause->predicate;
       popPredicateAccess(def);
       freeForeignState(chp, sizeof(*chp));
@@ -9139,6 +9221,8 @@ PRED_IMPL("rule", va, rule, PL_FA_TRANSPARENT|PL_FA_NONDETERMINISTIC)
 typedef struct
 { ClauseRef clause;			/* pointer to the clause */
   int       index;			/* nth-1 index */
+  FactTable facts;			/* or: table for the clauses */
+  Definition def;			/* predicate for `facts` */
 } *Cref;
 
 
@@ -9154,6 +9238,7 @@ PRED_IMPL("nth_clause",  3, nth_clause, PL_FA_TRANSPARENT|PL_FA_NONDETERMINISTIC
   Procedure proc;
   Definition def;
   Cref cr;
+  size_t row;
 #ifdef O_LOGICAL_UPDATE
   gen_t generation;
 #endif
@@ -9162,7 +9247,7 @@ PRED_IMPL("nth_clause",  3, nth_clause, PL_FA_TRANSPARENT|PL_FA_NONDETERMINISTIC
   { cr = CTX_PTR;
 
     if ( cr )
-    { def = cr->clause->value.clause->predicate;
+    { def = cr->facts ? cr->def : cr->clause->value.clause->predicate;
       popPredicateAccess(def);
       freeForeignState(cr, sizeof(*cr));
     }
@@ -9178,6 +9263,11 @@ PRED_IMPL("nth_clause",  3, nth_clause, PL_FA_TRANSPARENT|PL_FA_NONDETERMINISTIC
 	return false;			/* I do not belong to a predicate */
 
       def = clause->predicate;
+      if ( factClauseRow(clause, &row) )
+      { return ( PL_unify_int64(n, row+1) &&
+		 unify_definition(contextModule(LD->environment), p, def,
+				  0, 0) );
+      }
       if ( !(dref = pushPredicateAccessObj(def)) )
 	return false;
       generation = dref->generation;
@@ -9212,6 +9302,29 @@ PRED_IMPL("nth_clause",  3, nth_clause, PL_FA_TRANSPARENT|PL_FA_NONDETERMINISTIC
       return false;
 
     def = getProcDefinition(proc);
+    if ( ison(def, P_QLF_PENDING) && pushPredicateAccessObj(def) )
+    { FactTable ft = accessFacts(def);
+
+      if ( ft )
+      { int64_t nth;
+	bool rc;
+
+	if ( PL_is_variable(n) )
+	{ cr = allocForeignState(sizeof(*cr));
+	  cr->clause = NULL;
+	  cr->index  = 1;
+	  cr->facts  = ft;
+	  cr->def    = def;
+	  goto next_fact;
+	}
+	rc = ( PL_get_int64(n, &nth) &&
+	       nth >= 1 && (uint64_t)nth <= factTableRows(ft) &&
+	       unifyFactRef(ft, (size_t)nth-1, ref) );
+	popPredicateAccess(def);
+	return rc;
+      }
+      popPredicateAccess(def);
+    }
     if ( !ensureClauses(def) ||
 	 !(dref = pushPredicateAccessObj(def)) )
       return false;
@@ -9248,9 +9361,24 @@ PRED_IMPL("nth_clause",  3, nth_clause, PL_FA_TRANSPARENT|PL_FA_NONDETERMINISTIC
     cr = allocForeignState(sizeof(*cr));
     cr->clause = cref;
     cr->index  = 1;
+    cr->facts  = NULL;
     setGenerationFrameVal(environment_frame, generation);
   } else
   { cr = CTX_PTR;
+    if ( cr->facts )
+    { bool rc;
+
+    next_fact:
+      rc = ( PL_unify_integer(n, cr->index) &&
+	     unifyFactRef(cr->facts, cr->index-1, ref) );
+      if ( rc && (size_t)cr->index < factTableRows(cr->facts) )
+      { cr->index++;
+	ForeignRedoPtr(cr);
+      }
+      popPredicateAccess(cr->def);
+      freeForeignState(cr, sizeof(*cr));
+      return rc;
+    }
     def = cr->clause->value.clause->predicate;
     generation = generationFrame(environment_frame);
   }
@@ -9489,6 +9617,8 @@ vm_list(Code start, Code end)
 	case S_TRUSTME:
 	case S_LIST:
 	case S_LIST_FF:
+	case S_FACTS:
+	case S_FACTS_REDO:
 	  return;
       }
     }
@@ -10069,6 +10199,8 @@ PRED_IMPL("$vm_assert", 3, vm_assert, PL_FA_TRANSPARENT)
     if ( PL_get_clref(A1, &orig) != true )
       return false;			/* not a clause or erased */
     def = orig->predicate;
+    if ( !ensureClauses(def) )
+      return false;
     acquire_def(def);
     for(cr = def->impl.clauses.first_clause; cr; cr = cr->next)
     { if ( cr->value.clause == orig )
@@ -10857,7 +10989,8 @@ PRED_IMPL("$break_at", 3, break_at, 0)
 
   if ( (PL_get_clref(A1, &clause) != true) ||
        !PL_get_stdbool_ex(A3, &doit) ||
-       !PL_get_size_ex(A2, &offset) )
+       !PL_get_size_ex(A2, &offset) ||
+       !ensureClauses(clause->predicate) )	/* see unifyFactRef() */
     fail;
   if ( offset >= (size_t)clause->code_size )
     return PL_error(NULL, 0, NULL, ERR_DOMAIN, ATOM_program_counter, A2);

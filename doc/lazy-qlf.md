@@ -1,7 +1,7 @@
 # Lazy loading of .qlf files and saved states: design options
 
-Status: steps 1 and 2 of the plan are done.  Starting point is
-the work by Pieter Van den Abeele: PRs #1708-#1711 and the paper "Lazy
+Status: steps 1, 2, 3 and 5 of the plan are done; 4 is skipped.  Starting
+point is the work by Pieter Van den Abeele: PRs #1708-#1711 and the paper "Lazy
 loading of Quick Load Files in SWI-Prolog" (draft, January 2027).
 
 **Contents**
@@ -542,7 +542,89 @@ Each step is useful by itself and can be measured.
     we win at most 2.5%, and less because some of these are asserted.
     Large dynamic predicates are handled by step 7.
  5. Fact tables for static predicates loaded from .qlf.  Any change to
-    the predicate converts it to clauses.
+    the predicate converts it to clauses.  *Done*, see `src/pl-facts.c`.
+
+      - The flag `fact_table_threshold` applies when *creating* the file.
+      - The predicate remains pending.  Calling, `clause/2,3`, `rule/2,3`,
+        `nth_clause/3` and most predicate properties use the table.  All
+        other access to the clauses converts the entire table.  The table
+        then lingers until clause GC.
+      - The reference for a row is a normal clause reference.  We create
+        the clause for this row, which is not in the clause list of the
+        predicate.  Converting the table uses the existing clauses, such
+        that references remain valid and equal.  If the reference is
+        garbage collected, so is the clause.  If the predicate is unloaded,
+        the reference refers to an erased clause.
+      - Calling uses the supervisor `S_FACTS`.  There are three levels:
+
+          1. `quickFacts()`: up to four instantiated and four output
+             arguments on columns that only hold atoms and integers.
+          2. `startFacts()`: any columns, except for output to strings,
+             if the output arguments are distinct plain variables.
+          3. A non-deterministic foreign predicate for the remainder, e.g.,
+             attributed variables, and if we are debugging or profiling.
+      - If there are more rows, the first two place their state (plan, next
+        row and keys) after the arguments, followed by a `CHP_JUMP` choice
+        point that continues at `S_FACTS_REDO`.  This reuses the choice
+        point for the next row.  It can switch to the foreign predicate,
+        which only needs the next row.
+      - The first call for an instantiation pattern creates a *plan* that
+        holds the index to use and the input and output columns.
+      - Atoms are translated to the dictionary by their text only once.
+        Next, they are found using a hash table on the atom handle.
+      - Indexes are created on demand, on a column or a combination.
+      - Not in a table: arity 0 or above 64, arguments that are compound,
+        big integers (including 64 bit integers that do not fit in a
+        tagged integer), rationals or variables shared between arguments,
+        columns with mixed types.  Dynamic, multifile, thread local and
+        `det` predicates and predicates with meta arguments always use
+        clauses.
+      - Big endian machines do not create tables.
+
+    Memory after the first call and time for the first call.  1,000
+    predicates with three arguments (integer, atom, integer):
+
+    | Rows | Clauses | Table | Clauses | Table |
+    |---|---|---|---|---|
+    | 1 | 0.7 Kb | 2.4 Kb | 0.7 us | 1.0 us |
+    | 4 | 1.5 Kb | 2.5 Kb | 3.0 us | 1.0 us |
+    | 8 | 2.5 Kb | 2.6 Kb | 10.7 us | 1.0 us |
+    | 16 | 4.2 Kb | 2.9 Kb | 17.3 us | 1.1 us |
+    | 64 | 18.2 Kb | 4.4 Kb | 17.7 us | 1.4 us |
+
+    Calls take a little longer (ns, without the loop that makes the call):
+
+    | Rows | 1st arg | Table | 2nd arg | Table | Enumerate, per row | Table |
+    |---|---|---|---|---|---|---|
+    | 16 | 3 | 11 | 53 | 62 | 9 | 13 |
+    | 64 | 10 | 16 | 62 | 67 | 9 | 13 |
+    | 1,000 | 15 | 16 | 61 | 65 | 10 | 14 |
+    | 100,000 | 18 | 40 | 112 | 130 | 10 | 13 |
+
+    The time for the 2nd argument includes creating the atom to look for.
+    With 100,000 rows, the table needs more cache lines: the hash table, the
+    next row, the key and the output are in different arrays.
+
+    Memory breaks even at 8 rows, so the default is 8.  The image is
+    aligned to 64 bytes per column.  This makes the file larger than
+    using clauses below about 64 rows.  Loading a file with 1M facts
+    takes 6 ms and the process uses 26 Mb after using the facts.
+    Using `clause/2,3` on 1M facts, memory after this 34 Mb (table) and
+    233 Mb (clauses):
+
+    | | Clauses | Table |
+    |---|---|---|
+    | 100,000 `clause/2`, 1st argument | 27 ms | 18 ms |
+    | 100,000 `clause/3`, 1st argument | 35 ms | 48 ms |
+    | Enumerate `clause/2` | 92 ms | 68 ms |
+    | Enumerate `clause/3` | 179 ms | 365 ms |
+
+    Loading `halt`, `clpfd` and `http_server` takes the same time using
+    no tables, the default or threshold 0.
+
+    Testing: the full test suite passes using a system that is built with
+    `-DFACT_TABLE_THRESHOLD=0`.  `scripts/test-qlf-pending swipl jobs 0`
+    does this for the test programs themselves.
  6. Mapped files and indexes in the file.
  7. Fact tables for dynamic predicates: segments, updates, transactions.
  8. Possibly: store the head selection code in the body instead of
@@ -565,4 +647,4 @@ Jan, 2027-01-01:
 
 Open:
 
- 1. The default for this flag.  To be measured.
+ 1. The default for this flag.  Measurements suggest 8, see step 5.

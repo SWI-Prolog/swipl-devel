@@ -39,6 +39,7 @@
 #include "pl-rec.h"
 #include "pl-fli.h"
 #include "pl-wam.h"
+#include "pl-facts.h"
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 Clause and record references are PL_BLOB_UNIQUE|PL_BLOB_NOCOPY blobs: the
@@ -94,6 +95,10 @@ static int
 release_clause_blob(atom_t aref)
 { Clause cl = PL_blob_data(aref, NULL, NULL);
   unsigned int flags;
+  int rc;
+
+  if ( (rc=releaseFactRow(cl)) != 0 )	/* see pl-facts.c */
+    return rc > 0;
 
   do
   { flags = cl->flags;

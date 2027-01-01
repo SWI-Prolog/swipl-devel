@@ -40,6 +40,7 @@
 #define GLOBAL			/* allocate global variables here */
 #include "pl-setup.h"
 #include "pl-comp.h"
+#include "pl-facts.h"
 #include "pl-arith.h"
 #include "os/pl-cstack.h"
 #include "os/pl-ctype.h"
@@ -115,6 +116,7 @@ setupProlog(void)
 
   DEBUG(1, Sdprintf("wam_table ...\n"));
   initWamTable();
+  initFacts();
   DEBUG(0, checkGCWalk());
   DEBUG(1, Sdprintf("character types ...\n"));
   initCharTypes();

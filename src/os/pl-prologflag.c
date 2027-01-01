@@ -1832,6 +1832,12 @@ fset_table_compile_threshold(prolog_flag *f, Module m, atom_t k,
 }
 
 static int
+fset_fact_table_threshold(prolog_flag *f, Module m, atom_t k,
+			  term_t value, flag_value *v)
+{ return SETRC(size_flag(value, v, &GD->facts.threshold));
+}
+
+static int
 fset_table_drop_intermediate(prolog_flag *f, Module m, atom_t k,
 			    term_t value, flag_value *v)
 { GET_LD
@@ -1969,6 +1975,7 @@ static const flag_special special_flags[] =
   SET(table_update_log_size,	  FT_INTEGER),
 #endif
   SET(table_compile_threshold,	  FT_INTEGER),
+  SET(fact_table_threshold,	  FT_INTEGER),
   SET(table_drop_intermediate,	  FT_INTEGER),
   GETSET(stack_limit,		  FT_INTEGER),
   SET(string_stack_tripwire,	  FT_INTEGER),
@@ -3213,6 +3220,9 @@ initPrologFlags(void)
   LD->table_flags.compile_threshold = TABLE_COMPILE_THRESHOLD;
   setPrologFlag("table_compile_threshold", FT_INTEGER,
 		(intptr_t)LD->table_flags.compile_threshold);
+  GD->facts.threshold = FACT_TABLE_THRESHOLD;
+  setPrologFlag("fact_table_threshold", FT_INTEGER,
+		(intptr_t)GD->facts.threshold);
   LD->table_flags.drop_intermediate = 0;
   setPrologFlag("table_drop_intermediate", FT_INTEGER,
 		(intptr_t)LD->table_flags.drop_intermediate);

@@ -472,7 +472,8 @@ VMH(retry, 0, (), ())
     restoreArgsFrame(rframe);
     rframe->clause = NULL;
     environment_frame = FR = rframe;
-    DEF = FR->predicate;
+    DEF = realDefinition(FR->predicate);
+    setFramePredicate(FR, DEF);
     clearLocal(FR, FR_SKIPPED|FR_PROF_NODE|FR_PROOF|FR_GEN|FR_LEVEL);
     exception_term = 0;
 
@@ -3833,10 +3834,14 @@ VMI(S_VIRGIN, 0, 0, ())
   { bool rc;
 
     SAVE_REGISTERS(QID);
-    rc = loadPendingClauses(DEF);
+    rc = openPendingFacts(DEF) || loadPendingClauses(DEF);
     LOAD_REGISTERS(QID);
     if ( !rc )
       THROW_EXCEPTION;
+    if ( ison(DEF, P_QLF_PENDING) )	/* a fact table */
+    { PC = DEF->codes;
+      NEXT_INSTRUCTION;
+    }
   }
 
   if ( !DEF->impl.any.defined && isoff(DEF, PROC_DEFINED) )
@@ -4143,6 +4148,125 @@ clauses that can be added at runtime.
 VMI(S_MULTIFILE, 0, 0, ())
 { SEPARATE_VMI2;
   VMI_GOTO(S_STATIC);
+}
+END_VMI
+
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+S_FACTS: Run a fact table.  Normally this runs the table directly.  If there
+are more solutions, we leave a CHP_JUMP choice point that runs S_FACTS_REDO.
+The state for this is between the arguments and the choice point.  As the
+predicate is a foreign predicate, GC only considers the arguments.
+
+If we cannot do this, e.g., because we are debugging, we continue as the
+non-deterministic foreign predicate that belongs to the table.  Both use the
+same definition and we can change from S_FACTS_REDO to I_FREDO.
+
+We must not use I_FOPENNDET as this updates the generation of the frame: if
+the table is dropped, it is kept as long as there are frames that started
+before this.  See dropPendingClauses().
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+VMI(S_FACTS, 0, 1, (CA1_FOREIGN))
+{ Definition facts = code2ptr(Definition, *PC);
+  size_t row = NO_ROW;
+  facts_rc rc = FACTS_CALL;
+
+  if ( likely(!LD->alerted) )		/* not debugging, etc. */
+  { rc = quickFacts(facts, argFrameP(FR, 0), &row);
+    if ( rc == FACTS_TRUE )
+    { if ( unlikely(LD->yield.frequency) )
+	VMH_GOTO(exit_checking_wakeup);
+      VMH_GOTO(exit_continue);
+    }
+    if ( rc == FACTS_FALSE )
+      FRAME_FAILED;
+  }
+
+  DEF = facts;
+  setFramePredicate(FR, DEF);
+  lTop = (LocalFrame)argFrameP(FR, DEF->functor->arity);
+  FR->clause = NULL;
+
+  if ( likely(!LD->alerted) )		/* not debugging, etc. */
+  { fact_state *state = (fact_state *)lTop;
+
+    if ( rc == FACTS_MORE )
+      VMH_GOTO(facts_return, state, row);
+
+    SAVE_REGISTERS(QID);
+    rc = startFacts(DEF, argFrameP(FR, 0), state, &row);
+    LOAD_REGISTERS(QID);
+    if ( likely(rc == FACTS_TRUE) )
+      VMH_GOTO(facts_return, state, row);
+    if ( rc == FACTS_FALSE )
+    { if ( exception_term )
+	THROW_EXCEPTION;
+      FRAME_FAILED;
+    }
+  }
+
+  enterFacts(DEF);
+  FNDET_CONTEXT.predicate = DEF;
+  if ( row == NO_ROW )
+  { FNDET_CONTEXT.control = FRG_FIRST_CALL;
+    FNDET_CONTEXT.context = 0L;
+  } else
+  { FNDET_CONTEXT.control = FRG_REDO;
+    FNDET_CONTEXT.context = row;
+  }
+  PC = DEF->codes+1;			/* skip I_FOPENNDET */
+
+  VMH_GOTO(foreign_redo);
+}
+END_VMI
+
+
+/* Return `row`, leaving a choice point if there is a next row */
+
+VMH(facts_return, 2, (fact_state *, size_t), (state, row))
+{ bool rc;
+
+  if ( nextFactRow(state) != NO_ROW )
+  { Choice ch;
+
+    enterFacts(DEF);			/* for the debugger */
+    lTop = (LocalFrame)factsChoice(state);
+    ch = newChoice(CHP_JUMP, FR);
+    setJumpChoice(ch, factsRedoCode(DEF));
+  }
+  SAVE_REGISTERS(QID);
+  rc = returnFact(DEF, state, row, argFrameP(FR, 0));
+  LOAD_REGISTERS(QID);
+  if ( !rc )
+    THROW_EXCEPTION;
+  if ( unlikely(LD->alerted || LD->yield.frequency) )
+    VMH_GOTO(exit_checking_wakeup);
+  VMH_GOTO(exit_continue);
+}
+END_VMH
+
+
+/* Retry a fact table.  The choice point is already removed, but still in
+   place: lTop points at it.  quickRedoFacts() reuses it. */
+
+VMI(S_FACTS_REDO, 0, 0, ())
+{ fact_state *state = (fact_state *)argFrameP(FR, DEF->functor->arity);
+  size_t row;
+
+  if ( likely(!LD->alerted) )
+  { if ( quickRedoFacts(DEF, state, argFrameP(FR, 0)) != FACTS_CALL )
+    { if ( unlikely(LD->yield.frequency) )
+	VMH_GOTO(exit_checking_wakeup);
+      VMH_GOTO(exit_continue);
+    }
+    if ( redoFacts(DEF, state, &row) == FACTS_TRUE )
+      VMH_GOTO(facts_return, state, row);
+  }
+
+  FR->clause = word2ptr(ClauseRef, ForeignRedoIntVal(nextFactRow(state)));
+  PC = factsForeignRedoCode(DEF);
+  NEXT_INSTRUCTION;
 }
 END_VMI
 
@@ -6065,6 +6189,7 @@ VMI(I_FREDO, 0, 0, ())
   }
 
   uintptr_t wcl = (uintptr_t)FR->clause;
+  FNDET_CONTEXT.predicate = DEF;	/* others may have run */
   switch(wcl & FRG_REDO_MASK)
   { case REDO_INT:
       FNDET_CONTEXT.control = FRG_REDO;

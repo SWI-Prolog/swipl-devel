@@ -43,6 +43,7 @@ option  parsing,  initialisation  and  handling  of errors and warnings.
 /* #define O_DEBUG 1 */
 
 #include "pl-incl.h"
+#include "pl-facts.h"
 #include "pl-arith.h"
 #include "pl-zip.h"
 #include "pl-prof.h"
@@ -2082,6 +2083,7 @@ emergency:
     cleanupModules();
     cleanupOperators();
     cleanupProcedures();
+    cleanupFacts();
     cleanupPrologFlags();
     cleanupFlags();
     cleanupRecords();

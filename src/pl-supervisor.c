@@ -405,10 +405,19 @@ copyCodes(Code dest, Code src, size_t count)
 }
 
 
+/* True if calling the predicate must do more than finding a clause.  Such
+   predicates cannot use a fact table. */
+
+bool
+needsSupervisorPrefix(Definition def)
+{ return ( (ison(def, P_META) && ison(def, P_TRANSPARENT)) ||
+	   ison(def, P_SSU_DET|P_DET) );
+}
+
+
 Code
 chainPredicateSupervisor(Definition def, Code post)
-{ if ( (ison(def, P_META) && ison(def, P_TRANSPARENT)) ||
-       ison(def, P_SSU_DET|P_DET) )
+{ if ( needsSupervisorPrefix(def) )
   { tmp_buffer buf;
     Code codes;
 

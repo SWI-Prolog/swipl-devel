@@ -2831,7 +2831,8 @@ choice_type_atom(Choice ch)
        in_clause_jump(ch) == (size_t)-1 )
   { if ( ch->value.pc == SUPERVISOR(next_clause) )
       return ATOM_clause;
-    if ( decode(ch->value.pc[0]) == I_FREDO )
+    if ( decode(ch->value.pc[0]) == I_FREDO ||
+	 decode(ch->value.pc[0]) == S_FACTS_REDO )
       return ATOM_foreign;
     assert(0);
     return false;

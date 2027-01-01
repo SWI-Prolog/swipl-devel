@@ -39,6 +39,7 @@
 #include "pl-comp.h"
 #include "pl-util.h"
 #include "pl-proc.h"
+#include "pl-facts.h"
 #include "pl-funct.h"
 #include "pl-srcfile.h"
 #include "pl-fli.h"
@@ -926,7 +927,7 @@ markVolatileModules(PL_local_data_t *ld, void *ctx)
     if ( isFrame(fr) )
     { if ( ison(fr, FR_CONTEXT) )	/* else fr->context is not set */
 	keepVolatileModule(marking, fr->context);
-      keepVolatileModule(marking, fr->predicate);
+      keepVolatileModule(marking, scannedDefinition(fr->predicate));
     }
   }
 
