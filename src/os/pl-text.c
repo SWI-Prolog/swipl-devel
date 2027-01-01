@@ -1053,6 +1053,58 @@ can_demote(PL_chars_t *text)
 
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Most text we exchange with the OS, notably  file names, is plain ASCII.
+Converting this character by character  using   mbrtowc()  and wcrtomb()
+is slow.  `ascii_locale` is true if  ASCII   text  is the same in the
+current locale.  This holds for practically  any locale, except for e.g.,
+ISO-2022, where ESC starts a shift sequence.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+static bool ascii_locale = false;
+
+/* Must be called after changing the LC_CTYPE locale */
+
+void
+updateTextLocale(void)
+{ bool ascii = true;
+
+  for(int c=1; c<0x80 && ascii; c++)
+  { char in = (char)c;
+    char out[PL_MB_LEN_MAX];
+    wchar_t wc;
+    mbstate_t mbs;
+
+    memset(&mbs, 0, sizeof(mbs));
+    ascii = ( mbrtowc(&wc, &in, 1, &mbs) == 1 && wc == (wchar_t)c &&
+	      mbsinit(&mbs) &&
+	      wcrtomb(out, (wchar_t)c, &mbs) == 1 && out[0] == in &&
+	      mbsinit(&mbs) );
+  }
+
+  ascii_locale = ascii;
+}
+
+
+static bool
+is_ascii_text(const char *s, size_t len)
+{ const uint64_t mask = 0x8080808080808080;
+  uint64_t w;
+
+  for( ; len >= sizeof(w); s += sizeof(w), len -= sizeof(w) )
+  { memcpy(&w, s, sizeof(w));
+    if ( (w&mask) )
+      return false;
+  }
+  for( ; len > 0; s++, len-- )
+  { if ( (*s&0x80) )
+      return false;
+  }
+
+  return true;
+}
+
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 Convert text to 8-bit according to flags.   May hold REP_UTF8 to convert
 to UTF-8, REP_MB to convert to locale 8-bit representation or nothing to
 convert to ISO Latin-1. This predicate can   fail  of the text cannot be
@@ -1107,7 +1159,11 @@ PL_mb_text(PL_chars_t *text, int flags)
       { const unsigned char *s = (const unsigned char*)text->text.t;
 	const unsigned char *e = &s[text->length];
 
-	if ( target == ENC_UTF8 )
+	if ( (target == ENC_UTF8 || ascii_locale) &&
+	     is_ascii_text(text->text.t, text->length) )
+	{ addMultipleBuffer(b, text->text.t, text->length, char);
+	  addBuffer(b, EOS, char);
+	} else if ( target == ENC_UTF8 )
 	{ for( ; s<e; s++)
 	  { utf8tobuffer(*s, b);
 	  }
@@ -1421,6 +1477,13 @@ PL_canonicalise_text(PL_chars_t *text)
 	char *s = text->text.t;
 	size_t rc, n = text->length;
 	wchar_t wc;
+
+	if ( ascii_locale && is_ascii_text(s, n) &&
+	     !memchr(s, 0, n) )		/* 0-bytes are an error */
+	{ text->encoding  = ENC_ISO_LATIN_1;
+	  text->canonical = true;
+	  return true;
+	}
 
 	memset(&mbs, 0, sizeof(mbs));
 	while( n > 0 )

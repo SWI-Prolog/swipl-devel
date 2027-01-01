@@ -146,6 +146,35 @@ test(6) :-
           remove(/Dir/Dir2/File)
         ]).
 
+% ASCII text is converted to the locale encoding as a whole.  Verify this
+% for the position of the first non-ASCII character and for long names.
+
+test(ascii_conversion, Bad == []) :-
+    findall(Len, ( between(0, 40, Len),
+                   \+ extension_round_trip(Len, [])
+                 ), Bad).
+test(ascii_conversion_long) :-
+    extension_round_trip(3000, []).
+test(non_ascii_conversion,
+     [ condition(current_prolog_flag(encoding, utf8)),
+       Bad == []
+     ]) :-
+    findall(Len-Code, ( between(0, 20, Len),
+                        member(Code, [0xe9, 0x65e5, 0x1f600]),
+                        \+ extension_round_trip(Len, [Code,0'z])
+                      ), Bad).
+
+extension_round_trip(Len, Extra) :-
+    length(Codes0, Len),
+    maplist(=(0'a), Codes0),
+    append([[0'x], Codes0, Extra], Codes),
+    atom_codes(Base, Codes),
+    atom_concat(Base, '.pl', File),
+    file_name_extension(Base, pl, File1),
+    File1 == File,
+    file_name_extension(Base1, Ext, File),
+    Base1-Ext == Base-pl.
+
 :- end_tests(file_names).
 
 %!  test_steps(+Policy, +Actions)

@@ -92,6 +92,7 @@ size_t	PL_text_unit_offset(const PL_chars_t *text, size_t index);
 
 bool	PL_promote_text(PL_chars_t *text);
 bool	PL_mb_text(PL_chars_t *text, int flags);
+void	updateTextLocale(void);
 int	PL_canonicalise_text(PL_chars_t *text) WUNUSED;
 bool	PL_canonicalise_text_ex(PL_chars_t *text) WUNUSED;
 

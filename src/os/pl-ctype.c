@@ -885,6 +885,7 @@ init_locale(void)
   if ( !setlocale(LC_COLLATE, "") )
   { DEBUG(0, Sdprintf("Failed to set LC_COLLATE locale\n"));
   }
+  updateTextLocale();
 
   return rc;
 }
@@ -939,6 +940,7 @@ PRED_IMPL("setlocale", 3, setlocale, 0)
 	    return PL_existence_error("locale", A3);
 	  return PL_error(NULL, 0, MSG_ERRNO, ERR_SYSCALL, "setlocale");
 	}
+	updateTextLocale();
       }
 
 #ifdef O_LOCALE
