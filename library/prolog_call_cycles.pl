@@ -37,7 +37,8 @@
             call_graph_sccs/2,          % -SCCs, +Options
             call_graph_sccs/3,          % +Graph, -SCCs, +Options
             left_recursion/2,           % -LeftRecursion, +Options
-            left_recursion/3            % +SCCs, -LeftRecursion, +Options
+            left_recursion/3,           % +SCCs, -LeftRecursion, +Options
+            ugraph_sccs/2               % +UGraph, -SCCs
           ]).
 :- use_module(library(prolog_codewalk), [prolog_walk_code/1]).
 :- use_module(library(apply),
@@ -173,12 +174,16 @@ walk_meta_predicates(Bool) and infer_meta_predicates(Bool).
 %     - external
 %       List of edges from predicates in scope to other predicates.
 %       Only filled if the option external(true) is given.
+%     - roots
+%       List of vertices that are called by Goal if the option goal(Goal)
+%       is given.  Otherwise the empty list.
 
 call_graph(Graph, Options0) :-
     meta_options(is_meta, Options0, Options),
     walk_options(Options, WalkOptions),
     scope(Options, WalkOptions, Vertices, Clauses),
     list_to_assoc_set(Vertices, VSet),
+    graph_roots(Options, WalkOptions, VSet, Roots),
     option(external(External), Options, false),
     State = state([], []),
     (   Clauses == []
@@ -196,9 +201,19 @@ call_graph(Graph, Options0) :-
     maplist(edge_pair, Edges, Pairs),
     vertices_edges_to_ugraph(Vertices, Pairs, UGraph),
     Graph = call_graph{vertices:Vertices, ugraph:UGraph,
-                       edges:Edges, external:Ext}.
+                       edges:Edges, external:Ext, roots:Roots}.
 
 is_meta(goal).
+
+graph_roots(Options, WalkOptions, VSet, Roots) :-
+    option(goal(Goal), Options),
+    !,
+    goal_roots(Goal, WalkOptions, Roots0),
+    include(is_vertex(VSet), Roots0, Roots).
+graph_roots(_, _, _, []).
+
+is_vertex(VSet, PI) :-
+    get_assoc(PI, VSet, _).
 
 edge_pair(Edge, Edge.from-Edge.to).
 
