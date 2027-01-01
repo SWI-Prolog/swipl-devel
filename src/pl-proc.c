@@ -6424,7 +6424,8 @@ redefineProcedure(Procedure proc, SourceFile sf, unsigned int suppress)
     if ( !(first = hasClausesDefinition(def)) )
       return true;				/* (*) see above */
 
-    if ( first->value.clause->owner_no == sf->index )
+    size_t owner = first->value.clause->owner_no;
+    if ( owner == sf->index )
     { if ( sf->reload && !reloadHasClauses(sf, proc) )
 	return true;				/* (**) see above */
 
@@ -6449,6 +6450,9 @@ redefineProcedure(Procedure proc, SourceFile sf, unsigned int suppress)
 	  return false;
       }
 			/* again, _after_ the printMessage() */
+      unlinkRedefinedProcedure(proc, owner);
+      if ( proc->source_no != owner )
+	unlinkRedefinedProcedure(proc, proc->source_no);
       return abolishProcedure(proc, def->module);
     }
   }

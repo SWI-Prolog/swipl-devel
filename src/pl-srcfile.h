@@ -64,6 +64,7 @@ void		cleanupSourceFiles(void);
 void		unlinkSourceFileModule(SourceFile sf, Module m);
 void		addProcedureSourceFile(SourceFile sf, Procedure proc);
 bool		hasProcedureSourceFile(SourceFile sf, Procedure proc);
+void		unlinkRedefinedProcedure(Procedure proc, size_t index);
 bool		reloadHasClauses(SourceFile sf, Procedure proc);
 ClauseRef	assertProcedureSource(SourceFile sf, Procedure proc,
 				      Clause clause);

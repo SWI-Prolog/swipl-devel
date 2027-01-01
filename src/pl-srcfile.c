@@ -498,6 +498,51 @@ unlinkProcedureSource(SourceFile sf, Procedure proc)
 }
 
 
+/* proc is about to be abolished because another file redefines it.
+   Remove it from the file with the given index. Otherwise unloading or
+   reloading that file wipes the new definition. */
+
+void
+unlinkRedefinedProcedure(Procedure proc, size_t index)
+{ GET_LD
+  SourceFile sf;
+
+  if ( index && (sf=acquireIndexSourceFile(index)) )
+  { Definition def = proc->definition;
+    size_t count = 0;
+
+    LOCKSRCFILE(sf);
+    for(ListCell *cp = &sf->procedures; *cp; cp = &(*cp)->next)
+    { ListCell cell = *cp;
+
+      if ( cell->value == proc )
+      { *cp = cell->next;
+	freeHeap(cell, sizeof(*cell));
+	break;
+      }
+    }
+
+    if ( !sf->reload )			/* else set by endReconsult() */
+    { acquire_def(def);
+      for(ClauseRef c=def->impl.clauses.first_clause; c; c=c->next)
+      { Clause cl = c->value.clause;
+
+	if ( cl->owner_no == index && isoff(cl, CL_ERASED) )
+	  count++;
+      }
+      release_def(def);
+      if ( count > sf->number_of_clauses )
+	count = sf->number_of_clauses;
+      sf->number_of_clauses -= count;
+    }
+    UNLOCKSRCFILE(sf);
+
+    unlinkProcedureSource(sf, proc);
+    releaseSourceFile(sf);
+  }
+}
+
+
 /* Add a module to the source file.  Note that we must add additional
    modules at the end because '$already_loaded'/4 assumes that the first
    module is the primary module of the file.

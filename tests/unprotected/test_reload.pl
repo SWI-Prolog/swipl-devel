@@ -116,6 +116,26 @@ test(change_source, [forall(member(Remove, [unload, reconsult])),
     unload_file('owner_b.pl'),
     \+ current_predicate(test_source_owner:p/1).
 
+% Redefining a predicate from another file moves it to this file.
+test(redefine_source,
+     [ forall(member(Old, [unload, reconsult])),
+       setup(asserta((user:thread_message_hook(redefined_procedure(static,_),
+                                               warning, _) :- true), Ref)),
+       cleanup(( erase(Ref),
+                 unload_file('owner_a.pl'),
+                 unload_file('owner_b.pl') )),
+       [File,Count,Xs] == ['owner_b.pl',1,[b]]
+     ]) :-
+    load_owner('owner_a.pl', "p(a). q(a)."),
+    load_owner('owner_b.pl', "p(b)."),
+    source_file(test_source_owner:p(_), File),
+    '$source_file_property'('owner_a.pl', number_of_clauses, Count),
+    (   Old == unload                   % must not affect p/1
+    ->  unload_file('owner_a.pl')
+    ;   load_owner('owner_a.pl', "q(a).")
+    ),
+    findall(X, test_source_owner:p(X), Xs).
+
 test(simple, Clauses0 =@= Clauses1) :-  % no changes
     reload(simple, 1),
     clauses(simple, Clauses0),
