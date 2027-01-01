@@ -42,6 +42,7 @@
 #include "pl-tabling.h"
 #include "pl-util.h"
 #include "pl-index.h"
+#include "pl-qlf.h"
 #include "pl-proc.h"
 #include "pl-headsel.h"
 
@@ -486,6 +487,8 @@ createSupervisor(Definition def, Word argv)
 { Code codes;
   int has_codes;
 
+  DEBUG(0, assert(isoff(def, P_QLF_PENDING)));
+
 #ifdef O_ENGINES
   if ( ison(def, P_THREAD_LOCAL) )	/* see (*) */
     return SUPERVISOR(thread_local);
@@ -537,6 +540,10 @@ setDefaultSupervisor(Definition def, Word argv)
   { Code codes, old;
 
     PL_LOCK(L_PREDICATE);
+    if ( ison(def, P_QLF_PENDING) )	/* (re)loaded by another thread */
+    { PL_UNLOCK(L_PREDICATE);
+      return true;
+    }
     old = def->codes;
     codes = createSupervisor(def, argv);
     if ( equalSupervisors(old, codes) )

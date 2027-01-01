@@ -56,6 +56,7 @@
 #include "os/pl-fmt.h"
 #include "os/pl-stream.h"
 #include "pl-termset.h"
+#include "pl-proc.h"
 #include <stdio.h>			/* sprintf() */
 #include <errno.h>
 #ifdef HAVE_LOCALE_H
@@ -2238,7 +2239,7 @@ callPortray(term_t arg, int prec, write_options *options)
   { pred = _PL_predicate("call", 3, "user", &GD->procedures.call3);
   } else
   { pred = _PL_predicate("portray", 1, "user", &GD->procedures.portray);
-    if ( !pred->definition->impl.any.defined )
+    if ( !isImplemented(pred->definition) )
       return false;
   }
 

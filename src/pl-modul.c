@@ -2153,7 +2153,7 @@ find_modules_with_defs(DECL_LD Module m, int count, defm_target targets[],
   { Procedure proc;
 
     if ( (proc = isCurrentProcedure(targets[i].functor, m)) &&
-	 proc->definition->impl.any.defined )
+	 isImplemented(proc->definition) )
     { if ( !found )
       { found = true;
 	PL_put_variable(plist);
@@ -2297,7 +2297,7 @@ declareModule(atom_t name, atom_t class, atom_t super,
       def = proc->definition;
       if ( !ison(def, P_DYNAMIC|P_MULTIFILE|P_FOREIGN) )
       { if ( def->module == module &&
-	     hasClausesDefinition(def) )
+	     (ison(def, P_QLF_PENDING) || hasClausesDefinition(def)) )
 	{ if ( !rdef )
 	  { rdef = PL_new_term_ref();
 	    rtail = PL_copy_term_ref(rdef);

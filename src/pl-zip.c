@@ -1444,7 +1444,7 @@ SopenZIP(zipper *z, const char *name, int flags)
 				 NULL, 0,	/* extrafield local */
 				 NULL, 0,	/* extrafield global */
 				 NULL,		/* comment */
-				 Z_DEFLATED,	/* method */
+				 0,		/* method: store */
 				 6,		/* level */
 				 false,		/* raw */
 				 -MAX_WBITS,	/* windowBits */

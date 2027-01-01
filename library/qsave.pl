@@ -1163,7 +1163,8 @@ lock_files(_) :-
 save_program(RC, SaveClass, Options) :-
     setup_call_cleanup(
         ( zipper_open_new_file_in_zip(RC, '$prolog/state.qlf', StateFd,
-                                      [ zip64(true)
+                                      [ zip64(true),
+                                        method(store)   % compresses itself
                                       ]),
           current_prolog_flag(access_level, OldLevel),
           set_prolog_flag(access_level, system), % generate system modules

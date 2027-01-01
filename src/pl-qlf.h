@@ -47,6 +47,16 @@
 bool		loadWicFromStream(const char *rcpath, IOSTREAM *fd);
 bool		compileFileList(IOSTREAM *out, int argc, char **argv);
 void		qlfCleanup(void);
+bool		loadPendingClauses(Definition def);
+size_t		pendingClauses(Definition def);
+size_t		dropPendingClauses(Definition def);
+
+/* Must be called before inspecting or changing the clauses of def */
+
+static inline bool
+ensureClauses(Definition def)
+{ return likely(isoff(def, P_QLF_PENDING)) || loadPendingClauses(def);
+}
 
 void		qlfPutStringW(const pl_wchar_t *w, size_t len, IOSTREAM *fd);
 void		qlfGetStringW(IOSTREAM *fd, Buffer buf);

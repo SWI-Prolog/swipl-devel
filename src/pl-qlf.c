@@ -36,6 +36,7 @@
 */
 
 /*#define O_DEBUG 1*/
+#include <zlib.h>
 #include "pl-qlf.h"
 #include "pl-comp.h"
 #include "pl-arith.h"
@@ -44,6 +45,7 @@
 #include "pl-dict.h"
 #include "pl-funct.h"
 #include "pl-proc.h"
+#include "pl-supervisor.h"
 #include "pl-util.h"
 #include "pl-modul.h"
 #include "pl-srcfile.h"
@@ -81,12 +83,15 @@ Each section is accessed as a stream over this memory.
 			<vm signature>
 			<path>				% <string>: .qlf file
 							% or home (state)
-			{<section size> <checksum>}	% for each section
+			{<size> <stored> <checksum>}	% for each section
 			<checksum>			% of the above line
-			<sources> <symbols> <statements> <bodies>
+			<sources> <symbols> <statements> <blocks>
+			{<block>}
 
 These up to <path> never change, such that we can always tell the version.
-Sizes and checksums are 8 bytes, little endian.
+Sizes and checksums are 8 bytes, little endian.  A section or block whose
+<stored> size is smaller than its <size> is compressed (zlib).  This is
+used for states.  The checksum is over the data as stored.
 
 ----------------------------------------------------------------
 <sources>	::=	{<source>}
@@ -144,7 +149,8 @@ when they are first used.
 <body>		::=	<ref/functor>
 			<flags>				% bitwise or of PRED_*
 			<# clauses>
-			<offset in bodies> <size>
+			[<ref/owner> <ref/source>]	% if # clauses > 0
+			<block> <offset in block> <size>
 <term>		::=	<num>				% # variables in term
 			<value>
 <value>		::=	XV_NIL				% []
@@ -157,13 +163,20 @@ when they are first used.
 		      | XV_TERM <ref/functor> {<value>}	% terms only
 		      | XV_SYMBOL+<ref>
 ----------------------------------------------------------------
-<bodies>	::=	{{<clause>}}			% for each body
+<blocks>	::=	{<size> <stored> <checksum> <# bodies>}
+<block>		::=	{{<clause>}}			% for each body
 <clause>	::=	[0 <ref/owner> <ref/source>]	% if changed
 			<line>				% > 0, see below
 			<# prolog vars> <# vars>
 			<flags> [<shared base>]
 			<codes>
 <codes>		::=	{<code>}
+
+The clauses of a predicate (body) are stored in blocks of about
+QLF_BLOCK_SIZE bytes.  A larger body has its own block.  A block is
+verified, decompressed and discarded as a unit.  This avoids decompressing
+blocks we do not need and keeping the data of a predicate with many
+clauses in memory because some other predicate is never called.
 
 The <line> is one more than the zigzag encoded difference to the line of
 the previous clause in the body.
@@ -211,6 +224,10 @@ first. The last byte has its 0x80 mask set.
 #define PRED_MULTIFILE	   0x08		/* Multifile */
 #define PRED_DYNAMIC	   0x10		/* Dynamic */
 #define PRED_NON_TERMINAL  0x20		/* DCG rule */
+#define PRED_MULTI_OWNER   0x40		/* Clauses are owned by several files */
+#define PRED_BLOBS	   0x80		/* Has blobs for which loading may fail */
+
+#define QLF_BLOCK_SIZE	   (16*1024)	/* Size for starting a new block */
 
 #define CLAUSE_UNIT_CLAUSE 0x01
 #define CLAUSE_SSU_COMMIT  0x02
@@ -228,10 +245,10 @@ typedef enum
 { QS_SOURCES = 0,
   QS_SYMBOLS,
   QS_STATEMENTS,
-  QS_BODIES
+  QS_BLOCKS
 } qlf_section_id;
 
-#define QS_COUNT (QS_BODIES+1)
+#define QS_COUNT (QS_BLOCKS+1)
 
 typedef struct qlf_section
 { IOSTREAM *fd;			/* write to data or read from data */
@@ -241,7 +258,20 @@ typedef struct qlf_section
   IOSTREAM  input;		/* Used for `fd` when reading */
 } qlf_section;
 
-#define QLF_HEADER_SIZE (QS_COUNT*16+8)
+#define QLF_DESC_SIZE	(3*8)			/* see describeData() */
+#define QLF_BLOCK_DESC_SIZE (QLF_DESC_SIZE+8)
+#define QLF_HEADER_SIZE (QS_COUNT*QLF_DESC_SIZE+8)
+
+typedef struct qlf_data			/* Possibly compressed data */
+{ char	   *data;
+  size_t    size;		/* size of the content */
+  size_t    stored;		/* size of `data` */
+} qlf_data;
+
+typedef struct qlf_block		/* A block holding bodies */
+{ qlf_data  content;
+  uint64_t  bodies;		/* number of (not yet loaded) bodies */
+} qlf_block;
 
 typedef struct xr_table			/* Symbols while reading */
 { uint32_t	count;			/* number of symbols */
@@ -277,7 +307,10 @@ typedef struct wic_state
   IOSTREAM *file;			/* the file we read or write */
   IOSTREAM *wicFd;			/* where we currently read or write */
   qlf_section section[QS_COUNT];	/* sections of the file */
-  char *data;				/* data of the sections we read */
+  qlf_section bodies;			/* access to the bodies */
+  tmp_buffer blocks;			/* blocks with bodies (qlf_block) */
+  size_t block_start;			/* writing: start of the last block */
+  bool compress;			/* writing: compress the data */
 
   struct				/* predicate we are writing */
   { Definition	def;			/* the predicate */
@@ -285,7 +318,9 @@ typedef struct wic_state
     uint32_t	functor;		/* symbol */
     unsigned	flags;			/* PRED_* */
     uint32_t	clauses;		/* # clauses written */
-    int64_t	offset;			/* start in QS_BODIES */
+    int64_t	offset;			/* start in state->bodies */
+    uint32_t	first_owner;		/* `owner` of first clause */
+    uint32_t	first_source;		/* `source` of first clause */
     uint32_t	owner;			/* current owner file */
     uint32_t	source;			/* current source file */
     int64_t	line;			/* current line */
@@ -307,7 +342,27 @@ typedef struct wic_state
   bool read_error;			/* distinguish a failed read from a null XR */
 
   struct wic_state *parent;		/* parent state */
+
+  unsigned int references;		/* 1 + # pending bodies */
+  bool detached;			/* only used for pending bodies */
+  tmp_buffer volatile_ids;		/* see resetVolatileSymbols() */
+#ifdef O_PLMT
+  recursiveMutex lock;			/* Guards reading pending bodies */
+#endif
 } wic_state;
+
+/* Clauses of a predicate that are not yet loaded */
+
+typedef struct qlf_body
+{ wic_state *state;			/* file (counted reference) */
+  SourceFile owner;			/* owner of the first clause */
+  SourceFile source;			/* source of the first clause */
+  uint64_t   block;			/* index of the block */
+  uint64_t   offset;			/* location in the block */
+  uint64_t   size;
+  uint32_t   count;			/* number of clauses */
+  gen_t	     generation;		/* generation at which we attached */
+} qlf_body;
 
 #if USE_LD_MACROS
 #define	loadPredicate(state, skip)	LDFUNC(loadPredicate, state, skip)
@@ -324,6 +379,10 @@ typedef struct wic_state
 #define LDFUNC_DECLARATIONS
 
 static bool	loadWicFd(wic_state *state);
+static wic_state *newLoadState(IOSTREAM *fd);
+static void	releaseLoadState(wic_state *state);
+static bool	detachLoadState(wic_state *state);
+static void	resetVolatileSymbols(wic_state *state);
 static bool	loadPredicate(wic_state *state, int skip);
 static bool	loadImport(wic_state *state, int skip);
 static void	saveWicClause(wic_state *state, Clause cl);
@@ -452,6 +511,14 @@ qlfChecksum(const char *data, size_t size)
 }
 
 
+static void
+setInput(IOSTREAM *fd, char *data, size_t size)
+{ if ( unlikely(ison(fd, SIO_FEOF|SIO_FERR)) )
+    Sclearerr(fd);
+  fd->buffer = fd->unbuffer = fd->bufp = data;
+  fd->limitp = fd->bufp+size;
+}
+
 /* Read from `size` bytes at `offset` in a section. */
 
 static bool
@@ -462,12 +529,67 @@ seekSection(wic_state *state, qlf_section_id id, uint64_t offset, uint64_t size)
   if ( !fd || offset > sec->size || size > sec->size-offset )
     return qlfError(state, "Invalid offset in QLF section %d", (int)id);
 
-  if ( unlikely(ison(fd, SIO_FEOF|SIO_FERR)) )
-    Sclearerr(fd);
-  fd->buffer = fd->unbuffer = fd->bufp = sec->data+offset;
-  fd->limitp = fd->bufp+size;
+  setInput(fd, sec->data+offset, (size_t)size);
 
   return true;
+}
+
+/* Decompress data if needed */
+
+static bool
+inflateData(wic_state *state, qlf_data *d)
+{ if ( d->stored < d->size )
+  { uLongf len = (uLongf)d->size;
+    char *data;
+
+    if ( !(data = malloc(d->size)) )
+    { state->read_error = true;
+      return PL_no_memory();
+    }
+    if ( uncompress((Bytef*)data, &len,
+		    (const Bytef*)d->data, (uLong)d->stored) != Z_OK ||
+	 len != d->size )
+    { free(data);
+      return qlfError(state, "Invalid compressed data in QLF file");
+    }
+    free(d->data);
+    d->data = data;
+    d->stored = d->size;
+  }
+
+  return true;
+}
+
+/* Make state->wicFd read the body of a predicate.  The caller must restore
+   state->wicFd. */
+
+static bool
+openBody(wic_state *state, uint64_t block, uint64_t offset, uint64_t size)
+{ qlf_data *d;
+
+  if ( block >= entriesBuffer(&state->blocks, qlf_block) )
+    return qlfError(state, "Invalid block for QLF body");
+  d = &fetchBuffer(&state->blocks, block, qlf_block).content;
+  if ( !d->data || offset > d->size || size > d->size-offset )
+    return qlfError(state, "Invalid offset for QLF body");
+  if ( !inflateData(state, d) )
+    return false;
+
+  setInput(state->bodies.fd, d->data+offset, (size_t)size);
+  state->wicFd = state->bodies.fd;
+  return true;
+}
+
+/* The clauses of a body have been loaded */
+
+static void
+discardBody(wic_state *state, uint64_t block)
+{ qlf_block *b = &fetchBuffer(&state->blocks, block, qlf_block);
+
+  if ( b->bodies > 0 && --b->bodies == 0 )
+  { free(b->content.data);
+    b->content.data = NULL;
+  }
 }
 
 static inline bool
@@ -475,16 +597,63 @@ atEndOfSection(const IOSTREAM *fd)
 { return fd->bufp >= fd->limitp;
 }
 
-/* Current read location relative to the start of the sections.  Only used
-   for messages. */
+/* Current read location relative to the start of the section or body.  Only
+   used for messages. */
 
 static int64_t
 qlfOffset(const wic_state *state)
-{ return state->data && state->wicFd != state->file
-		? state->wicFd->bufp - state->data
+{ return state->wicFd && state->wicFd != state->file
+		? state->wicFd->bufp - state->wicFd->buffer
 		: -1;
 }
 
+
+/* Read the data described by `desc`.  See describeData(). */
+
+static bool
+readData(wic_state *state, const char *desc, qlf_data *d)
+{ uint64_t size   = get_le64(desc);
+  uint64_t stored = get_le64(desc+8);
+
+  if ( stored > size )
+    return qlfError(state, "Invalid size in QLF file");
+  if ( size >= SIZE_MAX || !(d->data = malloc((size_t)stored+1)) )
+  { state->read_error = true;
+    return PL_no_memory();
+  }
+  d->size   = (size_t)size;
+  d->stored = (size_t)stored;
+  if ( Sfread(d->data, 1, d->stored, state->file) != d->stored )
+    qlfError(state, "Truncated QLF file");
+  else if ( qlfChecksum(d->data, d->stored) != get_le64(desc+16) )
+    qlfError(state, "Invalid checksum in QLF file");
+  else
+    return true;
+
+  free(d->data);
+  d->data = NULL;
+  return false;
+}
+
+static bool
+readBlocks(wic_state *state)
+{ qlf_section *sec = &state->section[QS_BLOCKS];
+
+  if ( sec->size%QLF_BLOCK_DESC_SIZE != 0 )
+    return qlfError(state, "Invalid QLF section for blocks");
+  for(size_t i=0; i<sec->size; i += QLF_BLOCK_DESC_SIZE)
+  { const char *desc = &sec->data[i];
+    qlf_block block = {0};
+
+    if ( !readData(state, desc, &block.content) )
+      return false;
+    block.bodies = get_le64(desc+QLF_DESC_SIZE);
+    addBuffer(&state->blocks, block, qlf_block);
+  }
+  state->bodies.fd = Sopen_string(&state->bodies.input, "", 0, "r");
+
+  return true;
+}
 
 /* Read the section table and all sections up to and including `last`.
    The header before the section table is already processed. */
@@ -492,38 +661,26 @@ qlfOffset(const wic_state *state)
 static bool
 readSections(wic_state *state, qlf_section_id last)
 { char header[QLF_HEADER_SIZE];
-  size_t total = 0;
+  const size_t table = QS_COUNT*QLF_DESC_SIZE;
 
   if ( Sfread(header, 1, sizeof(header), state->file) != sizeof(header) ||
-       get_le64(&header[QS_COUNT*16]) != qlfChecksum(header, QS_COUNT*16) )
+       get_le64(&header[table]) != qlfChecksum(header, table) )
     return qlfError(state, "Invalid QLF header");
 
   for(int i=0; i<=(int)last; i++)
   { qlf_section *sec = &state->section[i];
-    uint64_t size = get_le64(&header[i*16]);
+    qlf_data d = {0};
+    bool rc = ( readData(state, &header[i*QLF_DESC_SIZE], &d) &&
+		inflateData(state, &d) );
 
-    if ( size > SIZE_MAX-1-total )
-      return PL_no_memory();
-    sec->size     = (size_t)size;
-    sec->checksum = get_le64(&header[i*16+8]);
-    total        += sec->size;
+    sec->data = d.data;			/* see closeSections() */
+    if ( !rc )
+      return false;
+    sec->size = d.size;
+    sec->fd = Sopen_string(&sec->input, sec->data, sec->size, "r");
   }
-
-  if ( !(state->data = malloc(total+1)) )
-    return PL_no_memory();
-  if ( Sfread(state->data, 1, total, state->file) != total )
-    return qlfError(state, "Truncated QLF file");
-
-  char *data = state->data;
-  for(int i=0; i<=(int)last; i++)
-  { qlf_section *sec = &state->section[i];
-
-    if ( qlfChecksum(data, sec->size) != sec->checksum )
-      return qlfError(state, "Invalid checksum for section %d", i);
-    sec->data = data;
-    sec->fd   = Sopen_string(&sec->input, data, sec->size, "r");
-    data     += sec->size;
-  }
+  if ( last >= QS_BLOCKS && !readBlocks(state) )
+    return false;
 
   if ( last >= QS_SYMBOLS && !openSymbols(state) )
     return false;
@@ -535,18 +692,27 @@ readSections(wic_state *state, qlf_section_id last)
 
 
 static void
-closeSections(wic_state *state)
-{ closeSymbols(state);
-  for(int i=0; i<QS_COUNT; i++)
-  { qlf_section *sec = &state->section[i];
-
-    if ( sec->fd )
-    { Sclearerr(sec->fd);
-      sec->fd = NULL;
-    }
+closeSection(qlf_section *sec)
+{ if ( sec->fd )
+  { Sclearerr(sec->fd);
+    sec->fd = NULL;
   }
-  free(state->data);
-  state->data  = NULL;
+  free(sec->data);
+  sec->data = NULL;
+  sec->size = 0;
+}
+
+static void
+closeSections(wic_state *state)
+{ size_t count = entriesBuffer(&state->blocks, qlf_block);
+
+  closeSymbols(state);
+  for(int i=0; i<QS_COUNT; i++)
+    closeSection(&state->section[i]);
+  closeSection(&state->bodies);
+  for(size_t i=0; i<count; i++)
+    free(fetchBuffer(&state->blocks, i, qlf_block).content.data);
+  emptyBuffer(&state->blocks, 0);
   state->wicFd = state->file;
 }
 
@@ -991,6 +1157,8 @@ resolveSymbol(DECL_LD wic_state *state, uint32_t id)
   if ( !xr )
     return qlfError(state, "Invalid QLF symbol %u (type %d)", id, tag);
   state->XR.values[id] = xr;
+  if ( state->detached && (tag == XR_PRED || tag == XR_MODULE) )
+    addBuffer(&state->volatile_ids, id, uint32_t);
 
   return xr;
 }
@@ -1195,17 +1363,94 @@ Load intermediate code state from the  specified stream. rcpath contains
 the ZIP file name.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
+static wic_state *
+newLoadState(IOSTREAM *fd)
+{ wic_state *state = allocHeapOrHalt(sizeof(*state));
+
+  memset(state, 0, sizeof(*state));
+  state->file = state->wicFd = fd;
+  state->references = 1;
+  initBuffer(&state->volatile_ids);
+  initBuffer(&state->blocks);
+#ifdef O_PLMT
+  recursiveMutexInit(&state->lock);
+#endif
+
+  return state;
+}
+
+static void
+releaseLoadState(wic_state *state)
+{ if ( ATOMIC_DEC(&state->references) == 0 )
+  { closeSections(state);
+    discardBuffer(&state->volatile_ids);
+    discardBuffer(&state->blocks);
+    if ( state->wicFile )
+      remove_string(state->wicFile);
+#ifdef O_PLMT
+    recursiveMutexDelete(&state->lock);
+#endif
+    freeHeap(state, sizeof(*state));
+  }
+}
+
+/* Forget the modules and procedures, such that they can be reclaimed.
+   They are resolved again if the next body needs them. */
+
+static void
+resetVolatileSymbols(wic_state *state)
+{ uint32_t *ids = baseBuffer(&state->volatile_ids, uint32_t);
+  size_t count  = entriesBuffer(&state->volatile_ids, uint32_t);
+
+  for(size_t i=0; i<count; i++)
+    state->XR.values[ids[i]] = 0;
+  emptyBuffer(&state->volatile_ids, 4096);
+}
+
+/* Called when the file is loaded.  If there are pending bodies, `state`
+   remains without the stream and path translation.  Therefore we must
+   resolve the source files now. */
+
+static bool
+detachLoadState(wic_state *state)
+{ GET_LD
+  bool rc = true;
+
+  if ( state->references > 1 )
+  { const char *symbols = state->section[QS_SYMBOLS].data;
+
+    for(uint32_t id=1; id<=state->XR.count; id++)
+    { switch(symbols[state->XR.offsets[id]])
+      { case XR_FILE:
+	  if ( !loadSymbol(state, id) )
+	    rc = false;
+	  break;
+	case XR_PRED:
+	case XR_MODULE:
+	  state->XR.values[id] = 0;
+	  break;
+      }
+    }
+  }
+  closeSection(&state->section[QS_SOURCES]); /* only needed for loading */
+  closeSection(&state->section[QS_STATEMENTS]);
+  closeSection(&state->section[QS_BLOCKS]);
+  state->detached      = true;
+  state->file	       = NULL;
+  state->wicFd	       = NULL;
+  state->currentSource = NULL;
+
+  return rc;
+}
+
 bool
 loadWicFromStream(const char *rcpath, IOSTREAM *fd)
-{ wic_state state;
+{ wic_state *state = newLoadState(fd);
   bool rval;
 
-  memset(&state, 0, sizeof(state));
-  state.file = state.wicFd = fd;
-  state.wicFile = (char*)rcpath;
-
-  rval = loadWicFd(&state);
-  closeSections(&state);
+  state->wicFile = store_string(rcpath);
+  rval = loadWicFd(state);
+  releaseLoadState(state);
 
   return rval;
 }
@@ -1219,7 +1464,7 @@ loadWicFd(wic_state *state)
   if ( !qlfIsCompatible(state, saveMagic) )
     return false;
   if ( pushPathTranslation(state, systemDefaults.home, PATH_ISDIR) &&
-       readSections(state, QS_BODIES) )
+       readSections(state, QS_BLOCKS) )
   { while( !atEndOfSection(state->wicFd) )
     { if ( !loadStatement(state, Qgetc(state->wicFd), false) &&
 	   state->read_error )
@@ -1230,6 +1475,8 @@ loadWicFd(wic_state *state)
   } else
   { rc = false;
   }
+  if ( !detachLoadState(state) )
+    rc = false;
   popPathTranslation(state);
 
   return rc;
@@ -1636,20 +1883,22 @@ loadClauseFlags(wic_state *state, Clause cl)
 
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-loadClauses() loads `count` clauses from the current input, which must be
-the body of `proc`.
+loadClauses() loads the clauses of `body` from the current input, which
+must be this body.  If `clauses` is given, the clauses are added to this
+buffer instead of to the predicate.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-#define loadClauses(state, proc, count) \
-	LDFUNC(loadClauses, state, proc, count)
+#define loadClauses(state, proc, body, clauses) \
+	LDFUNC(loadClauses, state, proc, body, clauses)
 
 static bool
-loadClauses(DECL_LD wic_state *state, Procedure proc, uint32_t count)
+loadClauses(DECL_LD wic_state *state, Procedure proc, const qlf_body *body,
+	    Buffer clauses)
 { IOSTREAM *fd = state->wicFd;
   Definition def = proc->definition;
-  SourceFile csf = NULL;
-  srcindex_t owner_no = 0;
-  srcindex_t source_no = 0;
+  SourceFile csf = body->owner;
+  srcindex_t owner_no  = csf ? csf->index : 0;
+  srcindex_t source_no = csf ? body->source->index : 0;
   int64_t line = 0;
   Clause clause;
   tmp_buffer buf;
@@ -1657,8 +1906,10 @@ loadClauses(DECL_LD wic_state *state, Procedure proc, uint32_t count)
 
   initBuffer(&buf);
   init_rlabels(&lstate);
+  if ( csf && !clauses )
+    addProcedureSourceFile(body->source, proc);
 
-  for(; count > 0; count--)
+  for(uint32_t count = body->count; count > 0; count--)
   { int has_dicts = 0;
     Module ctx = def->module;
     uint64_t ln;
@@ -1674,7 +1925,8 @@ loadClauses(DECL_LD wic_state *state, Procedure proc, uint32_t count)
       owner_no  = (of ? of->index : 0);
       source_no = (sf ? sf->index : 0);
       if ( of && of != csf )
-      { addProcedureSourceFile(sf, proc);
+      { if ( !clauses )
+	  addProcedureSourceFile(sf, proc);
 	csf = of;
       }
       ln = qlfGetUInt64(fd);
@@ -1950,12 +2202,15 @@ loadClauses(DECL_LD wic_state *state, Procedure proc, uint32_t count)
 	  exit(1);
 	}
       }
-      if ( csf )
-	csf->current_procedure = proc;
-
-      /* Take source references only for a complete, installed clause. */
+      /* Take source references only for a complete clause. */
       countNewClause(clause);
-      assertProcedureSource(csf, proc, clause);
+      if ( clauses )
+      { addBuffer(clauses, clause, Clause);
+      } else
+      { if ( csf )
+	  csf->current_procedure = proc;
+	assertProcedureSource(csf, proc, clause);
+      }
     }
   }
 
@@ -1973,16 +2228,199 @@ bad_clause:
 }
 
 
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Pending bodies
+
+Most static predicates of a library or state are never called.  Instead
+of loading their clauses, attachBody() records where they are and sets
+P_QLF_PENDING.  This flag is part of PROC_DEFINED, so the predicate is
+defined.  loadPendingClauses() loads the clauses.  It is called from
+S_VIRGIN if the predicate is called and by ensureClauses(), which must be
+used before inspecting or changing the clauses.
+
+  - The state that loaded the file remains after loading the file, until
+    all its bodies are loaded or dropped.  It only keeps references to
+    atoms and source files.  It may not keep modules and procedures as
+    this prevents these from being reclaimed, see resetVolatileSymbols().
+  - The clauses get the generation at which we attached the body, so they
+    look as if they have been there since.
+  - Creating clauses may create modules and procedures.  Therefore we
+    read the clauses holding state->lock and add them all at once holding
+    the lock on the definition.  The caller may not hold a lock on a
+    definition or module.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+static bool
+canAttachBody(wic_state *state, Definition def, unsigned int flags,
+	      uint32_t count)
+{ static int eager = -1;
+
+  if ( eager < 0 )
+    eager = getenv("SWIPL_QLF_EAGER") != NULL;
+
+  return ( !eager && count > 0 &&
+	   !(flags&(PRED_DYNAMIC|PRED_MULTIFILE|PRED_MULTI_OWNER|
+		    PRED_BLOBS)) &&
+	   isoff(def, PROC_DEFINED|P_THREAD_LOCAL) &&
+	   !def->impl.any.defined &&
+	   def != PROCEDURE_catch3->definition && /* see I_CALLCATCH */
+	   !(state->currentSource && state->currentSource->reload) );
+}
+
+#define attachBody(state, proc, body) LDFUNC(attachBody, state, proc, body)
+
+static bool
+attachBody(DECL_LD wic_state *state, Procedure proc, const qlf_body *from)
+{ Definition def = proc->definition;
+  qlf_body *body;
+
+  if ( from->owner )
+  { addProcedureSourceFile(from->source, proc);
+    from->owner->current_procedure = proc;
+    from->owner->number_of_clauses += from->count;
+  }
+
+  body = allocHeapOrHalt(sizeof(*body));
+  *body = *from;
+  ATOMIC_INC(&state->references);
+
+  LOCKDEF(def);
+  body->generation = next_generation(NULL);
+  def->pending = body;
+  MEMORY_RELEASE();
+  set(def, P_QLF_PENDING);
+  freeCodesDefinition(def, true);
+  UNLOCKDEF(def);
+  MCALL_CACHE_INVALIDATE();
+  setLastModifiedPredicate(def, body->generation, TWF_ASSERT);
+
+  return true;
+}
+
+/* Number of clauses that are not yet loaded */
+
+size_t
+pendingClauses(Definition def)
+{ size_t count = 0;
+
+  if ( ison(def, P_QLF_PENDING) )
+  { LOCKDEF(def);
+    if ( def->pending )
+      count = def->pending->count;
+    UNLOCKDEF(def);
+  }
+
+  return count;
+}
+
+/* Forget the pending clauses, returning how many there were.  The caller
+   holds the lock on def if it can be accessed by others. */
+
+size_t
+dropPendingClauses(Definition def)
+{ qlf_body *body = def->pending;
+  size_t count = 0;
+
+  if ( body )
+  { count = body->count;
+    def->pending = NULL;
+    clear(def, P_QLF_PENDING);
+    releaseLoadState(body->state);
+    freeHeap(body, sizeof(*body));
+  }
+
+  return count;
+}
+
+bool
+loadPendingClauses(Definition def)
+{ GET_LD
+  qlf_body body;
+  tmp_buffer clauses;
+  bool rc = true;
+
+  LOCKDEF(def);
+  if ( !def->pending )
+  { UNLOCKDEF(def);
+    return true;
+  }
+  body = *def->pending;
+  ATOMIC_INC(&body.state->references);
+  UNLOCKDEF(def);
+#ifdef O_PLMT				/* holdsLock() is true if any thread holds it */
+  DEBUG(0, assert(GD->statistics.threads_created > 1 ||
+		  !holdsLock(L_PREDICATE)));
+#endif
+
+  wic_state *state = body.state;
+  initBuffer(&clauses);
+#ifdef O_PLMT
+  recursiveMutexLock(&state->lock);
+#endif
+  if ( ison(def, P_QLF_PENDING) )	/* else another thread did the job */
+  { Procedure proc = getDefinitionProc(def);
+    IOSTREAM *fd = state->wicFd;
+
+    DEBUG(MSG_QLF_PREDICATE,
+	  Sdprintf("Loading pending %s\n", predicateName(def)));
+    state->read_error = false;
+    rc = openBody(state, body.block, body.offset, body.size);
+    if ( rc )
+    { rc = loadClauses(state, proc, &body, (Buffer)&clauses);
+      state->wicFd = fd;
+    }
+    resetVolatileSymbols(state);
+
+    size_t count = entriesBuffer(&clauses, Clause);
+    Clause *base = baseBuffer(&clauses, Clause);
+    bool installed = false;
+    if ( rc )
+    { LOCKDEF(def);
+      if ( def->pending && def->pending->generation == body.generation )
+      { installClauses(def, base, count, body.generation);
+	dropPendingClauses(def);
+	installed = true;
+      }
+      UNLOCKDEF(def);
+    }
+    if ( rc )				/* state->lock protects the data */
+      discardBody(state, body.block);
+    if ( !installed )
+    { for(size_t i=0; i<count; i++)
+      { ATOMIC_SUB(&def->module->code_size,
+		   sizeofClause(base[i]->code_size) + SIZEOF_CREF_CLAUSE);
+	freeClause(base[i]);
+      }
+    }
+  }
+#ifdef O_PLMT
+  recursiveMutexUnlock(&state->lock);
+#endif
+  discardBuffer(&clauses);
+  releaseLoadState(state);
+
+  return rc;
+}
+
+
 static bool
 loadPredicate(DECL_LD wic_state *state, int skip)
 { IOSTREAM *fd = state->wicFd;
   Procedure proc;
   functor_t f	  = loadFunctorRef(state);
   unsigned flags  = qlfGetUInt32(fd);
-  uint32_t count  = qlfGetUInt32(fd);
-  uint64_t offset = qlfGetUInt64(fd);
-  uint64_t size   = qlfGetUInt64(fd);
+  qlf_body body   = { .state = state };
+  uint32_t owner  = 0;
+  uint32_t source = 0;
   bool rc;
+
+  if ( (body.count = qlfGetUInt32(fd)) )
+  { owner  = qlfGetUInt32(fd);
+    source = qlfGetUInt32(fd);
+  }
+  body.block  = qlfGetUInt64(fd);
+  body.offset = qlfGetUInt64(fd);
+  body.size   = qlfGetUInt64(fd);
 
   if ( !f || Sferror(fd) || arityFunctor(f) > MAXARITY )
     return qlfLoadError(state);
@@ -1992,6 +2430,8 @@ loadPredicate(DECL_LD wic_state *state, int skip)
   if ( !(proc = lookupProcedureToDefine(f, LD->modules.source)) )
     return false;
   DEBUG(MSG_QLF_PREDICATE, Sdprintf("Loading %s", procedureName(proc)));
+  if ( !ensureClauses(proc->definition) )
+    return false;
 
   if ( state->currentSource )
   { if ( proc->definition->impl.any.defined )
@@ -2006,11 +2446,26 @@ loadPredicate(DECL_LD wic_state *state, int skip)
   }
   loadPredicateFlags(proc->definition, flags);
 
-  if ( !seekSection(state, QS_BODIES, offset, size) )
+  if ( !owner != !source )
+    return qlfLoadError(state);
+  if ( owner &&
+       (!(body.owner  = word2ptr(SourceFile,
+				 loadPointer(state, owner, XR_FILE))) ||
+	!(body.source = word2ptr(SourceFile,
+				 loadPointer(state, source, XR_FILE)))) )
     return false;
-  state->wicFd = state->section[QS_BODIES].fd;
-  rc = loadClauses(state, proc, count);
+
+  if ( canAttachBody(state, proc->definition, flags, body.count) )
+    return attachBody(state, proc, &body);
+
+  if ( body.count == 0 )
+    return true;
+  if ( !openBody(state, body.block, body.offset, body.size) )
+    return false;
+  rc = loadClauses(state, proc, &body, NULL);
   state->wicFd = fd;
+  if ( rc )
+    discardBody(state, body.block);
   DEBUG(MSG_QLF_PREDICATE, if ( rc ) Sdprintf("ok\n"));
 
   return rc;
@@ -2720,21 +3175,41 @@ freeXRSymbol(table_key_t name, table_value_t value)
    writeSections(). */
 
 static bool
+openOutputSection(qlf_section *sec)
+{ if ( !(sec->fd = Sopenmem(&sec->data, &sec->size, "wb")) )
+    return PL_no_memory();
+  sec->fd->position = NULL;
+  sec->fd->encoding = ENC_OCTET;
+
+  return true;
+}
+
+static void
+closeOutputSection(qlf_section *sec)
+{ if ( sec->fd )
+  { Sclose(sec->fd);
+    sec->fd = NULL;
+  }
+  Sfree(sec->data);
+  sec->data = NULL;
+}
+
+static bool
 initSections(wic_state *state)
 { for(int i=0; i<QS_COUNT; i++)
-  { qlf_section *sec = &state->section[i];
-
-    if ( !(sec->fd = Sopenmem(&sec->data, &sec->size, "wb")) )
-      return PL_no_memory();
-    sec->fd->position = NULL;
-    sec->fd->encoding = ENC_OCTET;
+  { if ( !openOutputSection(&state->section[i]) )
+      return false;
   }
+  if ( !openOutputSection(&state->bodies) )
+    return false;
   state->wicFd			  = state->section[QS_STATEMENTS].fd;
   state->pred.def		  = NULL;
   state->currentSource		  = NULL;
   state->savedXRTable		  = newHTable(256);
   state->savedXRTable->free_symbol = freeXRSymbol;
   initBuffer(&state->savedXROffsets);
+  initBuffer(&state->blocks);
+  state->block_start		  = 0;
 
   return true;
 }
@@ -2746,21 +3221,15 @@ destroySections(wic_state *state)
   { destroyHTable(state->savedXRTable);
     state->savedXRTable = NULL;
     discardBuffer(&state->savedXROffsets);
+    discardBuffer(&state->blocks);
   }
   if ( state->idMap )
   { destroyHTable(state->idMap);
     state->idMap = NULL;
   }
   for(int i=0; i<QS_COUNT; i++)
-  { qlf_section *sec = &state->section[i];
-
-    if ( sec->fd )
-    { Sclose(sec->fd);
-      sec->fd = NULL;
-    }
-    Sfree(sec->data);
-    sec->data = NULL;
-  }
+    closeOutputSection(&state->section[i]);
+  closeOutputSection(&state->bodies);
   state->wicFd = NULL;
 }
 
@@ -2796,34 +3265,149 @@ symbolTable(wic_state *state, qlf_section *sec)
 }
 
 
-/* Write the section table and the sections to the file. */
+/* Complete the current block.  While writing, all blocks are consecutive
+   in state->bodies. */
+
+static void
+closeBlockAt(wic_state *state, size_t end)
+{ if ( end > state->block_start )
+  { qlf_block *b = &fetchBuffer(&state->blocks,
+				entriesBuffer(&state->blocks, qlf_block)-1,
+				qlf_block);
+
+    b->content.size = end - state->block_start;
+    state->block_start = end;
+  }
+}
+
+static void
+closeBlock(wic_state *state)
+{ closeBlockAt(state, (size_t)Stell64(state->bodies.fd));
+}
+
+/* Add the body of `size` bytes that was just written to a block.  Returns
+   the index of this block. */
+
+static size_t
+addBodyToBlock(wic_state *state, size_t offset, size_t size)
+{ size_t count;
+
+  if ( size >= QLF_BLOCK_SIZE )
+    closeBlockAt(state, offset);
+  if ( offset == state->block_start )	/* first of a new block */
+  { qlf_block block = {0};
+
+    addBuffer(&state->blocks, block, qlf_block);
+  }
+  count = entriesBuffer(&state->blocks, qlf_block);
+  fetchBuffer(&state->blocks, count-1, qlf_block).bodies++;
+
+  return count-1;
+}
+
+/* Get the data as we store it.  Must be freed if this is not `data`. */
+
+static qlf_data
+storedData(wic_state *state, char *data, size_t size)
+{ qlf_data d = { .data = data, .size = size, .stored = size };
+
+  if ( state->compress && size > 0 && size < 1024*1024*1024 )
+  { uLongf len = compressBound((uLong)size);
+    Bytef *buf;
+
+    if ( (buf = malloc(len)) )
+    { if ( compress2(buf, &len, (const Bytef*)data, (uLong)size, 6) == Z_OK &&
+	   len < size )
+      { d.data   = (char*)buf;
+	d.stored = len;
+      } else
+      { free(buf);
+      }
+    }
+  }
+
+  return d;
+}
+
+static void
+describeData(char *desc, const qlf_data *d)
+{ put_le64(desc,    d->size);
+  put_le64(desc+8,  d->stored);
+  put_le64(desc+16, qlfChecksum(d->data, d->stored));
+}
+
+/* Turn the content of the blocks into what we must store and describe them
+   in QS_BLOCKS. */
+
+static bool
+storeBlocks(wic_state *state)
+{ qlf_block *blocks = baseBuffer(&state->blocks, qlf_block);
+  size_t count = entriesBuffer(&state->blocks, qlf_block);
+  char *data = state->bodies.data;
+  IOSTREAM *fd = state->section[QS_BLOCKS].fd;
+
+  for(size_t i=0; i<count; i++)
+  { char desc[QLF_BLOCK_DESC_SIZE];
+    size_t size = blocks[i].content.size;
+
+    blocks[i].content = storedData(state, data, size);
+    data += size;
+    describeData(desc, &blocks[i].content);
+    put_le64(&desc[QLF_DESC_SIZE], blocks[i].bodies);
+    Sfwrite(desc, 1, sizeof(desc), fd);
+  }
+
+  return Sflush(fd) == 0 || PL_no_memory();
+}
+
+static void
+writeData(IOSTREAM *fd, qlf_data *d, const char *data)
+{ Sfwrite(d->data, 1, d->stored, fd);
+  if ( d->data != data )
+    free(d->data);
+  d->data = NULL;
+}
+
+/* Write the section table, the sections and the blocks to the file. */
 
 static bool
 writeSections(wic_state *state)
 { IOSTREAM *fd = state->file;
   qlf_section symbols = {0};
-  char header[QLF_HEADER_SIZE];
   bool rc = false;
 
+  closeBlock(state);
+  if ( Sflush(state->bodies.fd) < 0 || Sferror(state->bodies.fd) )
+    return PL_no_memory();
   for(int i=0; i<QS_COUNT; i++)
   { if ( Sflush(state->section[i].fd) < 0 || Sferror(state->section[i].fd) )
       return PL_no_memory();
   }
 
-  if ( symbolTable(state, &symbols) )
-  { for(int i=0; i<QS_COUNT; i++)
-    { qlf_section *sec = i == QS_SYMBOLS ? &symbols : &state->section[i];
+  if ( symbolTable(state, &symbols) && storeBlocks(state) )
+  { const size_t table = QS_COUNT*QLF_DESC_SIZE;
+    char header[QLF_HEADER_SIZE];
+    qlf_data stored[QS_COUNT];
+    qlf_block *blocks = baseBuffer(&state->blocks, qlf_block);
+    size_t count = entriesBuffer(&state->blocks, qlf_block);
+    const char *data = state->bodies.data;
 
-      put_le64(&header[i*16],   sec->size);
-      put_le64(&header[i*16+8], qlfChecksum(sec->data, sec->size));
+#define OUTPUT_SECTION(i) ((i) == QS_SYMBOLS ? &symbols : &state->section[i])
+    for(int i=0; i<QS_COUNT; i++)
+    { const qlf_section *sec = OUTPUT_SECTION(i);
+
+      stored[i] = storedData(state, sec->data, sec->size);
+      describeData(&header[i*QLF_DESC_SIZE], &stored[i]);
     }
-    put_le64(&header[QS_COUNT*16], qlfChecksum(header, QS_COUNT*16));
+    put_le64(&header[table], qlfChecksum(header, table));
     Sfwrite(header, 1, sizeof(header), fd);
 
     for(int i=0; i<QS_COUNT; i++)
-    { qlf_section *sec = i == QS_SYMBOLS ? &symbols : &state->section[i];
-
-      Sfwrite(sec->data, 1, sec->size, fd);
+      writeData(fd, &stored[i], OUTPUT_SECTION(i)->data);
+#undef OUTPUT_SECTION
+    for(size_t i=0; i<count; i++)
+    { writeData(fd, &blocks[i].content, data);
+      data += blocks[i].content.size;
     }
     rc = !Sferror(fd);
   }
@@ -2944,9 +3528,11 @@ atomSymbol(wic_state *state, atom_t w)
   table_key_t key = constant2key(w);
   uint32_t id;
   atom_t mapped;
-  Atom a;
+  Atom a = atomValue(w);
   static PL_blob_t *text_blob;
 
+  if ( a->type->load && state->pred.def )
+    state->pred.flags |= PRED_BLOBS;
   if ( (id = savedSymbol(state, key)) )
     return id;
 
@@ -3355,7 +3941,7 @@ interaction.
 static void
 saveWicClause(wic_state *state, Clause clause)
 { GET_LD
-  IOSTREAM *fd = state->section[QS_BODIES].fd;
+  IOSTREAM *fd = state->bodies.fd;
   IOSTREAM *ofd = state->wicFd;
   uint32_t owner  = 0;
   uint32_t source = 0;
@@ -3370,11 +3956,16 @@ saveWicClause(wic_state *state, Clause clause)
   }
 
   state->wicFd = fd;
-  if ( state->pred.clauses++ == 0 ||
-       owner != state->pred.owner || source != state->pred.source )
+  if ( state->pred.clauses++ == 0 )
+  { state->pred.owner  = state->pred.first_owner  = owner;
+    state->pred.source = state->pred.first_source = source;
+  }
+  if ( owner != state->pred.owner || source != state->pred.source )
   { qlfPutUInt64(0, fd);
     qlfPutUInt32(owner, fd);
     qlfPutUInt32(source, fd);
+    if ( owner != state->pred.owner )
+      state->pred.flags |= PRED_MULTI_OWNER;
     state->pred.owner  = owner;
     state->pred.source = source;
   }
@@ -3574,14 +4165,26 @@ saveWicClause(wic_state *state, Clause clause)
 		*         COMPILATION           *
 		*********************************/
 
-/* Clauses are written to QS_BODIES.  The statement that refers to them is
+/* Clauses are written to state->bodies.  The statement that refers to them is
    written when the predicate is complete. */
 
 static void
 closePredicateWic(wic_state *state)
 { if ( state->pred.def )
   { IOSTREAM *fd = state->section[QS_STATEMENTS].fd;
-    int64_t end = Stell64(state->section[QS_BODIES].fd);
+    size_t offset = (size_t)state->pred.offset;
+    size_t end = (size_t)Stell64(state->bodies.fd);
+    size_t size = end-offset;
+    size_t block = 0;
+
+    if ( size > 0 )
+    { block = addBodyToBlock(state, offset, size);
+      offset -= state->block_start;
+      if ( end-state->block_start >= QLF_BLOCK_SIZE )
+	closeBlock(state);
+    } else
+    { offset = 0;
+    }
 
     if ( state->pred.module )
     { Sputc('O', fd);
@@ -3592,8 +4195,13 @@ closePredicateWic(wic_state *state)
     qlfPutUInt32(state->pred.functor, fd);
     qlfPutUInt32(state->pred.flags, fd);
     qlfPutUInt32(state->pred.clauses, fd);
-    qlfPutUInt64(state->pred.offset, fd);
-    qlfPutUInt64(end-state->pred.offset, fd);
+    if ( state->pred.clauses )
+    { qlfPutUInt32(state->pred.first_owner, fd);
+      qlfPutUInt32(state->pred.first_source, fd);
+    }
+    qlfPutUInt64(block, fd);
+    qlfPutUInt64(offset, fd);
+    qlfPutUInt64(size, fd);
 
     state->pred.def = NULL;
   }
@@ -3677,7 +4285,7 @@ openPredicateWic(DECL_LD wic_state *state, Definition def, atom_t sclass)
 				? 0 : atomSymbol(state, def->module->name);
     state->pred.functor = functorSymbol(state, def->functor->functor);
     state->pred.flags   = predicateFlags(def, sclass);
-    state->pred.offset  = Stell64(state->section[QS_BODIES].fd);
+    state->pred.offset  = Stell64(state->bodies.fd);
   }
 }
 
@@ -3707,7 +4315,8 @@ writeHeader(wic_state *state, const char *magic, const char *path)
 
 static bool
 writeWicHeader(wic_state *state)
-{ writeHeader(state, saveMagic,
+{ state->compress = true;		/* state file is stored in the zip */
+  writeHeader(state, saveMagic,
 	      systemDefaults.home ? systemDefaults.home : "<no home>");
 
   return initSections(state);
@@ -4029,6 +4638,7 @@ qlfInfo(DECL_LD const char *file,
   wic_state state;
 
   memset(&state, 0, sizeof(state));
+  initBuffer(&state.blocks);
   state.wicFile = (char*)file;
 
   if ( !open_qlf_file(file, &s) )
@@ -4436,10 +5046,11 @@ qlfLoad(DECL_LD wic_state *state, Module *module)
     return false;
   }
 
-  rval = ( readSections(state, QS_BODIES) &&
+  rval = ( readSections(state, QS_BLOCKS) &&
 	   qlfLoadIncludes(state, false) &&
 	   loadPart(state, module, false) );
-  closeSections(state);
+  if ( !detachLoadState(state) )
+    rval = false;
   popPathTranslation(state);
 
   return rval;
@@ -4759,7 +5370,7 @@ PRED_IMPL("$qlf_load", 2, qlf_load, PL_FA_TRANSPARENT)
   term_t stream = PL_new_term_ref();
   IOSTREAM *fd;
   IOENC saved_enc;
-  wic_state state;
+  wic_state *state;
 
   m = oldsrc;
   if ( !PL_strip_module(qstream, &m, stream) )
@@ -4767,18 +5378,15 @@ PRED_IMPL("$qlf_load", 2, qlf_load, PL_FA_TRANSPARENT)
   if ( !PL_get_stream_handle(stream, &fd) )
     return false;
 
-  memset(&state, 0, sizeof(state));
-  state.file = state.wicFd = fd;
-
+  state = newLoadState(fd);
   saved_enc = fd->encoding;
   fd->encoding = ENC_OCTET;
   LD->modules.source = m;
-  rval = qlfLoad(&state, &m);
+  rval = qlfLoad(state, &m);
   LD->modules.source = oldsrc;
   fd->encoding = saved_enc;
 
-  if ( state.wicFile )
-    remove_string(state.wicFile);
+  releaseLoadState(state);
   if ( PL_exception(0) )
   { PL_release_stream_noerror(fd);
     return false;
