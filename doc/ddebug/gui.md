@@ -50,8 +50,10 @@ line that asks the question.
     call and back.  Not yet: marking all goals of the clause and clicking them.
     The bindings and, for calls, the results of the goals are behind the lines,
     using the xpce class `annotation_fragment`.
-  - **Bindings** shows the variables of the clause.  For a call from a
-    search, there is a choice list for the answers.
+  - **Bindings** have no window (Jan, 2027-01-01).  The values are behind the
+    lines.  Hovering a variable or its value shows more and the popup opens
+    the value in the term viewer.  Large arguments of a goal without source are
+    available from _View goal_ in the popup of the tree or `v`.
   - **Question line**: the text of the terminal version, and the bug if we
     found it.
 
@@ -62,7 +64,7 @@ Based on reading `packages/xpce/prolog/lib/trace`.
 | Part | Now | For recorded runs |
 |------|-----|-------------------|
 | `prolog_source_view` | `->show_range` with file, range and style | as is |
-| `prolog_bindings_view` | `->bindings` takes a list `[Name:Arg=Value]` | as is, except for the details of a variable, which asks the frame |
+| `prolog_bindings_view` | `->bindings` takes a list `[Name:Arg=Value]` | not used, see `prolog_value_annotation` in `recording.pl` |
 | `prolog_stack_view` | nodes hold an integer frame reference | new tree view |
 | `prolog_button_dialog` | a fixed set of buttons | make the set a method |
 | `prolog_debugger` | layout, menus, waiting for an action, thread | split, see below |

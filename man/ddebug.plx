@@ -222,7 +222,7 @@ the goals in a window that is similar to the graphical debugger:
 \end{code}
 
 The window shows a tree of goals, the source of the clause that was used to
-prove the selected goal and the variables of this clause.  Click a goal to
+prove the selected goal and the values of its variables.  Click a goal to
 select it or use the arrow keys.  The icon tells whether the goal is true,
 false, undefined (see \secref{WFS}) or raised an exception.  The icon of
 goals for tabled predicates looks like a table.  Goals are coloured as in
@@ -245,7 +245,10 @@ have their head marked.  The values of the variables are shown behind the line
 where the variable first appears.  If a goal has no proof, this only shows the
 values from calling the predicate and of goals that were called once and have
 one answer.  In that case the results of the goals are also shown.  This text is
-not part of the source.  The line above the source tells what is shown.
+not part of the source.  Hover a variable or its value to see more of the value.
+The popup menu opens the value in a window or copies it.  The key \const{v}
+opens the value of the variable at the caret or, if there is none, the goal.  Use
+\textsf{View goal} from the popup menu of a goal to see large arguments.  The line above the source tells what is shown.
 Click \textsf{Called from} or use \const{c} to see the goal in the clause that
 called it.  This is also shown if the predicate has no source, e.g., for
 built-in predicates.
