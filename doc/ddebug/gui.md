@@ -1,7 +1,33 @@
 # Browsing recorded runs in the GUI tracer
 
 Status: agreed as a start.  Step 1 is done: `library(prolog_ddebug_session)`
-and `dd_bindings/2`.
+and `dd_bindings/2`.  Step 2 is done: class `prolog_execution_view`.
+Step 3 is done: `gddebug/1`.
+
+Added to step 3 (2026-12-31):
+
+  - **Filter** above the goals, also for a sub-tree.  `dd_filter/4` finds the
+    goals in the thread that is debugged.
+  - **Patterns** (2027-01-01) in the filter and for `/` in `ddebug/1`: a prefix
+    `=`, `==` or `=@=`, a term and optionally a condition.  See `dd_query/3`.
+    The prefix is part of the text, so this works the same in both tools.  A
+    menu left of the field shows and inserts the prefix.  Only the debugged
+    thread can compare goals, as the window only has their text.  So, the
+    descriptions of the goals tell whether they match.  Patterns are used after
+    Return because running half of a condition may be wrong or dangerous.
+  - **Goals for key predicates only** (`K`), **tabled goals only** (`T`) and **undefined tabled goals only** (`U`).
+    See `dd_outline/4` and [explain.md](explain.md).
+  - **Residual program** of an undefined goal, in a PceEmacs buffer in Prolog
+    mode, one for each goal.  See `dd_residual_program/2`.
+  - **Other tools** (2027-01-01) from the popup of a goal: the call graph of
+    the file in the cross-referencer and, for tabled goals and incremental
+    predicates, the dependency graph.  For tables that are not incremental, the
+    debugged thread finds the dependencies using `table_dependencies/3`. The
+    viewer shows this graph instead of the IDG of a thread, with negative
+    dependencies and undefined answers.  Side effects are only known if the
+    tables were created while recording.  Both mark the predicate.  The descriptions of the goals
+    have the predicate, because selecting a goal to open the popup makes the
+    debugged thread busy.
 
 The terminal version, `ddebug/1`, shows goals.  The GUI adds what a
 programmer looks at: the source, with the clause, the goal and the values
@@ -33,8 +59,15 @@ line that asks the question.
   - **Source** shows the clause, with each goal of the body marked by its
     result: succeeded, failed, raised or not reached.  Clicking a goal goes
     to its node.
-  - **Bindings** shows the variables of the clause.  For a call from a
-    search, there is a choice list for the answers.
+    Implemented: the clause of a proof.  For a call, the predicate, where
+    `dd_clauses/4` tells what happened to each clause.  `c` switches to the
+    call and back.  Not yet: marking all goals of the clause and clicking them.
+    The bindings and, for calls, the results of the goals are behind the lines,
+    using the xpce class `annotation_fragment`.
+  - **Bindings** have no window (Jan, 2027-01-01).  The values are behind the
+    lines.  Hovering a variable or its value shows more and the popup opens
+    the value in the term viewer.  Large arguments of a goal without source are
+    available from _View goal_ in the popup of the tree or `v`.
   - **Question line**: the text of the terminal version, and the bug if we
     found it.
 
@@ -45,7 +78,7 @@ Based on reading `packages/xpce/prolog/lib/trace`.
 | Part | Now | For recorded runs |
 |------|-----|-------------------|
 | `prolog_source_view` | `->show_range` with file, range and style | as is |
-| `prolog_bindings_view` | `->bindings` takes a list `[Name:Arg=Value]` | as is, except for the details of a variable, which asks the frame |
+| `prolog_bindings_view` | `->bindings` takes a list `[Name:Arg=Value]` | not used, see `prolog_value_annotation` in `recording.pl` |
 | `prolog_stack_view` | nodes hold an integer frame reference | new tree view |
 | `prolog_button_dialog` | a fixed set of buttons | make the set a method |
 | `prolog_debugger` | layout, menus, waiting for an action, thread | split, see below |
@@ -91,8 +124,8 @@ that holds the current node and verdicts, which is used by the terminal
 version.  The second is a _shared session_: an integer that refers to an
 engine that holds the recorded goal.  `dd_open/4`, `dd_request/3` and
 `dd_close/1` control it and reply with a dict that only holds (limited) text
-and numbers.  *To decide in step 3*: whether the GUI uses the engine or the
-stacks of the debugged thread.  The engine does not see the global variables
+and numbers.  The GUI uses the stacks of the debugged thread
+rather than an engine.  The engine does not see the global variables
 of the thread that created it, and sees the thread-local predicates of the
 thread that sends the request.
 
@@ -191,9 +224,17 @@ Each step is useful by itself.
      **MCP tools** in the `mcp` pack.  *Done* for the model as oracle.
      Sharing a session with the GUI needs step 4.
   2. **Split `prolog_debugger`**.  No visible change.  Test: the existing
-     xpce tests, and using the tracer.
+     xpce tests, and using the tracer.  *Done*.  A subclass of
+     `prolog_execution_view` defines `<-create_buttons`,
+     `<-create_navigator`, `->quit`, `->refresh_bindings` and
+     `->copy_goal`.  A subclass of `prolog_button_dialog` defines
+     `<-button_specs`.
   3. **`prolog_recording_view`** with goals, source and bindings, started
-     using `gddebug/1`.  Browsing only.
+     using `gddebug/1`.  Browsing only.  *Done*.  This is a navigator for
+     `ddebug/2`, see the options `navigator` and `confirm`.  The debugged
+     thread owns the session, waits as the tracer does and serves requests
+     from the window.  Goals are identified by their path.  A request from
+     a model can use the same queue.
   4. **Diagnosis**: verdicts, question line, answers and going from proof
      to search.
   5. **Results in the source**, *Trace this goal* and *Record this goal*.

@@ -11,6 +11,7 @@ scope: we record one goal in one thread.
 | [tabling.md](tabling.md) | Proposal for explaining answers of tabled predicates |
 | [agenda.md](agenda.md) | Where we are and what is next |
 | [gui.md](gui.md) | Plan for browsing recorded runs in the GUI tracer |
+| [explain.md](explain.md) | Study: which part of the tree explains the result |
 
 ## Questions to answer
 
