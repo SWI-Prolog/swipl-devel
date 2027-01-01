@@ -293,6 +293,14 @@ the clauses for the tabled goals that make it undefined.  See
 call_residual_program/2.  The program is shown in a PceEmacs buffer.  Each goal
 has its own buffer, so one can compare them.
 
+Two other entries of this menu show the predicate of the goal in its context.
+\textsf{Show file call graph} opens the cross-referencer (see gxref/0) on the
+call graph of the file that defines the predicate.  The predicate is marked with
+a star.  For a large file this shows a summary in which the groups that hide the
+predicate are opened.  \textsf{Show dependencies} is for incremental tabling (see
+\secref{tabling-incremental}).  It shows what affects the predicate and what it
+affects, using the tables of the thread that runs the goal.
+
 \subsection{What to be aware of}
 \label{sec:ddebug-limits}
 

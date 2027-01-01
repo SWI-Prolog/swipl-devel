@@ -14,6 +14,11 @@ Added to step 3 (2026-12-31):
     See `dd_outline/4` and [explain.md](explain.md).
   - **Residual program** of an undefined goal, in a PceEmacs buffer in Prolog
     mode, one for each goal.  See `dd_residual_program/2`.
+  - **Other tools** (2027-01-01) from the popup of a goal: the call graph of
+    the file in the cross-referencer and, for incremental predicates, the
+    dependency graph.  Both mark the predicate.  The descriptions of the goals
+    have the predicate, because selecting a goal to open the popup makes the
+    debugged thread busy.
 
 The terminal version, `ddebug/1`, shows goals.  The GUI adds what a
 programmer looks at: the source, with the clause, the goal and the values
