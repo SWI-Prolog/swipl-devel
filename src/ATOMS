@@ -662,6 +662,7 @@ A noprofile		"noprofile"
 A normal		"normal"
 A not			"not"
 A not_equals		"\\="
+A not_exists		"not_exists"
 A not_implemented	"not_implemented"
 A not_less_than_one	"not_less_than_one"
 A not_less_than_zero	"not_less_than_zero"
@@ -1360,6 +1361,7 @@ F nexttoward		2
 F nlink			1
 F node			8
 F nonvar		1
+F not_exists		1
 F not_implemented	2
 F not_provable		1
 F not_strict_equal	2

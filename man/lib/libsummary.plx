@@ -178,6 +178,9 @@
 \libsummary{prolog_proof_search}
 \input{summaries.d/prologproofsearch.tex}
 
+\libsummary{prolog_table_dependencies}
+\input{summaries.d/prologtabledependencies.tex}
+
 \libsummary{prologpack}
 \input{summaries.d/prologpack.tex}
 
