@@ -1,0 +1,137 @@
+/*  Part of SWI-Prolog
+
+    Author:        Jan Wielemaker
+    E-mail:        jan@swi-prolog.org
+    WWW:           http://www.swi-prolog.org
+    Copyright (c)  2027, SWI-Prolog Solutions b.v.
+    All rights reserved.
+
+    Redistribution and use in source and binary forms, with or without
+    modification, are permitted provided that the following conditions
+    are met:
+
+    1. Redistributions of source code must retain the above copyright
+       notice, this list of conditions and the following disclaimer.
+
+    2. Redistributions in binary form must reproduce the above copyright
+       notice, this list of conditions and the following disclaimer in
+       the documentation and/or other materials provided with the
+       distribution.
+
+    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+    "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+    LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS
+    FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE
+    COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+    INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+    BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+    LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+    CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+    LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
+    ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+    POSSIBILITY OF SUCH DAMAGE.
+*/
+
+#include "pl-incl.h"
+#include "os/pl-table.h"
+
+#ifndef _PL_FACTS_H
+#define _PL_FACTS_H
+
+typedef struct fact_builder *FactBuilder;
+typedef struct fact_table   *FactTable;
+
+FactBuilder	newFactBuilder(size_t arity);
+void		freeFactBuilder(FactBuilder fb);
+bool		addFact(FactBuilder fb, Clause clause);
+size_t		factBuilderRows(const FactBuilder fb);
+void		factImage(FactBuilder fb, Buffer b);
+
+FactTable	openFactTable(Definition def, char *data, size_t size);
+void		freeFactTable(void *table);
+void		initFacts(void);
+void		cleanupFacts(void);
+size_t		factTableRows(const FactTable ft);
+size_t		factTableSize(FactTable ft);
+int64_t		factTableLine(const FactTable ft, size_t row);
+bool		factClause(FactTable ft, size_t row, Buffer b);
+void		setFactTableSource(FactTable ft, gen_t generation,
+				   srcindex_t owner_no, srcindex_t source_no);
+void		beginFactConversion(FactTable ft);
+void		endFactConversion(FactTable ft, bool installed);
+Clause		convertFact(FactTable ft, size_t row);
+void		discardClause(Clause clause);
+void		dropFactRows(FactTable ft);
+bool		factClauseRow(Clause clause, size_t *row);
+int		releaseFactRow(Clause clause);
+#define unifyFactRef(ft, row, t) LDFUNC(unifyFactRef, ft, row, t)
+bool		unifyFactRef(DECL_LD FactTable ft, size_t row, term_t t);
+#define solveFacts(ft, t0, out, ref, row, next) \
+	LDFUNC(solveFacts, ft, t0, out, ref, row, next)
+bool		solveFacts(DECL_LD FactTable ft, term_t t0, term_t out,
+			   term_t ref, size_t row, size_t *next);
+
+#define FACTS_FIRST	((size_t)-2)	/* solveFacts(): start */
+#define NO_ROW		((size_t)-1)	/* solveFacts(): no more */
+Definition	factTableOwner(Definition facts);
+Code		factSupervisor(FactTable ft);
+Definition	enterFacts(Definition facts);
+
+typedef enum
+{ FACTS_FALSE = 0,
+  FACTS_TRUE,
+  FACTS_MORE,				/* true and there is a next row */
+  FACTS_CALL
+} facts_rc;
+
+typedef struct fact_state fact_state;	/* state of a direct call */
+
+#define quickFacts(facts, argv, row) \
+	LDFUNC(quickFacts, facts, argv, row)
+#define quickRedoFacts(facts, state, argv) \
+	LDFUNC(quickRedoFacts, facts, state, argv)
+#define startFacts(facts, argv, state, row) \
+	LDFUNC(startFacts, facts, argv, state, row)
+#define redoFacts(facts, state, row) \
+	LDFUNC(redoFacts, facts, state, row)
+#define returnFact(facts, state, row, argv) \
+	LDFUNC(returnFact, facts, state, row, argv)
+facts_rc	quickFacts(DECL_LD Definition facts, Word argv,
+			   size_t *row);
+facts_rc	quickRedoFacts(DECL_LD Definition facts, fact_state *state,
+			       Word argv);
+facts_rc	startFacts(DECL_LD Definition facts, Word argv,
+			   fact_state *state, size_t *row);
+facts_rc	redoFacts(DECL_LD Definition facts, fact_state *state,
+			  size_t *row);
+bool		returnFact(DECL_LD Definition facts, const fact_state *state,
+			   size_t row, Word argv);
+size_t		nextFactRow(const fact_state *state);
+void	       *factsChoice(fact_state *state);
+Code		factsRedoCode(Definition facts);
+Code		factsForeignRedoCode(Definition facts);
+
+/* Frames that run a fact table have a hidden definition that belongs to the
+   table.  realDefinition() returns the predicate for a valid frame. */
+
+static inline Definition
+realDefinition(Definition def)
+{ return unlikely(ison(def, P_FACTS)) ? factTableOwner(def) : def;
+}
+
+/* As realDefinition() for GC, which also finds stale frames whose predicate
+   may be an invalid pointer. */
+
+static inline Definition
+scannedDefinition(Definition def)
+{ Definition owner;
+
+  if ( GD->facts.tables && def &&
+       ((uintptr_t)def&(sizeof(void*)-1)) == 0 &&
+       (owner=lookupHTablePP(GD->facts.tables, def)) )
+    return owner;
+
+  return def;
+}
+
+#endif /*_PL_FACTS_H*/

@@ -61,6 +61,7 @@
 #include "pl-funct.h"
 #include "pl-fli.h"
 #include "pl-proc.h"
+#include "pl-facts.h"
 #include "pl-attvar.h"
 #include "pl-setup.h"
 #include "pl-prims.h"

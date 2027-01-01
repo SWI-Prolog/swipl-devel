@@ -1846,6 +1846,17 @@ threaded versions of SWI-Prolog.
 Set by halt/1 to its argument, making the exit status available to
 hooks registered with at_halt/1.
 
+    \prologflagitem{fact_table_threshold}{integer}{rw}
+If a static predicate has more than this number of clauses, all clauses
+are facts and the arguments of these facts are atomic, \fileext{qlf}
+files and saved states store the predicate as a table with typed columns
+rather than as clauses.  This reduces the memory usage and the time for
+loading the predicate, while calling it is slightly slower.  Predicates
+such as clause/2, clause/3 and nth_clause/3 work on the table.  Any
+operation that needs the real clauses, such as setting a breakpoint,
+transparently converts the table to clauses.  The flag is used when \emph{creating}
+the file.  The value 0 uses a table whenever possible.  Default is 8.
+
     \prologflagitem{file_name_case_handling}{atom}{r}
 This flag defines how Prolog handles the case of file names. The flag is
 used for case normalization and to determine whether two names refer to

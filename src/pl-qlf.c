@@ -38,6 +38,7 @@
 /*#define O_DEBUG 1*/
 #include <zlib.h>
 #include "pl-qlf.h"
+#include "pl-facts.h"
 #include "pl-comp.h"
 #include "pl-arith.h"
 #include "os/pl-utf8.h"
@@ -164,7 +165,9 @@ when they are first used.
 		      | XV_SYMBOL+<ref>
 ----------------------------------------------------------------
 <blocks>	::=	{<size> <stored> <checksum> <# bodies>}
-<block>		::=	{{<clause>}}			% for each body
+<block>		::=	{<clauses> | <fact table>}	% for each body
+<fact table>	::=	see pl-facts.c			% PRED_FACTS
+<clauses>	::=	{<clause>}
 <clause>	::=	[0 <ref/owner> <ref/source>]	% if changed
 			<line>				% > 0, see below
 			<# prolog vars> <# vars>
@@ -226,6 +229,7 @@ first. The last byte has its 0x80 mask set.
 #define PRED_NON_TERMINAL  0x20		/* DCG rule */
 #define PRED_MULTI_OWNER   0x40		/* Clauses are owned by several files */
 #define PRED_BLOBS	   0x80		/* Has blobs for which loading may fail */
+#define PRED_FACTS	   0x100	/* Body is a fact table (pl-facts.c) */
 
 #define QLF_BLOCK_SIZE	   (16*1024)	/* Size for starting a new block */
 
@@ -324,6 +328,9 @@ typedef struct wic_state
     uint32_t	owner;			/* current owner file */
     uint32_t	source;			/* current source file */
     int64_t	line;			/* current line */
+    FactBuilder facts;			/* the clauses written are in here */
+    unsigned int owner_no;		/* owner of the facts */
+    unsigned int source_no;		/* source of the facts */
   } pred;
 
   SourceFile currentSource;		/* current source file */
@@ -361,6 +368,8 @@ typedef struct qlf_body
   uint64_t   offset;			/* location in the block */
   uint64_t   size;
   uint32_t   count;			/* number of clauses */
+  bool	     is_facts;			/* PRED_FACTS */
+  FactTable  facts;			/* opened table */
   gen_t	     generation;		/* generation at which we attached */
 } qlf_body;
 
@@ -386,6 +395,7 @@ static void	resetVolatileSymbols(wic_state *state);
 static bool	loadPredicate(wic_state *state, int skip);
 static bool	loadImport(wic_state *state, int skip);
 static void	saveWicClause(wic_state *state, Clause cl);
+static void	writeWicClause(wic_state *state, Clause cl);
 static void	closePredicateWic(wic_state *state);
 static word	resolveSymbol(wic_state *state, uint32_t id);
 static bool	loadStatement(wic_state *state, int c, int skip);
@@ -2313,6 +2323,55 @@ pendingClauses(Definition def)
   return count;
 }
 
+/* True if the pending clauses are a fact table that can be called.  The
+   declarations that demand for clauses may follow the facts. */
+
+bool
+pendingFacts(Definition def)
+{ bool rc = false;
+
+  if ( ison(def, P_QLF_PENDING) )
+  { LOCKDEF(def);
+    rc = ( def->pending && def->pending->is_facts &&
+	   !needsSupervisorPrefix(def) );
+    UNLOCKDEF(def);
+  }
+
+  return rc;
+}
+
+/* Property `key` for a predicate for which pendingFacts() is true and that
+   needs clauses for a normal predicate.  This avoids creating clauses from
+   the table. */
+
+bool
+factsProperty(Definition def, atom_t key, term_t value)
+{ GET_LD
+  int64_t i = -1;
+  atom_t file = 0;
+
+  if ( key == ATOM_number_of_rules )
+    return PL_unify_integer(value, 0);
+  if ( !openPendingFacts(def) )
+    return false;
+
+  LOCKDEF(def);
+  if ( def->pending && def->pending->facts )
+  { qlf_body *body = def->pending;
+
+    if ( key == ATOM_size )
+      i = sizeof(*def) + factTableSize(body->facts);
+    else if ( key == ATOM_line_count && body->owner )
+      i = factTableLine(body->facts, 0);
+    else if ( key == ATOM_file && body->owner )
+      file = body->source->name;
+  }
+  UNLOCKDEF(def);
+
+  return file ? PL_unify_atom(value, file) :
+	i > 0 ? PL_unify_int64(value, i) : false;
+}
+
 /* Forget the pending clauses, returning how many there were.  The caller
    holds the lock on def if it can be accessed by others. */
 
@@ -2325,12 +2384,179 @@ dropPendingClauses(Definition def)
   { count = body->count;
     def->pending = NULL;
     clear(def, P_QLF_PENDING);
+    if ( body->facts )			/* may be running */
+    { freeCodesDefinition(def, true);
+      dropFactRows(body->facts);
+      linger_always(&def->lingering, freeFactTable, body->facts);
+    }
     releaseLoadState(body->state);
     freeHeap(body, sizeof(*body));
   }
 
   return count;
 }
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Fact tables.  takeFactTable() gets the table from its block.  The table uses
+the data of the block.  Returns NULL on errors.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+static FactTable
+takeFactTable(wic_state *state, Definition def, const qlf_body *body)
+{ IOSTREAM *fd = state->wicFd;
+  qlf_block *b;
+  FactTable ft;
+  char *data;
+  size_t size = (size_t)body->size;
+
+  if ( !openBody(state, body->block, body->offset, body->size) )
+    return NULL;
+  state->wicFd = fd;
+  b = &fetchBuffer(&state->blocks, body->block, qlf_block);
+  if ( b->bodies == 1 && body->offset == 0 )
+  { data = b->content.data;
+  } else
+  { if ( !(data = malloc(size+1)) )
+    { PL_no_memory();
+      return NULL;
+    }
+    memcpy(data, b->content.data+body->offset, size);
+  }
+  if ( !(ft=openFactTable(def, data, size)) ||
+       factTableRows(ft) != body->count )
+  { if ( ft )
+      freeFactTable(ft);		/* also frees data */
+    else if ( data != b->content.data )
+      free(data);
+    if ( ft && data == b->content.data )
+      b->content.data = NULL;
+    qlfError(state, "Invalid fact table");
+    return NULL;
+  }
+  if ( data == b->content.data )
+    b->content.data = NULL;
+  discardBody(state, body->block);
+  setFactTableSource(ft, body->generation,
+		     body->owner ? body->owner->index : 0,
+		     body->owner ? body->source->index : 0);
+
+  return ft;
+}
+
+/* Create clauses from a table.  See loadClauses() for `clauses`. */
+
+#define factsToClauses(ft, proc, body, clauses) \
+	LDFUNC(factsToClauses, ft, proc, body, clauses)
+
+static bool
+factsToClauses(DECL_LD FactTable ft, Procedure proc, const qlf_body *body,
+	       Buffer clauses)
+{ Definition def = proc->definition;
+  size_t rows = factTableRows(ft);
+  bool rc = true;
+
+  if ( body->owner && !clauses )
+    addProcedureSourceFile(body->source, proc);
+
+  for(size_t row=0; row<rows; row++)
+  { Clause clause;
+
+    if ( !(clause=convertFact(ft, row)) )
+    { rc = false;
+      if ( !exception_term )
+	PL_warning("Invalid fact table for %s", predicateName(def));
+      break;
+    }
+    ATOMIC_ADD(&def->module->code_size,
+	       sizeofClause(clause->code_size) + SIZEOF_CREF_CLAUSE);
+    if ( clauses )
+    { addBuffer(clauses, clause, Clause);
+    } else
+    { if ( body->owner )
+	body->owner->current_procedure = proc;
+      assertProcedureSource(body->owner, proc, clause);
+    }
+  }
+
+  return rc;
+}
+
+/* Get the table for a predicate or NULL if we must use its clauses.  The
+   caller must use pushPredicateAccess() to avoid GC of the table. */
+
+FactTable
+accessFacts(Definition def)
+{ FactTable ft = NULL;
+
+  if ( ison(def, P_QLF_PENDING) && openPendingFacts(def) )
+  { LOCKDEF(def);
+    if ( def->pending )
+      ft = def->pending->facts;
+    UNLOCKDEF(def);
+  }
+
+  return ft;
+}
+
+/* Called from S_VIRGIN for a predicate with pending clauses.  If this is a
+   fact table, prepare it and return true.  Otherwise return false. */
+
+bool
+openPendingFacts(Definition def)
+{ GET_LD
+  qlf_body body;
+  wic_state *state;
+  FactTable ft = NULL;
+  bool done = false;
+
+  LOCKDEF(def);
+  if ( !def->pending || !def->pending->is_facts ||
+       needsSupervisorPrefix(def) )
+  { UNLOCKDEF(def);
+    return false;
+  }
+  body = *def->pending;
+  state = body.state;
+  ATOMIC_INC(&state->references);
+  UNLOCKDEF(def);
+
+#ifdef O_PLMT
+  recursiveMutexLock(&state->lock);
+#endif
+  LOCKDEF(def);
+  bool current = ( def->pending &&
+		   def->pending->generation == body.generation );
+  bool open = current && !def->pending->facts;
+  UNLOCKDEF(def);
+  if ( open && !(ft = takeFactTable(state, def, &body)) )
+    current = false;
+  if ( current )
+  { LOCKDEF(def);
+    if ( def->pending && def->pending->generation == body.generation )
+    { if ( ft )
+      { def->pending->facts = ft;
+	ft = NULL;
+      }
+      if ( def->codes == SUPERVISOR(virgin) )
+      { Code codes = factSupervisor(def->pending->facts);
+
+	MEMORY_RELEASE();
+	def->codes = codes;
+      }
+      done = true;
+    }
+    UNLOCKDEF(def);
+  }
+#ifdef O_PLMT
+  recursiveMutexUnlock(&state->lock);
+#endif
+  if ( ft )				/* predicate changed while opening */
+    freeFactTable(ft);
+  releaseLoadState(state);
+
+  return done;
+}
+
 
 bool
 loadPendingClauses(Definition def)
@@ -2364,10 +2590,26 @@ loadPendingClauses(Definition def)
     DEBUG(MSG_QLF_PREDICATE,
 	  Sdprintf("Loading pending %s\n", predicateName(def)));
     state->read_error = false;
-    rc = openBody(state, body.block, body.offset, body.size);
-    if ( rc )
-    { rc = loadClauses(state, proc, &body, (Buffer)&clauses);
-      state->wicFd = fd;
+    FactTable ft = NULL, taken = NULL;
+
+    if ( body.is_facts )
+    {
+      if ( !pushPredicateAccessObj(def) ) /* avoid GC of the table */
+	outOfCore();
+      LOCKDEF(def);
+      ft = def->pending ? def->pending->facts : NULL;
+      UNLOCKDEF(def);
+      if ( !ft )
+	ft = taken = takeFactTable(state, def, &body);
+      else
+	beginFactConversion(ft);
+      rc = ft && factsToClauses(ft, proc, &body, (Buffer)&clauses);
+    } else
+    { rc = openBody(state, body.block, body.offset, body.size);
+      if ( rc )
+      { rc = loadClauses(state, proc, &body, (Buffer)&clauses);
+	state->wicFd = fd;
+      }
     }
     resetVolatileSymbols(state);
 
@@ -2378,18 +2620,27 @@ loadPendingClauses(Definition def)
     { LOCKDEF(def);
       if ( def->pending && def->pending->generation == body.generation )
       { installClauses(def, base, count, body.generation);
+	if ( ft )
+	  endFactConversion(ft, true);
 	dropPendingClauses(def);
 	installed = true;
       }
       UNLOCKDEF(def);
     }
-    if ( rc )				/* state->lock protects the data */
-      discardBody(state, body.block);
+    if ( body.is_facts )
+    { if ( ft && !installed )
+	endFactConversion(ft, false);
+      popPredicateAccess(def);
+      if ( taken )
+	freeFactTable(taken);
+    } else if ( rc )			/* state->lock protects the data */
+    { discardBody(state, body.block);
+    }
     if ( !installed )
     { for(size_t i=0; i<count; i++)
       { ATOMIC_SUB(&def->module->code_size,
 		   sizeofClause(base[i]->code_size) + SIZEOF_CREF_CLAUSE);
-	freeClause(base[i]);
+	discardClause(base[i]);
       }
     }
   }
@@ -2421,6 +2672,7 @@ loadPredicate(DECL_LD wic_state *state, int skip)
   body.block  = qlfGetUInt64(fd);
   body.offset = qlfGetUInt64(fd);
   body.size   = qlfGetUInt64(fd);
+  body.is_facts = (flags&PRED_FACTS) != 0;
 
   if ( !f || Sferror(fd) || arityFunctor(f) > MAXARITY )
     return qlfLoadError(state);
@@ -2460,6 +2712,15 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 
   if ( body.count == 0 )
     return true;
+  if ( body.is_facts )
+  { FactTable ft = takeFactTable(state, proc->definition, &body);
+
+    rc = ft && factsToClauses(ft, proc, &body, NULL);
+    if ( ft )
+      freeFactTable(ft);
+
+    return rc;
+  }
   if ( !openBody(state, body.block, body.offset, body.size) )
     return false;
   rc = loadClauses(state, proc, &body, NULL);
@@ -3223,6 +3484,10 @@ destroySections(wic_state *state)
     discardBuffer(&state->savedXROffsets);
     discardBuffer(&state->blocks);
   }
+  if ( state->pred.facts )
+  { freeFactBuilder(state->pred.facts);
+    state->pred.facts = NULL;
+  }
   if ( state->idMap )
   { destroyHTable(state->idMap);
     state->idMap = NULL;
@@ -3927,7 +4192,7 @@ clauseFlags(const Clause clause)
 }
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-saveWicClause()  saves  a  clause  to  the  .qlf  file.   For  predicate
+writeWicClause() writes  a  clause  to  the  .qlf  file.   For  predicate
 references of I_CALL and I_DEPART, we  cannot store the predicate itself
 as this would lead to an inconsistency if   the .qlf file is loaded into
 another context module.  Therefore we just   store the functor.  For now
@@ -3939,7 +4204,7 @@ interaction.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 static void
-saveWicClause(wic_state *state, Clause clause)
+writeWicClause(wic_state *state, Clause clause)
 { GET_LD
   IOSTREAM *fd = state->bodies.fd;
   IOSTREAM *ofd = state->wicFd;
@@ -4165,13 +4430,111 @@ saveWicClause(wic_state *state, Clause clause)
 		*         COMPILATION           *
 		*********************************/
 
+/* Predicates whose clauses are facts that fit in a table are collected in
+   state->pred.facts.  If we get a clause that does not fit or there are not
+   enough facts, writeFactsAsClauses() writes them as normal clauses. */
+
+static void
+openFactsWic(wic_state *state, Definition def)
+{ if ( !state->obfuscate &&
+       isoff(def, P_DYNAMIC|P_MULTIFILE|P_THREAD_LOCAL) &&
+       !needsSupervisorPrefix(def) )
+    state->pred.facts = newFactBuilder(def->functor->arity);
+}
+
+static void
+writeFactsAsClauses(wic_state *state)
+{ FactBuilder fb = state->pred.facts;
+  size_t rows = factBuilderRows(fb);
+
+  state->pred.facts = NULL;
+  if ( rows > 0 )
+  { tmp_buffer image, buf;
+    char *data;
+    size_t size;
+    FactTable ft;
+
+    initBuffer(&image);
+    initBuffer(&buf);
+    factImage(fb, (Buffer)&image);
+    size = entriesBuffer(&image, char);
+    if ( !(data = malloc(size)) )
+      outOfCore();
+    memcpy(data, baseBuffer(&image, char), size);
+    discardBuffer(&image);
+    if ( !(ft=openFactTable(state->pred.def, data, size)) )
+      outOfCore();			/* we just created it */
+    for(size_t row=0; row<rows; row++)
+    { if ( !factClause(ft, row, (Buffer)&buf) )
+	outOfCore();
+      Clause clause = baseBuffer(&buf, struct clause);
+
+      clause->owner_no  = state->pred.owner_no;
+      clause->source_no = state->pred.source_no;
+      writeWicClause(state, clause);
+    }
+    discardBuffer(&buf);
+    freeFactTable(ft);
+  }
+  freeFactBuilder(fb);
+}
+
+static void
+saveWicClause(wic_state *state, Clause clause)
+{ FactBuilder fb;
+
+  if ( (fb=state->pred.facts) )
+  { if ( factBuilderRows(fb) == 0 )
+    { state->pred.owner_no  = clause->owner_no;
+      state->pred.source_no = clause->source_no;
+    }
+    if ( clause->owner_no == state->pred.owner_no &&
+	 clause->source_no == state->pred.source_no &&
+	 addFact(fb, clause) )
+      return;
+    writeFactsAsClauses(state);
+  }
+  writeWicClause(state, clause);
+}
+
+/* Write the fact table as the body of the predicate */
+
+static void
+writeFacts(wic_state *state)
+{ FactBuilder fb = state->pred.facts;
+
+  if ( factBuilderRows(fb) == 0 ||
+       factBuilderRows(fb) <= GD->facts.threshold )
+  { writeFactsAsClauses(state);
+  } else
+  { tmp_buffer image;
+
+    initBuffer(&image);
+    factImage(fb, (Buffer)&image);
+    Sfwrite(baseBuffer(&image, char), 1, entriesBuffer(&image, char),
+	    state->bodies.fd);
+    discardBuffer(&image);
+    state->pred.flags  |= PRED_FACTS;
+    state->pred.clauses = (uint32_t)factBuilderRows(fb);
+    state->pred.first_owner =
+      sourceFileSymbol(state, indexToSourceFile(state->pred.owner_no));
+    state->pred.first_source =
+      sourceFileSymbol(state, indexToSourceFile(state->pred.source_no));
+    state->pred.facts = NULL;
+    freeFactBuilder(fb);
+  }
+}
+
 /* Clauses are written to state->bodies.  The statement that refers to them is
    written when the predicate is complete. */
 
 static void
 closePredicateWic(wic_state *state)
 { if ( state->pred.def )
-  { IOSTREAM *fd = state->section[QS_STATEMENTS].fd;
+  { if ( state->pred.facts )
+      writeFacts(state);
+
+    IOSTREAM *fd = state->section[QS_STATEMENTS].fd;
     size_t offset = (size_t)state->pred.offset;
     size_t end = (size_t)Stell64(state->bodies.fd);
     size_t size = end-offset;
@@ -4286,6 +4649,7 @@ openPredicateWic(DECL_LD wic_state *state, Definition def, atom_t sclass)
     state->pred.functor = functorSymbol(state, def->functor->functor);
     state->pred.flags   = predicateFlags(def, sclass);
     state->pred.offset  = Stell64(state->bodies.fd);
+    openFactsWic(state, def);
   }
 }
 

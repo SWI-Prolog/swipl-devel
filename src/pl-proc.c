@@ -37,6 +37,7 @@
 
 /*#define O_DEBUG 1*/
 #include "pl-proc.h"
+#include "pl-facts.h"
 #include "pl-comp.h"
 #include "pl-dbref.h"
 #include "pl-event.h"
@@ -1142,8 +1143,8 @@ unallocDefinition(Definition def)
   if ( def->events && owner )
     destroy_event_list(&def->events);
   freeCodesDefinition(def, false);
-  free_lingering(&def->lingering, GEN_MAX);
   dropPendingClauses(def);
+  free_lingering(&def->lingering, GEN_MAX);
 
   DEBUG(MSG_PRED_COUNT, Sdprintf("Freed %s at %p\n", predicateName(def), def));
   if ( def->functor_ref )
@@ -4344,9 +4345,11 @@ markLocalPredicateAccess(DECL_LD TablePP ddis)
 
     if ( isFrame(fr) )
     { if ( ison(fr, FR_GEN) )
-	local_add_access_gen(ddis, fr->predicate, generationFrameVal(fr));
+	local_add_access_gen(ddis, scannedDefinition(fr->predicate),
+			     generationFrameVal(fr));
       else
-	local_keep_all(ddis, fr->predicate);	/* see generationFrame() */
+	local_keep_all(ddis, scannedDefinition(fr->predicate));
+					/* see generationFrame() */
     }
   }
 
@@ -4497,7 +4500,7 @@ markVolatileProcedures(PL_local_data_t *ld, void *ctx)
   { LocalFrame fr = (LocalFrame)current;
 
     if ( isFrame(fr) )
-      keepVolatileProcedure(marking, fr->predicate);
+      keepVolatileProcedure(marking, scannedDefinition(fr->predicate));
   }
 
   definition_refs *refs = &ld->predicate_references;
@@ -5942,11 +5945,15 @@ get_predicate_attribute(DECL_LD Module module, Procedure proc,
 		key == ATOM_file || key == ATOM_size ||
 		key == ATOM_indexed || key == ATOM_primary_index ||
 		key == ATOM_ssu )
-    { if ( !loadPendingClauses(def) )
+    { if ( pendingFacts(def) )
+	return factsProperty(def, key, value);
+      if ( !loadPendingClauses(def) )
 	return false;
     }
   }
 
+  if ( key == ATOM_fact_table )
+    return PL_unify_bool(value, pendingFacts(def));
   if ( key == ATOM_qlf_pending )
     return PL_unify_bool(value, !!ison(def, P_QLF_PENDING));
 

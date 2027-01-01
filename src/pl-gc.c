@@ -48,6 +48,7 @@
 #include "pl-util.h"
 #include "pl-attvar.h"
 #include "pl-proc.h"
+#include "pl-facts.h"
 #include "pl-transaction.h"
 #include "pl-funct.h"
 #include "pl-setup.h"
@@ -1442,6 +1443,8 @@ clearUninitialisedVarsFrame(LocalFrame fr, Code PC)
 	case S_TRUSTME:
 	case S_LIST:
 	case S_LIST_FF:
+	case S_FACTS:
+	case S_FACTS_REDO:
 	  return;
 
 	case C_JMP:			/* jumps */
@@ -2099,8 +2102,10 @@ walk_and_mark(DECL_LD walk_state *state, Code PC, code end)
       case S_TRUSTME:			/* Consider supervisor handling! */
       case S_LIST:
       case S_LIST_FF:
+      case S_FACTS:
 	return PC-1;
       case I_FREDO:
+      case S_FACTS_REDO:
 	mark_arguments(state->frame);
 	return PC-1;
 
@@ -6852,7 +6857,7 @@ markPredicatesInEnvironments(PL_local_data_t *ld, void *ctx)
       Definition def = fr->predicate;
 
       if ( is_pointer_like(def) &&
-	   (ddi=lookupHTablePP(GD->procedures.dirty, def)) )
+	   (ddi=lookupHTablePP(GD->procedures.dirty, scannedDefinition(def))) )
       { if ( ison(fr, FR_GEN) )
 	  ddi_add_access_gen(ddi, generationFrameVal(fr));
 	else

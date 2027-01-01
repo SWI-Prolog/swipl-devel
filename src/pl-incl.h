@@ -1199,6 +1199,7 @@ with one operation, it turns out to be faster as well.
 #define P_HAZARD_SHIFT		42
 #define P_FUSED			FLAG64(42) /* Clauses are fused (fuseDefinition()) */
 #define P_QLF_PENDING		FLAG64(50) /* See loadPendingClauses() */
+#define P_FACTS			FLAG64(51) /* Hidden predicate of a fact table */
 
 /* Flags on clauses (unsigned int) */
 

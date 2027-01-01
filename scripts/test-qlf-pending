@@ -4,7 +4,12 @@
 # that all their static predicates are pending (see doc/lazy-qlf.md), and
 # compare this to loading all clauses immediately.
 #
-#   scripts/test-qlf-pending [swipl] [jobs]
+#   scripts/test-qlf-pending [swipl] [jobs] [threshold]
+#
+# The threshold is the value for the flag fact_table_threshold.  Using 0,
+# all predicates with facts that fit use a table (see src/pl-facts.c).
+# Tests that examine the clause indexes or supervisor of such facts fail.
+# These are in `expected` below.
 #
 # Default is build/src/swipl.  This uses a copy of the tests because it
 # creates .qlf files.  Groups that fail both ways are not related to
@@ -16,6 +21,7 @@ export SDL_VIDEODRIVER=dummy SDL_AUDIO_DRIVER=dummy
 root=$(cd "$(dirname "$0")/.." && pwd)
 swipl=$(realpath "${1:-$root/build/src/swipl}")
 jobs=${2:-8}
+flags=${3:+-Dfact_table_threshold=$3}
 dir=$(mktemp -d "${TMPDIR:-/tmp}/qlf-pending.XXXXXX") || exit 1
 trap 'rm -rf "$dir"' EXIT
 
@@ -31,11 +37,20 @@ groups=$(for d in */ xsb/*/; do
 
 run()					# group, mode
 { timeout 600 "$swipl" -f none --no-packs --on-error=status -q \
-    -Dqcompile=auto test.pl "$1" </dev/null > "$dir/${1//\//_}.$2" 2>&1
+    -Dqcompile=auto $flags test.pl "$1" </dev/null > "$dir/${1//\//_}.$2" 2>&1
   echo $? > "$dir/${1//\//_}.$2.status"
 }
 export -f run
-export swipl dir
+export swipl dir flags
+
+expected='head_select:(mode_threads|mode_first|mode_wait|mode_wait_leaf|try_rest)'
+expected="($expected|jit_static:(bintree|catch_all)) "
+
+# True if all failures of a group are expected
+only_expected()				# output file, status
+{ [ "$2" = 1 ] && grep -qE '^% \[.*\*\*FAILED' "$1" &&
+    ! grep -E '^% \[.*\*\*FAILED' "$1" | grep -qvE "$expected"
+}
 
 each() { echo "$groups" | xargs -P "$jobs" -I{} bash -c "run {} $1"; }
 
@@ -48,7 +63,10 @@ rc=0
 for g in $groups; do
   f="$dir/${g//\//_}"
   eager=$(cat "$f.eager.status") pending=$(cat "$f.pending.status")
-  if [ "$pending" != 0 ] && [ "$eager" = 0 ]; then
+  if [ "$pending" != 0 ] && [ "$eager" = 0 ] &&
+     only_expected "$f.pending" "$pending"; then
+    echo "$g: only expected failures (examine clauses of a fact table)"
+  elif [ "$pending" != 0 ] && [ "$eager" = 0 ]; then
     echo "$g: FAILED with pending predicates"
     grep -A6 "FAILED" "$f.pending" | head -40
     rc=1

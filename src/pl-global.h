@@ -49,6 +49,9 @@
 
 #define TRIE_STRIPES 256		/* Write locks for concurrent tries */
 #define TABLE_COMPILE_THRESHOLD 32	/* default for the Prolog flag */
+#ifndef FACT_TABLE_THRESHOLD		/* set to 0 for testing */
+#define FACT_TABLE_THRESHOLD 8		/* default for the Prolog flag */
+#endif
 #define MODULE_CACHE_SIZE 8		/* Per thread cache of lookupModule() */
 #define FLAG_CACHE_SIZE 16		/* Per thread cache of lookupFlag() */
 #define MCALL_CACHE_SIZE  4		/* Per thread cache of the meta-call */
@@ -108,6 +111,12 @@ struct PL_global_data
   unsigned int	bootsession;		/* -b boot compilation */
   int		debug_level;		/* Maintenance debugging: 0..9 */
   struct bit_vector *debug_topics;	/* debug topics enabled */
+
+  struct				/* see pl-facts.c */
+  { size_t	threshold;		/* flag fact_table_threshold */
+    TablePP	tables;			/* hidden predicate --> predicate */
+    TablePP	rows;			/* Clause --> fact_row */
+  } facts;
 
   struct
   { void *	DB;			/* program resource database */
