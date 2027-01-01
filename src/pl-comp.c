@@ -8956,27 +8956,31 @@ protected_predicate(DECL_LD Definition def)
 
 /* Enumerate the clauses of a fact table without creating clauses.  As for
    clauses, rule/2,3 only uses the instantiated arguments of the head to
-   select facts and does not bind the head.  The
-   state starts with a clause_choice whose `cref` is NULL to tell it from
-   the state used for real clauses. */
+   select facts and does not bind the head.
+
+   For static predicates, `facts` has all clauses and `chp` is not used.  If
+   `segment` is true we are enumerating a CL_SEGMENT clause and `chp` is the
+   next clause. */
 
 typedef struct facts_choice
 { struct clause_choice chp;		/* must be first */
   Definition	def;
-  FactTable	facts;
+  FactTable	facts;			/* using the rows of a table */
   size_t	row;			/* next row */
+  bool		segment;		/* `facts` is a clause of `def` */
 } facts_choice;
 
-static foreign_t
-clause_facts(term_t head, term_t body, term_t ref, int flags,
-	     facts_choice *state, control_t PL__ctx)
-{ PRED_LD
-  size_t arity = state->def->functor->arity;
+#define clause_row(head, body, ref, flags, state, gen) \
+	LDFUNC(clause_row, head, body, ref, flags, state, gen)
+static bool
+clause_row(DECL_LD term_t head, term_t body, term_t ref, int flags,
+	   facts_choice *state, gen_t gen)
+{ size_t arity = state->def->functor->arity;
   term_t plain = PL_new_term_ref();
   term_t av    = PL_new_term_refs(arity);
   term_t out   = 0;			/* rule/2,3 */
   Module m = NULL;
-  size_t next;
+  size_t row = state->row;
   bool rc;
 
   rc = ( plain && av && PL_strip_module(head, &m, plain) );
@@ -8990,17 +8994,23 @@ clause_facts(term_t head, term_t body, term_t ref, int flags,
 	     PL_cons_functor_v(plain, state->def->functor->functor, out) &&
 	     PL_unify(body, plain) );
   }
-  if ( rc )
-    rc = solveFacts(state->facts, av, out, ref, state->row, &next);
 
-  if ( rc && next != NO_ROW )
+  return rc && solveFacts(state->facts, av, out, ref, &row, &state->row, gen);
+}
+
+static foreign_t
+clause_facts(term_t head, term_t body, term_t ref, int flags,
+	     facts_choice *state, control_t PL__ctx)
+{ PRED_LD
+  bool rc = clause_row(head, body, ref, flags, state, GEN_MAX);
+
+  if ( rc && state->row != NO_ROW )
   { if ( CTX_CNTRL == FRG_FIRST_CALL )
     { facts_choice *copy = allocForeignState(sizeof(*copy));
 
       *copy = *state;
       state = copy;
     }
-    state->row = next;
     ForeignRedoPtr(state);
   }
 
@@ -9018,7 +9028,8 @@ clause(term_t head, term_t body, term_t ref, term_t bindings, int flags,
 { PRED_LD
   Procedure proc;
   Definition def;
-  struct clause_choice chp_buf;
+  facts_choice state_buf;
+  facts_choice *state;
   ClauseChoice chp;
   ClauseRef cref;
   Word argv;
@@ -9092,42 +9103,34 @@ clause(term_t head, term_t body, term_t ref, term_t bindings, int flags,
 	}
 	popPredicateAccess(def);
       }
-      if ( !ensureClauses(def) ||
+      /* If we need the variable names we must decompile the clause */
+      if ( !(bindings ? ensureClauses(def) : ensureLoaded(def)) ||
 	   !(dref=pushPredicateAccessObj(def)) )
       { releaseProcedureRef(proc);
 	return false;
       }
       releaseProcedureRef(proc);	/* def is now accessed */
 
-      if ( !ensureClauses(def) )	/* added since the above call */
+      if ( bindings && !ensureClauses(def) ) /* added since the above call */
       { popPredicateAccess(def);
 	return false;
       }
 
-      chp = NULL;
+      state = NULL;
       setGenerationFrameVal(environment_frame, dref->generation);
       break;
     }
     case FRG_REDO:
-      chp = CTX_PTR;
-      if ( !chp->cref )
-	return clause_facts(head, body, ref, flags, (facts_choice*)chp,
-			    PL__ctx);
-      def = chp->cref->value.clause->predicate;
+      state = CTX_PTR;
+      if ( state->facts && !state->segment )
+	return clause_facts(head, body, ref, flags, state, PL__ctx);
+      def = state->def;
       break;
     case FRG_CUTTED:
-      chp = CTX_PTR;
-      if ( !chp->cref )
-      { facts_choice *state = (facts_choice*)chp;
-
-	popPredicateAccess(state->def);
-	freeForeignState(state, sizeof(*state));
-	return true;
-      }
-      def = chp->cref->value.clause->predicate;
-      popPredicateAccess(def);
-      freeForeignState(chp, sizeof(*chp));
-      succeed;
+      state = CTX_PTR;
+      popPredicateAccess(state->def);
+      freeForeignState(state, sizeof(*state));
+      return true;
     default:
       assert(0);
       fail;
@@ -9147,20 +9150,47 @@ clause(term_t head, term_t body, term_t ref, term_t bindings, int flags,
   } else
     argv = NULL;
 
-  if ( !chp )
-  { chp = &chp_buf;
+  if ( !state )
+  { state = &state_buf;
+    state->def     = def;
+    state->facts   = NULL;
+    state->segment = true;
+    chp = &state->chp;
     cref = firstClause(argv, environment_frame, def, chp);
   } else
-  { cref = nextClause(chp, argv, environment_frame, def);
+  { chp = &state->chp;
+    if ( state->facts )
+      cref = NULL;
+    else
+      cref = nextClause(chp, argv, environment_frame, def);
   }
 
   if ( !(fid = PL_open_foreign_frame()) )
     goto out;
 
-  while(cref)
-  { Clause clause = cref->value.clause;
+  while( cref || state->facts )
+  { Clause clause = cref ? cref->value.clause : NULL;
 
-    if ( decompile(clause, term, bindings) )
+    if ( clause && ison(clause, CL_SEGMENT) )
+    { state->facts = segmentTable(clause);
+      state->row   = FACTS_FIRST;
+    }
+
+    if ( state->facts )
+    { if ( clause_row(head, body, ref, flags, state,
+		      generationFrame(environment_frame)) )
+      { if ( state->row == NO_ROW )
+	  state->facts = NULL;
+	if ( !state->facts && !chp->cref )
+	{ rc = true;
+	  goto out;
+	}
+	goto nondet;
+      }
+      if ( exception_term )
+	goto out;
+      state->facts = NULL;		/* no more rows */
+    } else if ( decompile(clause, term, bindings) )
     { int hflags = 0;
       int rc2;
 
@@ -9181,13 +9211,15 @@ clause(term_t head, term_t body, term_t ref, term_t bindings, int flags,
 	{ rc = true;
 	  goto out;
 	}
-	if ( chp == &chp_buf )
-	{ chp = allocForeignState(sizeof(*chp));
-	  *chp = chp_buf;
+
+      nondet:
+	if ( state == &state_buf )
+	{ state = allocForeignState(sizeof(*state));
+	  *state = state_buf;
 	}
 
 	PL_close_foreign_frame(fid);
-	ForeignRedoPtr(chp);
+	ForeignRedoPtr(state);
       } else
       { PL_put_variable(h);		/* otherwise they point into */
 	PL_put_variable(b);		/* term, which is removed */
@@ -9208,8 +9240,8 @@ clause(term_t head, term_t body, term_t ref, term_t bindings, int flags,
 out:
   if ( fid )
     PL_close_foreign_frame(fid);
-  if ( chp != &chp_buf )
-    freeForeignState(chp, sizeof(*chp));
+  if ( state != &state_buf )
+    freeForeignState(state, sizeof(*state));
   popPredicateAccess(def);
   return rc;
 }
@@ -9231,7 +9263,44 @@ typedef struct
   int       index;			/* nth-1 index */
   FactTable facts;			/* or: table for the clauses */
   Definition def;			/* predicate for `facts` */
+  size_t    row;			/* row if `clause` is a segment */
 } *Cref;
+
+/* Advance to the next visible clause or the first if cr->clause is NULL.
+   Sets cr->clause to NULL if there are no more clauses. */
+
+#define next_nth_clause(cr, gen) LDFUNC(next_nth_clause, cr, gen)
+static void
+next_nth_clause(DECL_LD Cref cr, gen_t gen)
+{ Definition def = cr->def;
+  ClauseRef cref = cr->clause;
+
+  acquire_def(def);
+  if ( cref && cr->row != NO_ROW )
+  { cr->row = nthVisibleFact(segmentTable(cref->value.clause),
+			     cr->row+1, 0, gen);
+    if ( cr->row != NO_ROW )
+      goto out;
+  }
+  cr->row = NO_ROW;
+  for(cref = cref ? cref->next : def->impl.clauses.first_clause;
+      cref;
+      cref = cref->next)
+  { Clause clause = cref->value.clause;
+
+    if ( visibleClauseCNT(clause, gen) )
+    { if ( isoff(clause, CL_SEGMENT) )
+	break;
+      cr->row = nthVisibleFact(segmentTable(clause), 0, 0, gen);
+      if ( cr->row != NO_ROW )
+	break;
+    }
+  }
+  cr->clause = cref;
+
+out:
+  release_def(def);
+}
 
 
 static
@@ -9246,7 +9315,9 @@ PRED_IMPL("nth_clause",  3, nth_clause, PL_FA_TRANSPARENT|PL_FA_NONDETERMINISTIC
   Procedure proc;
   Definition def;
   Cref cr;
-  size_t row;
+  size_t row = 0;
+  FactTable ft;
+  bool rc;
 #ifdef O_LOGICAL_UPDATE
   gen_t generation;
 #endif
@@ -9255,8 +9326,7 @@ PRED_IMPL("nth_clause",  3, nth_clause, PL_FA_TRANSPARENT|PL_FA_NONDETERMINISTIC
   { cr = CTX_PTR;
 
     if ( cr )
-    { def = cr->facts ? cr->def : cr->clause->value.clause->predicate;
-      popPredicateAccess(def);
+    { popPredicateAccess(cr->def);
       freeForeignState(cr, sizeof(*cr));
     }
     return true;
@@ -9264,26 +9334,34 @@ PRED_IMPL("nth_clause",  3, nth_clause, PL_FA_TRANSPARENT|PL_FA_NONDETERMINISTIC
 
   if ( !PL_is_variable(ref) )
   { if ( PL_get_clref(ref, &clause) == true )
-    { int i;
+    { size_t i;
       definition_ref *dref;
+      Clause segment;
 
       if ( ison(clause, GOAL_CLAUSE) )
 	return false;			/* I do not belong to a predicate */
 
       def = clause->predicate;
-      if ( factClauseRow(clause, &row) )
-      { return ( PL_unify_int64(n, row+1) &&
-		 unify_definition(contextModule(LD->environment), p, def,
-				  0, 0) );
-      }
       if ( !(dref = pushPredicateAccessObj(def)) )
 	return false;
       generation = dref->generation;
+      LOCKDEF(def);			/* sync with expandSegments() */
+      ft = factClauseRow(clause, &row);
+      UNLOCKDEF(def);
+      segment = ft ? factTableSegment(ft) : NULL;
+      if ( ft && !segment )		/* static */
+      { popPredicateAccess(def);
+	return ( PL_unify_int64(n, row+1) &&
+		 unify_definition(contextModule(LD->environment), p, def,
+				  0, 0) );
+      }
       acquire_def(def);
       for( cref = def->impl.clauses.first_clause, i=1; cref; cref = cref->next)
-      { if ( cref->value.clause == clause )
+      { if ( cref->value.clause == clause || cref->value.clause == segment )
 	{ Module m = contextModule(LD->environment);
-	  int rc = ( PL_unify_integer(n, i) &&
+	  if ( cref->value.clause == segment )
+	    i += visibleFacts(ft, row, generation);
+	  int rc = ( PL_unify_int64(n, i) &&
 		     unify_definition(m, p, def, 0, 0)
 		   );
 
@@ -9292,7 +9370,7 @@ PRED_IMPL("nth_clause",  3, nth_clause, PL_FA_TRANSPARENT|PL_FA_NONDETERMINISTIC
 	  return rc;
 	}
 	if ( visibleClauseCNT(cref->value.clause, generation) )
-	  i++;
+	  i += clauseFacts(cref->value.clause, generation);
       }
       release_def(def);
       popPredicateAccess(def);
@@ -9302,7 +9380,7 @@ PRED_IMPL("nth_clause",  3, nth_clause, PL_FA_TRANSPARENT|PL_FA_NONDETERMINISTIC
   }
 
   if ( CTX_CNTRL == PL_FIRST_CALL )
-  { int i;
+  { int64_t nth;
     definition_ref *dref;
 
     if ( !get_procedure(p, &proc, 0, GP_FIND) ||
@@ -9333,43 +9411,51 @@ PRED_IMPL("nth_clause",  3, nth_clause, PL_FA_TRANSPARENT|PL_FA_NONDETERMINISTIC
       }
       popPredicateAccess(def);
     }
-    if ( !ensureClauses(def) ||
+    if ( !ensureLoaded(def) ||
 	 !(dref = pushPredicateAccessObj(def)) )
       return false;
     generation = dref->generation;
-    acquire_def(def);
-    cref = def->impl.clauses.first_clause;
-    while ( cref && !visibleClauseCNT(cref->value.clause, generation) )
-      cref = cref->next;
-    release_def(def);
 
-    if ( !cref )
-    { popPredicateAccess(def);
-      return false;
-    }
-
-    if ( PL_get_integer(n, &i) )	/* proc and n specified */
-    { i--;				/* 0-based */
-
+    if ( PL_get_int64(n, &nth) )	/* proc and n specified */
+    { nth--;				/* 0-based */
+      clause = NULL;
+      row = NO_ROW;
       acquire_def(def);
-      while(i > 0 && cref)
-      { do
-	{ cref = cref->next;
-	} while ( cref && !visibleClauseCNT(cref->value.clause, generation) );
+      for(cref = def->impl.clauses.first_clause;
+	  cref && nth >= 0;
+	  cref = cref->next)
+      { if ( visibleClauseCNT(cref->value.clause, generation) )
+	{ int64_t count = clauseFacts(cref->value.clause, generation);
 
-	i--;
+	  if ( nth < count )
+	  { clause = cref->value.clause;
+	    if ( ison(clause, CL_SEGMENT) )
+	      row = nthVisibleFact(segmentTable(clause), 0, nth, generation);
+	    break;
+	  }
+	  nth -= count;
+	}
       }
       release_def(def);
+      rc = ( clause &&
+	     (row == NO_ROW ? PL_unify_clref(ref, clause)
+			    : unifyFactRef(segmentTable(clause), row, ref)) );
       popPredicateAccess(def);
-      if ( i == 0 && cref )
-	return PL_unify_clref(ref, cref->value.clause);
-      return false;
+      return rc;
     }
 
     cr = allocForeignState(sizeof(*cr));
-    cr->clause = cref;
+    cr->clause = NULL;
+    cr->row    = NO_ROW;
     cr->index  = 1;
     cr->facts  = NULL;
+    cr->def    = def;
+    next_nth_clause(cr, generation);
+    if ( !cr->clause )
+    { popPredicateAccess(def);
+      freeForeignState(cr, sizeof(*cr));
+      return false;
+    }
     setGenerationFrameVal(environment_frame, generation);
   } else
   { cr = CTX_PTR;
@@ -9387,29 +9473,27 @@ PRED_IMPL("nth_clause",  3, nth_clause, PL_FA_TRANSPARENT|PL_FA_NONDETERMINISTIC
       freeForeignState(cr, sizeof(*cr));
       return rc;
     }
-    def = cr->clause->value.clause->predicate;
+    def = cr->def;
     generation = generationFrame(environment_frame);
   }
 
-  PL_unify_integer(n, cr->index);
-  PL_unify_clref(ref, cr->clause->value.clause);
-
-  acquire_def(def);
-  cref = cr->clause->next;
-  while ( cref && !visibleClauseCNT(cref->value.clause, generation) )
-    cref = cref->next;
-  release_def(def);
-
-  if ( cref )
-  { cr->clause = cref;
-    cr->index++;
-    ForeignRedoPtr(cr);
+  clause = cr->clause->value.clause;
+  rc = ( PL_unify_integer(n, cr->index) &&
+	 (cr->row == NO_ROW
+		? PL_unify_clref(ref, clause)
+		: unifyFactRef(segmentTable(clause), cr->row, ref)) );
+  if ( rc )
+  { next_nth_clause(cr, generation);
+    if ( cr->clause )
+    { cr->index++;
+      ForeignRedoPtr(cr);
+    }
   }
 
   freeForeignState(cr, sizeof(*cr));
   popPredicateAccess(def);
 
-  return true;
+  return rc;
 }
 
 

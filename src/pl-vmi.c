@@ -4202,7 +4202,7 @@ VMI(S_FACTS, 0, 1, (CA1_FOREIGN))
       VMH_GOTO(facts_return, state, row);
 
     SAVE_REGISTERS(QID);
-    rc = startFacts(DEF, argFrameP(FR, 0), state, &row);
+    rc = startFacts(DEF, argFrameP(FR, 0), state, &row, GEN_MAX);
     LOAD_REGISTERS(QID);
     if ( likely(rc == FACTS_TRUE) )
       VMH_GOTO(facts_return, state, row);
@@ -4262,12 +4262,12 @@ VMI(S_FACTS_REDO, 0, 0, ())
   size_t row;
 
   if ( likely(!LD->alerted) )
-  { if ( quickRedoFacts(DEF, state, argFrameP(FR, 0)) != FACTS_CALL )
+  { if ( quickRedoFacts(DEF, state, argFrameP(FR, 0), GEN_MAX) != FACTS_CALL )
     { if ( unlikely(LD->yield.frequency) )
 	VMH_GOTO(exit_checking_wakeup);
       VMH_GOTO(exit_continue);
     }
-    if ( redoFacts(DEF, state, &row) == FACTS_TRUE )
+    if ( redoFacts(DEF, state, &row, GEN_MAX) == FACTS_TRUE )
       VMH_GOTO(facts_return, state, row);
   }
 
@@ -4287,6 +4287,7 @@ VMI(I_FACTS, 0, 1, (CA1_FOREIGN))
 { Definition facts = code2ptr(Definition, *PC);
   size_t row = NO_ROW;
 
+  DEBUG(0, assert(ison(FR, FR_GEN)));
   if ( likely(!LD->alerted) )
   { Word argv = argFrameP(FR, 0);
     fact_state *state = (fact_state *)argFrameP(FR, DEF->functor->arity);
@@ -4295,7 +4296,7 @@ VMI(I_FACTS, 0, 1, (CA1_FOREIGN))
     rc = quickFacts(facts, argv, &row);
     if ( rc == FACTS_CALL )
     { SAVE_REGISTERS(QID);
-      rc = startFacts(facts, argv, state, &row);
+      rc = startFacts(facts, argv, state, &row, generationFrameVal(FR));
       LOAD_REGISTERS(QID);
       if ( rc == FACTS_TRUE )
 	VMH_GOTO(segment_return, state, row);
@@ -4350,16 +4351,17 @@ VMH(segment_solve, 1, (size_t), (row))
   bool rc;
 
   setJumpChoice(ch, codes+SEGMENT_REDO);
-  setSegmentRow((fact_state *)argFrameP(FR, DEF->functor->arity), row);
+  setSegmentRow((fact_state *)argFrameP(FR, DEF->functor->arity), row, row);
   SAVE_REGISTERS(QID);
   rc = solveSegment(code2ptr(FactTable, codes[1]),
-		    consTermRef(argFrameP(FR, 0)), row, &next);
+		    consTermRef(argFrameP(FR, 0)), &row, &next,
+		    generationFrameVal(FR));
   LOAD_REGISTERS(QID);
   if ( !rc && exception_term )
     THROW_EXCEPTION;
-  if ( rc && next != NO_ROW )
-  { setSegmentRow((fact_state *)argFrameP(FR, DEF->functor->arity), next);
-  } else
+  if ( rc )
+    setSegmentRow((fact_state *)argFrameP(FR, DEF->functor->arity), row, next);
+  if ( !rc || next == NO_ROW )
   { ch = BFR;				/* may be shifted */
     BFR = ch->parent;
     lTop = (LocalFrame)ch;
@@ -4377,11 +4379,12 @@ VMI(I_FACTS_REDO, 0, 0, ())
   size_t row;
 
   if ( likely(!LD->alerted) )
-  { if ( quickRedoFacts(facts, state, argFrameP(FR, 0)) != FACTS_CALL )
+  { if ( quickRedoFacts(facts, state, argFrameP(FR, 0),
+			generationFrameVal(FR)) != FACTS_CALL )
     { PC = CL->value.clause->codes+SEGMENT_EXIT;
       NEXT_INSTRUCTION;
     }
-    if ( redoFacts(facts, state, &row) == FACTS_TRUE )
+    if ( redoFacts(facts, state, &row, generationFrameVal(FR)) == FACTS_TRUE )
       VMH_GOTO(segment_return, state, row);
   }
 

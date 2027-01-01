@@ -47,6 +47,7 @@ has_foreign_lib(Name) :-
 :- use_module(library(debug)).
 :- use_module(library(filesex)).
 :- use_module(library(lists)).
+:- use_module(library(prolog_proof)).
 
 /** <module> Test fact tables for dynamic predicates
 
@@ -106,6 +107,17 @@ module(stack_gc).
 module(debugger).
 module(threads).
 module(save).
+module(rows).
+module(rows_running).
+module(rows_nondet).
+module(rows_ref).
+module(rows_erase).
+module(rows_queue).
+module(rows_threads).
+module(proof).
+module(random1).
+module(random2).
+module(random3).
 
 %!  row(+I, -Key, -Atom, -Float)
 
@@ -141,6 +153,15 @@ unload(M) :-                            % loaded as the source
 
 is_table(M:G) :-
     '$get_predicate_attribute'(M:G, fact_table, true).
+
+%!  expand(+M)
+%
+%   Replace the tables of M:f/3 by clauses.  Getting the variable names
+%   of a clause requires this.
+
+expand(M) :-
+    forall('$clause'(M:f(_,_,_), true, _, _), true),
+    assertion(\+ is_table(M:f(_,_,_))).
 
 reference(Rows) :-
     rows(N),
@@ -228,7 +249,7 @@ test(expand_choice, [ setup(load(expand_choice)),
             ( M:f(K,A,F),
               arg(1, State, C0), C is C0+1, nb_setarg(1, State, C),
               (   C == 10
-              ->  forall(clause(M:f(_,_,_), true), true),
+              ->  expand(M),
                   garbage_collect_clauses
               ;   C == 20
               ->  garbage_collect_clauses
@@ -245,7 +266,7 @@ test(expand_next, [ setup(load(expand_next)), cleanup(unload(expand_next)),
     findall(f(K,A,F),
             ( M:f(K,A,F),
               (   K == begin
-              ->  forall(clause(M:f(_,_,_), true), true),
+              ->  expand(M),
                   garbage_collect_clauses
               ;   true
               )
@@ -382,9 +403,309 @@ test(save, [ setup(load(save)), cleanup(unload(save)),
     copy_predicate_clauses(save:f/3, save:g/3),
     aggregate_all(count, save:g(_,_,_), Count).
 
+test(rows, [ setup(load(rows)), cleanup(unload(rows)),
+             [L,Rows,Nth,C,Table] == [3,Ref,Ref10,297,true] ]) :-
+    M = rows,                           % none of these expands the table
+    reference(Ref0),
+    exclude([f(7,_,_)]>>true, Ref0, Ref),
+    nth1(10, Ref, Ref10),
+    aggregate_all(count, retract(M:f(7,_,_)), L),
+    garbage_collect_clauses,
+    findall(f(K,A,F), clause(M:f(K,A,F), true), Rows),
+    facts(M, Rows2),
+    assertion(Rows == Rows2),
+    nth_clause(M:f(_,_,_), 10, CRef),
+    clause(M:Nth, true, CRef),
+    nth_clause(H, N, CRef),
+    assertion(H-N =@= (M:f(_,_,_))-10),
+    predicate_property(M:f(_,_,_), number_of_clauses(C)),
+    findall(I, nth_clause(M:f(_,_,_), I, _), Is),
+    assertion(numlist(1, C, Is)),
+    \+ retract((M:f(_,_,_) :- fail)),
+    ( is_table(M:f(_,_,_)) -> Table = true ; Table = false ).
+test(rows_running, [ setup(load(rows_running)), cleanup(unload(rows_running)),
+                     [Rows,Left,C] == [Ref,[],0] ]) :-
+    M = rows_running,                   % logical update view
+    reference(Ref),
+    findall(f(K,A,F),
+            ( M:f(K,A,F),
+              (   K == 5
+              ->  retractall(M:f(6,_,_)),
+                  retractall(M:f(_,a3,_)),
+                  garbage_collect_clauses
+              ;   F =:= 100.0
+              ->  retractall(M:f(_,_,_)),
+                  garbage_collect_clauses
+              ;   true
+              )
+            ), Rows),
+    facts(M, Left),
+    garbage_collect_clauses,
+    predicate_property(M:f(_,_,_), number_of_clauses(C0)),
+    C = C0.
+test(rows_nondet, [ setup(load(rows_nondet)), cleanup(unload(rows_nondet)),
+                    [Rows,Left] == [Ref,[f(x,y,1)]] ]) :-
+    M = rows_nondet,                    % convert while retracting
+    reference(Ref),
+    assertz((M:f(x,y,Z) :- Z = 1)),
+    findall(f(K,A,F),
+            ( retract(M:f(K,A,F)),
+              (   F =:= 50.0
+              ->  expand(M),
+                  garbage_collect_clauses
+              ;   true
+              )
+            ), Rows),
+    facts(M, Left).
+test(rows_ref, [ setup(load(rows_ref)), cleanup(unload(rows_ref)),
+                 [R1,Row,N] == [R2,f(9,a2,4.5),9] ]) :-
+    M = rows_ref,                       % references remain valid
+    clause(M:f(9,_,4.5), true, R1),
+    nth_clause(M:f(_,_,_), 1, R0),
+    erase(R0),
+    assertion(\+ clause(_, _, R0)),
+    garbage_collect_clauses,
+    garbage_collect_atoms,
+    expand(M),
+    garbage_collect_clauses,
+    clause(M:f(9,_,4.5), true, R2),
+    clause(M:Row, true, R1),
+    nth_clause(_, N0, R1),
+    N is N0+1.
+test(rows_erase, [ setup(load(rows_erase)), cleanup(unload(rows_erase)),
+                   [L,Out] == [[300,299,294,9],300] ]) :-
+    M = rows_erase,                     % nested transactions
+    catch(transaction(
+              ( count(M, C0),
+                transaction(catch(transaction(( retract(M:f(7,_,_)),
+                                                count(M, C1),
+                                                throw(undo(C1)) )),
+                                  undo(C1), true)),
+                transaction(( retractall(M:f(0,_,_)),
+                              retractall(M:f(1,_,_)),
+                              count(M, C2) )),
+                forall(( clause(M:f(K,_,_), true, R), K > 4 ), erase(R)),
+                count(M, C3),
+                throw(done([C0,C1,C2,C3])) )),
+          done(L), true),
+    count(M, Out).
+test(rows_queue, [ condition(current_prolog_flag(threads, true)),
+                   setup(load(rows_queue)), cleanup(unload(rows_queue)),
+                   N == Rows ]) :-
+    M = rows_queue,                     % each row is retracted once
+    rows(Rows),
+    findall(Id,
+            ( between(1, 8, _),
+              thread_create(forall(drain(M), true), Id)
+            ), Ids),
+    maplist([Id]>>thread_join(Id, true), Ids),
+    aggregate_all(count, M:v(got,_), N).
+test(rows_threads, [ condition(current_prolog_flag(threads, true)),
+                     setup(load(rows_threads)), cleanup(unload(rows_threads)),
+                     [Wrong,C] == [[],0] ]) :-
+    M = rows_threads,                   % readers, writers and expansion
+    findall(Id,
+            ( between(1, 8, I),
+              thread_create(update_rows(M, I), Id)
+            ), Ids),
+    maplist([Id,Status]>>thread_join(Id, Status), Ids, Status),
+    exclude(==(true), Status, Wrong),
+    aggregate_all(count, M:f(_,_,_), C).
+test(proof, [ setup(load(proof)), cleanup(unload(proof)),
+              [Row,Table] == [f(9,a4,54.5),true] ]) :-
+    M = proof,                          % find the row used in a proof
+    record_proof((M:f(9,A,F), F > 50), Proof),
+    !,
+    assertion(A-F == a4-54.5),
+    proof_children(Proof, [Node|_]),
+    proof_clause(Node, Ref),
+    clause(M:Row, true, Ref),
+    ( is_table(M:f(_,_,_)) -> Table = true ; Table = false ).
+test(random, [ forall(member(M, [random1,random2,random3])),
+               setup(load(M)), cleanup(unload(M)),
+               Diff == [] ]) :-
+    atom_concat(random, SeedA, M),
+    atom_number(SeedA, Seed),
+    random_updates(M, Seed, 150, Diff).
+
 :- end_tests(fact_segments).
 
 :- dynamic save:g/3.
+
+count(M, Count) :-
+    aggregate_all(count, M:f(_,_,_), Count).
+
+%!  drain(+M)
+%
+%   Retract a row from a shared queue.
+
+drain(M) :-
+    repeat,
+    (   retract(M:f(K,_,_))
+    ->  assertz(M:v(got, K))
+    ;   !
+    ).
+
+update_rows(M, I) :-
+    I mod 2 =:= 0,                      % reader: each view is consistent
+    !,
+    forall(between(1, 50, N),
+           (   K is 2*N,                % use the index as well
+               snapshot(( aggregate_all(count, M:f(K,_,_), C1),
+                          aggregate_all(count, clause(M:f(K,_,_), true), C1),
+                          aggregate_all(count, M:f(_,_,_), C),
+                          aggregate_all(count, clause(M:f(_,_,_), true), C)
+                        ))
+           )).
+update_rows(M, I) :-
+    forall(( between(0, 99, K), K mod 4 =:= I//2 ),
+           ( retractall(M:f(K,_,_)),
+             (   K =:= 50
+             ->  forall('$clause'(M:f(_,_,_), true, _, _), true)
+             ;   true
+             )
+           )).
+
+%!  random_updates(+M, +Seed, +Count, -Differences)
+%
+%   Perform the same random operations on M:f/3, which starts as a table,
+%   and g/3, which are normal clauses and compare the results.
+
+:- dynamic g/3.
+
+random_updates(M, Seed, Count, Diff) :-
+    set_random(seed(Seed)),
+    retractall(g(_,_,_)),
+    reference(Ref),
+    forall(member(f(K,A,F), Ref), assertz(g(K,A,F))),
+    findall(I-Op, ( between(1, Count, I), random_op(Op, 2) ), Ops),
+    (   member(I-Op, Ops),
+        do_op(Op, M:f, R1),
+        do_op(Op, test_fact_segments:g, R2),
+        facts(M, L1),
+        findall(f(K,A,F), g(K,A,F), L2),
+        R1-L1 \=@= R2-L2
+    ->  Diff = [I-Op]
+    ;   Diff = []
+    ).
+
+random_op(Op, Depth) :-
+    random_between(1, 24, N),
+    random_pattern(P),
+    random_op(N, P, Depth, Op).
+
+random_op(N, _, D, tr(Type, Ops)) :-
+    N =< 4, D > 0,
+    !,
+    nth1(N, [commit,commit,rollback,snapshot], Type),
+    D1 is D-1,
+    length(Ops, 4),
+    maplist(random_sub_op(D1), Ops).
+random_op(N, _, _, gc) :- N =< 6, !.
+random_op(7, _, _, agc) :- !.
+random_op(N, P, _, retract_first(P)) :- N =< 10, !.
+random_op(11, P, _, retract_all(P)) :- !.
+random_op(12, P, _, retractall(P)) :- !.
+random_op(13, P, _, running(P,Q)) :- !, random_pattern(Q).
+random_op(14, _, _, erase(I)) :- !, random_between(1, 300, I).
+random_op(15, _, _, asserta(I)) :- !, random_between(1, 100, I).
+random_op(N, _, _, assertz(I)) :- N =< 17, !, random_between(1, 100, I).
+random_op(18, _, _, nth(I)) :- !, random_between(1, 300, I).
+random_op(19, _, _, nths) :- !.
+random_op(20, _, _, property) :- !.
+random_op(21, _, _, rule) :- !.         % bound arguments: depends on indexes
+random_op(_, P, _, clause(P)).
+
+random_sub_op(Depth, Op) :-
+    random_op(Op, Depth).
+
+random_pattern(P) :-
+    random_between(1, 4, N),
+    random_between(0, 110, K),
+    random_between(0, 7, AN),
+    atom_concat(a, AN, A),
+    F is K/2.0,
+    nth1(N, [p(K,_,_), p(K,A,_), p(_,_,F), p(K,_,F)], P).
+
+goal(M:N, p(A1,A2,A3), M:G) :-
+    G =.. [N,A1,A2,A3].
+
+do_op(tr(Type, Ops), Pred, R) :-
+    Goal = op_list(Ops, Pred, R),
+    (   Type == commit
+    ->  transaction(Goal)
+    ;   Type == rollback
+    ->  catch(transaction((Goal, throw(result(R)))), result(R), true)
+    ;   snapshot(Goal)
+    ).
+do_op(gc, _, true) :- garbage_collect_clauses.
+do_op(agc, _, true) :- garbage_collect_atoms.
+do_op(retract_first(P), Pred, R) :-
+    goal(Pred, P, G),
+    ( retract(G) -> R = P ; R = false ).
+do_op(retract_all(P), Pred, R) :-
+    goal(Pred, P, G),
+    findall(P, retract(G), R).
+do_op(retractall(P), Pred, true) :-
+    goal(Pred, P, G),
+    retractall(G).
+do_op(running(P, Q), Pred, R) :-           % update while running
+    goal(Pred, p(K,A,F), All),
+    goal(Pred, P, G1),
+    goal(Pred, Q, G2),
+    State = state(0),
+    findall(K-A-F,
+            ( All,
+              arg(1, State, C0), C is C0+1, nb_setarg(1, State, C),
+              (   C == 5
+              ->  retractall(G1),
+                  garbage_collect_clauses
+              ;   C == 10
+              ->  ignore(retract(G2))
+              ;   true
+              )
+            ), R).
+do_op(erase(I), Pred, R) :-
+    goal(Pred, _, G),
+    (   nth_clause(G, I, Ref)
+    ->  clause(G, true, Ref),
+        nth_clause(_, N, Ref),
+        erase(Ref),
+        R = N
+    ;   R = false
+    ).
+do_op(asserta(I), Pred, true) :-
+    row(I, K, A, F),
+    goal(Pred, p(K,A,F), G),
+    asserta(G).
+do_op(assertz(I), Pred, true) :-
+    row(I, K, A, F),
+    goal(Pred, p(K,A,F), G),
+    assertz(G).
+do_op(nth(I), Pred, R) :-
+    goal(Pred, P, G),
+    ( nth_clause(G, I, Ref) -> clause(G, true, Ref), R = P ; R = false ).
+do_op(nths, Pred, R) :-
+    goal(Pred, P, G0),
+    goal(Pred, _, G),
+    findall(I-P, ( nth_clause(G, I, Ref), clause(G0, true, Ref) ), R).
+do_op(property, Pred, C) :-
+    goal(Pred, _, G),
+    ( predicate_property(G, number_of_clauses(C0)) -> C = C0 ; C = 0 ).
+do_op(rule, Pred, R) :-
+    goal(Pred, _, G),
+    G = _:H,
+    H =.. [_|Av],
+    findall(Av-Bv, ( rule(G, B), strip_module(B, _, B1), B1 =.. [_|Bv] ), R).
+do_op(clause(P), Pred, R) :-
+    goal(Pred, P, G),
+    findall(P, clause(G, true), R).
+
+op_list([], _, []).
+op_list([H|T], Pred, [R|Rs]) :-
+    do_op(H, Pred, R),
+    findall(K-A-F, ( goal(Pred, p(K,A,F), G), G ), _),
+    op_list(T, Pred, Rs).
 
 prolog_debug_mode(Old) :-
     current_prolog_flag(debug, Old).
@@ -392,7 +713,7 @@ prolog_debug_mode(Old) :-
 check_count(M, Rows, I) :-
     forall(between(1, 20, N),
            ( (   I == 1, N == 3
-             ->  forall(clause(M:f(_,_,_), true), true)
+             ->  expand(M)
              ;   true
              ),
              aggregate_all(count, M:f(_,_,_), Rows),

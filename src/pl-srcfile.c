@@ -874,7 +874,7 @@ source_clause_count(DECL_LD SourceFile sf)
       for(ClauseRef c=def->impl.clauses.first_clause; c; c=c->next)
       { Clause cl = c->value.clause;
 	if ( cl->owner_no == sf->index && visibleClause(cl, gen) )
-	  count += clauseFacts(cl);
+	  count += clauseFacts(cl, gen);
       }
       release_def(def);
     }

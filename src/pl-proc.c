@@ -2813,58 +2813,87 @@ findSegment(Definition def, ClauseRef *prevp)
   return NULL;
 }
 
+/* Replace `seg` by `clauses`.  The clauses that are not needed are added to
+   `discard`.  Caller holds the lock. */
+
 static void
 replaceSegment(Definition def, ClauseRef prev, ClauseRef seg,
-	       Clause *clauses, size_t count)
+	       Clause *clauses, size_t count, Buffer discard)
 { ClauseRef first = NULL, last = NULL;
   Clause from = seg->value.clause;
+  FactTable ft = segmentTable(from);
+  ClauseRef *crefs = malloc(count*sizeof(*crefs));
+  adopted_rows adopted;
   size_t memory = 0;
 
+  if ( !crefs )
+    outOfCore();
+  waitIndexFills(def);
   for(size_t i=0; i<count; i++)
   { Clause clause = clauses[i];
-    ClauseRef cref;
     word key;
 
     if ( ison(def, P_FUSED) )
       fuseClauseCodes(clause->codes, clause->codes+clause->code_size);
     argKey(clause->codes, def->impl.clauses.primary_index, &key);
-    cref = newClauseRef(clause, key);
-    clause->generation.created = from->generation.created;
-    clause->generation.erased  = from->generation.erased;
-    memory += clauseMemory(clause);
+    crefs[i] = newClauseRef(clause, key);
+    acquire_clause(clause);		/* for the table */
     if ( ison(from, CL_ERASED) )
+    { clause->generation.erased = from->generation.erased;
       set(clause, CL_ERASED);
+      accountErasedRow(clause);
+    } else
+    { memory += clauseMemory(clause);
+    }
+  }
+
+  adoptFactRows(def, ft, clauses, crefs, discard, &adopted);
+  for(size_t i=0; i<count; i++)
+  { ClauseRef cref = crefs[i];
+
+    if ( !cref )			/* dead row */
+      continue;
     if ( last )
       last->next = cref;
     else
       first = cref;
     last = cref;
   }
-  assert(first);			/* a table has rows */
-
-  waitIndexFills(def);
-  last->next = seg->next;
+  if ( last )
+  { last->next = seg->next;
+  } else				/* all rows are dead */
+  { first = seg->next;
+    last = prev;
+  }
   if ( prev )
     STORE_RELEASE(prev->next, first);
   else
     STORE_RELEASE(def->impl.clauses.first_clause, first);
+  deleteIndexes(def, &def->impl.clauses, false); /* these use the segment */
+  finishFactRows(ft);
+  free(crefs);
+
   if ( def->impl.clauses.last_clause == seg )
     def->impl.clauses.last_clause = last;
-
+  count -= adopted.dead;
   if ( ison(from, CL_ERASED) )
-  { def->impl.clauses.erased_clauses += (unsigned int)count-1;
-    ATOMIC_ADD(&GD->clauses.erased_size, memory);
-    ATOMIC_ADD(&GD->clauses.erased, count);
+  { def->impl.clauses.erased_clauses += count;
+    def->impl.clauses.erased_clauses--;
   } else
-  { def->impl.clauses.number_of_clauses += (unsigned int)count-1;
+  { count  -= adopted.erased;
+    memory -= adopted.memory;
+    def->impl.clauses.erased_clauses += adopted.erased;
+    def->impl.clauses.number_of_clauses += (unsigned int)count;
+    def->impl.clauses.number_of_clauses--;
     if ( def->module )
     { ATOMIC_ADD(&def->module->code_size, memory);
       ATOMIC_SUB(&def->module->code_size, clauseMemory(from));
     }
     if ( ison(def, P_DIRTYREG) )
-      ATOMIC_ADD(&GD->clauses.dirty, count-1);
+    { ATOMIC_ADD(&GD->clauses.dirty, count);
+      ATOMIC_DEC(&GD->clauses.dirty);
+    }
   }
-  deleteIndexes(def, &def->impl.clauses, false);
   linger_segment(def, seg);
 }
 
@@ -2879,6 +2908,7 @@ expandSegments(Definition def)
     Clause *clauses;
     size_t rows, count;
     bool replaced = false;
+    tmp_buffer discard;
 
     LOCKDEF(def);
     if ( !(seg=findSegment(def, &prev)) )
@@ -2903,21 +2933,25 @@ expandSegments(Definition def)
       }
     }
 
+    initBuffer(&discard);
     if ( rc )
     { LOCKDEF(def);
       if ( (seg=findSegment(def, &prev)) && seg->value.clause == sclause )
-      { replaceSegment(def, prev, seg, clauses, count);
+      { replaceSegment(def, prev, seg, clauses, count, (Buffer)&discard);
 	replaced = true;
       }				/* else another thread did the job */
       UNLOCKDEF(def);
     }
     if ( replaced )
     { registerDroppedFacts(def);
+      for(size_t i=0; i<entriesBuffer(&discard, Clause); i++)
+	discardRowClause(fetchBuffer(&discard, i, Clause));
     } else
     { for(size_t i=0; i<count; i++)
-	discardClause(clauses[i]);
+	freeClause(clauses[i]);
+      free(clauses);
     }
-    free(clauses);
+    discardBuffer(&discard);
     release_clause(sclause);
   }
 
@@ -3153,6 +3187,8 @@ removeClausesPredicate(Definition def, size_t sfindex, int fromfile)
 #ifdef O_LOGICAL_UPDATE
 	cl->generation.erased = update;
 #endif
+	if ( unlikely(ison(cl, CL_SEGMENT)) )
+	  eraseFactRows(def, segmentTable(cl), update);
 	setLastErased(def, update);
 	deleted++;
 	memory += clauseMemory(cl);
@@ -3216,6 +3252,7 @@ bool
 retract_clause(DECL_LD Clause clause, gen_t generation)
 { Definition def = clause->predicate;
   size_t size = clauseMemory(clause);
+  bool row;				/* of a segment, see updateFactRow() */
 
   if ( def && isoff(def, PROC_DEFINED) )	/* may become undefined */
     MCALL_CACHE_INVALIDATE();
@@ -3262,12 +3299,16 @@ retract_clause(DECL_LD Clause clause, gen_t generation)
   waitIndexFills(def);
   set(clause, CL_ERASED);
   setLastErased(def, clause->generation.erased);
-  deleteActiveClauseFromIndexes(def, clause); /* just updates "dirtyness" */
-  def->impl.clauses.erased_clauses++;
-  MEMORY_RELEASE();			/* see setLastErased() */
-  def->impl.clauses.number_of_clauses--;
-  if ( isoff(clause, UNIT_CLAUSE) )
-    def->impl.clauses.number_of_rules--;
+  if ( (row=ison(clause, CL_ROW)) )
+  { erasedFactRow(def, clause);
+  } else
+  { deleteActiveClauseFromIndexes(def, clause); /* just updates "dirtyness" */
+    def->impl.clauses.erased_clauses++;
+    MEMORY_RELEASE();			/* see setLastErased() */
+    def->impl.clauses.number_of_clauses--;
+    if ( isoff(clause, UNIT_CLAUSE) )
+      def->impl.clauses.number_of_rules--;
+  }
   DEBUG(CHK_SECURE, checkDefinition(def));
   UNLOCKDEF(def);
 
@@ -3276,10 +3317,11 @@ retract_clause(DECL_LD Clause clause, gen_t generation)
   if ( ison(clause, DBREF_CLAUSE) )
     ATOMIC_INC(&GD->clauses.db_erased_refs);
 
-  ATOMIC_SUB(&def->module->code_size, size);
+  if ( !row )
+    ATOMIC_SUB(&def->module->code_size, size);
   ATOMIC_ADD(&GD->clauses.erased_size, size);
   ATOMIC_INC(&GD->clauses.erased);
-  if( ison(def, P_DIRTYREG) )
+  if ( !row && ison(def, P_DIRTYREG) )
     ATOMIC_DEC(&GD->clauses.dirty);
 
   registerErasedClauses(def, 1);
@@ -3293,6 +3335,9 @@ retract_clause(DECL_LD Clause clause, gen_t generation)
 bool
 retractClauseDefinition(Definition def, Clause clause, int notify)
 { GET_LD
+
+  if ( unlikely(ison(clause, CL_ROW)) )
+    touchFactRow(clause);
 
   if ( def->events && notify &&
        !(LD->transaction.flags&TR_BULK) &&
@@ -3309,6 +3354,51 @@ retractClauseDefinition(Definition def, Clause clause, int notify)
   }
 
   return retract_clause(clause, 0);
+}
+
+
+/* Erase all rows of a segment for retractall/1.  This is an atomic update.
+   Returns false if the segment was replaced by clauses. */
+
+#define eraseSegment(def, clause) LDFUNC(eraseSegment, def, clause)
+static bool
+eraseSegment(DECL_LD Definition def, Clause clause)
+{ size_t size = clauseMemory(clause);
+  FactTable ft = segmentTable(clause);
+  gen_t egen;
+
+  LOCKDEF(def);
+  if ( segmentReplaced(ft) || ison(clause, CL_ERASED) )
+  { bool rc = !segmentReplaced(ft);
+    UNLOCKDEF(def);
+    return rc;
+  }
+  waitIndexFills(def);
+  PL_LOCK(L_GENERATION);
+  egen = global_generation()+1;
+  clause->generation.erased = egen;
+  set(clause, CL_ERASED);
+  eraseFactRows(def, ft, egen);
+  MEMORY_RELEASE();
+  GD->_generation = egen;
+  PL_UNLOCK(L_GENERATION);
+  setLastErased(def, egen);
+  deleteActiveClauseFromIndexes(def, clause);
+  def->impl.clauses.erased_clauses++;
+  MEMORY_RELEASE();			/* see setLastErased() */
+  def->impl.clauses.number_of_clauses--;
+  UNLOCKDEF(def);
+
+  registerRetracted(clause);
+  ATOMIC_SUB(&def->module->code_size, size);
+  ATOMIC_ADD(&GD->clauses.erased_size, size);
+  ATOMIC_INC(&GD->clauses.erased);
+  if ( ison(def, P_DIRTYREG) )
+    ATOMIC_DEC(&GD->clauses.dirty);
+  registerErasedClauses(def, 1);
+  setLastModifiedPredicate(def, egen, TWF_RETRACT);
+
+  return true;
 }
 
 
@@ -3392,7 +3482,7 @@ freeClause(Clause c)
 
 
 
-static int WUNUSED			/* false if there was an error */
+int					/* false if there was an error */
 announceErasedClause(Clause clause)
 { return callEventHook(PLEV_ERASED_CLAUSE, clause);
 }
@@ -3454,10 +3544,24 @@ as the acquired definition is only  used   by  clause  GC, we are inside
 clause GC and clause GC calls cannot run in parallel.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
+typedef struct cgc_rows
+{ DirtyDefInfo ddi;
+  gen_t	       start;
+  Buffer       tr_starts;
+} cgc_rows;
+
+static bool
+row_is_garbage(Clause clause, void *closure)
+{ cgc_rows *ctx = closure;
+
+  return ddi_is_garbage(ctx->ddi, ctx->start, ctx->tr_starts, clause);
+}
+
 static size_t
 cleanDefinition(Definition def, DirtyDefInfo ddi, gen_t start,
 		Buffer tr_starts, bool *rcp)
-{ size_t removed = 0;
+{ size_t removed = 0;			/* clauses */
+  size_t rows = 0;			/* rows of segments */
 
   DEBUG(CHK_SECURE,
 	LOCKDEF(def);
@@ -3476,15 +3580,28 @@ cleanDefinition(Definition def, DirtyDefInfo ddi, gen_t start,
 	     });
 
     for(cref = def->impl.clauses.first_clause;
-	cref && def->impl.clauses.erased_clauses;
+	cref && (def->impl.clauses.erased_clauses ||
+		 def->impl.clauses.erased_rows);
 	cref=cref->next)
     { Clause cl = cref->value.clause;
 
+      if ( unlikely(ison(cl, CL_SEGMENT)) )
+      { cgc_rows ctx = { ddi, start, tr_starts };
+	rows += cleanFactRows(def, segmentTable(cl), row_is_garbage, &ctx, rcp);
+      }
+
       if ( ison(cl, CL_ERASED) && ddi_is_garbage(ddi, start, tr_starts, cl) )
-      { if ( !announceErasedClause(cl) )
+      { if ( isoff(cl, CL_SEGMENT) && !announceErasedClause(cl) )
 	  *rcp = false;
 
 	LOCKDEF(def);
+	if ( unlikely(ison(cl, CL_SEGMENT)) )
+	{ if ( segmentReplaced(segmentTable(cl)) )
+	  { UNLOCKDEF(def);		/* while announcing */
+	    continue;
+	  }
+	  unlinkFactRows(def, segmentTable(cl));
+	}
 	prev = find_prev(def, prev, cref);
 	if ( !prev )
 	{ def->impl.clauses.first_clause = cref->next;
@@ -3538,13 +3655,14 @@ cleanDefinition(Definition def, DirtyDefInfo ddi, gen_t start,
 		   def->impl.clauses.erased_clauses));
   }
 
-  return removed;
+  return removed+rows;
 }
 
 
 static bool
 mustCleanDefinition(const Definition def)
 { return ( def->impl.clauses.erased_clauses > 0 ||
+	   def->impl.clauses.erased_rows > 0 ||
 	   hasDroppedFactTable(def) );
 }
 
@@ -5324,6 +5442,8 @@ typedef struct
 { Definition def;
   struct clause_choice chp;
   int flags;			/* RETRACT_* */
+  FactTable facts;		/* retracting rows of a segment */
+  size_t row;			/* next row of `facts` */
 } retract_context;
 
 #define RETRACT_ALLOCATED 0x1	/* by alloc_retract_context() */
@@ -5474,13 +5594,14 @@ moved on.
 static void
 retract_find_lost(DECL_LD retract_context *ctx, Clause lost, Word argv)
 { Definition def = ctx->def;
+  Clause segment = ctx->facts ? factTableSegment(ctx->facts) : NULL;
   struct clause_choice chp;
   ClauseRef c;
 
   for(c = firstClause(argv, environment_frame, def, &chp);
       c;
       c = nextClause(&chp, argv, environment_frame, def))
-  { if ( c->value.clause == lost )
+  { if ( c->value.clause == lost || c->value.clause == segment )
     { ctx->chp.cref = c;
       ctx->chp.key  = chp.key;
       return;
@@ -5489,7 +5610,7 @@ retract_find_lost(DECL_LD retract_context *ctx, Clause lost, Word argv)
 
   acquire_def(def);
   for(c = def->impl.clauses.first_clause; c; c = c->next)
-  { if ( c->value.clause == lost )
+  { if ( c->value.clause == lost || c->value.clause == segment )
     { ctx->chp.cref = c;
       ctx->chp.key  = argv ? index_of_word(argv[def->impl.clauses.primary_index])
 			   : 0;
@@ -5499,8 +5620,8 @@ retract_find_lost(DECL_LD retract_context *ctx, Clause lost, Word argv)
   release_def(def);
 }
 
-#define retract_move_generation(ctx, lost, head, fid) \
-	LDFUNC(retract_move_generation, ctx, lost, head, fid)
+#define retract_move_generation(ctx, lost, lost_row, head, fid) \
+	LDFUNC(retract_move_generation, ctx, lost, lost_row, head, fid)
 
 #ifdef __GNUC__				/* keep its frame out of retract/1 */
 #define RETRACT_NOINLINE __attribute__((noinline))
@@ -5510,7 +5631,7 @@ retract_find_lost(DECL_LD retract_context *ctx, Clause lost, Word argv)
 
 static COLD RETRACT_NOINLINE ClauseRef
 retract_move_generation(DECL_LD retract_context *ctx, Clause lost,
-			term_t head, fid_t fid)
+			size_t lost_row, term_t head, fid_t fid)
 { definition_ref *moved = ( (ctx->flags&RETRACT_MOVED) ?
 			     findPredicateAccessObj(ctx->def) : NULL );
   definition_ref *now = pushPredicateAccessObj(ctx->def);
@@ -5527,8 +5648,18 @@ retract_move_generation(DECL_LD retract_context *ctx, Clause lost,
 	Sdprintf("Retract: first clause deleted; set gen to %lld\n",
 		 generationFrame(environment_frame)));
   cref = nextClause(&ctx->chp, argv, environment_frame, ctx->def);
-  if ( cref && cref->value.clause == lost )	/* an event refused to erase */
-    cref = nextClause(&ctx->chp, argv, environment_frame, ctx->def);
+  if ( cref && ctx->facts &&		/* continue after the lost row */
+       cref->value.clause == factTableSegment(ctx->facts) )
+  { ctx->row = findFactRow(ctx->facts, argv, lost_row, now->generation);
+    if ( ctx->row == NO_ROW )
+    { ctx->facts = NULL;
+      cref = nextClause(&ctx->chp, argv, environment_frame, ctx->def);
+    }
+  } else
+  { ctx->facts = NULL;
+    if ( cref && cref->value.clause == lost )	/* an event refused to erase */
+      cref = nextClause(&ctx->chp, argv, environment_frame, ctx->def);
+  }
   if ( moved )
   { simpleMutexLock(&LD->thread.scan_lock);
     moved->generation = now->generation;
@@ -5539,6 +5670,36 @@ retract_move_generation(DECL_LD retract_context *ctx, Clause lost,
   }
 
   return cref;
+}
+
+
+/* Unify head and body of the clause to retract with the next matching row of
+   the segment ctx->facts and return the clause for the row.  Returns NULL
+   if there is no such row or an exception was raised.  If this is the last
+   row, ctx->facts is set to NULL. */
+
+#define retract_row(ctx, head, body, rowp) \
+	LDFUNC(retract_row, ctx, head, body, rowp)
+static Clause
+retract_row(DECL_LD retract_context *ctx, term_t head, term_t body,
+	    size_t *rowp)
+{ size_t arity = ctx->def->functor->arity;
+  term_t av = PL_new_term_refs(arity);
+  FactTable ft = ctx->facts;
+  size_t next;
+
+  if ( !av )
+    return NULL;
+  for(size_t i=0; i<arity; i++)
+    _PL_get_arg(i+1, head, av+i);
+  *rowp = ctx->row;
+  if ( !PL_unify_atom(body, ATOM_true) ||
+       !solveFacts(ft, av, 0, 0, rowp, &next,
+		   generationFrame(environment_frame)) )
+    return NULL;
+  ctx->row = next;
+
+  return updateFactRow(ft, *rowp);
 }
 
 
@@ -5554,7 +5715,8 @@ PRED_IMPL("retract", 1, retract,
   if ( CTX_CNTRL == FRG_CUTTED )
   { ctx = CTX_PTR;
 
-    unprotectCRef(ctx->chp.cref);
+    if ( ctx->chp.cref )
+      unprotectCRef(ctx->chp.cref);
     free_retract_context(ctx);
 
     return true;
@@ -5626,11 +5788,6 @@ PRED_IMPL("retract", 1, retract,
       { leaveDefinition(def);
 	return false;
       }
-      if ( !ensureClauses(def) )
-      { popPredicateAccess(def);
-	leaveDefinition(def);
-	return false;
-      }
       setGenerationFrameVal(environment_frame, dref->generation);
       cref = firstClause(argv, environment_frame, def, &ctxbuf.chp);
       DEBUG(MSG_CGC_RETRACT,
@@ -5646,14 +5803,19 @@ PRED_IMPL("retract", 1, retract,
       ctx = &ctxbuf;
       ctx->def = def;
       ctx->flags = 0;
+      ctx->facts = NULL;
     } else
     { ctx  = CTX_PTR;
       DEBUG(MSG_CGC_RETRACT,
 	    Sdprintf("Retry retract from %s at gen = %lld\n",
 		     predicateName(ctx->def),
 		     generationFrame(environment_frame)));
-      unprotectCRef(ctx->chp.cref);
-      cref = nextClause(&ctx->chp, argv, environment_frame, ctx->def);
+      if ( ctx->chp.cref )
+	unprotectCRef(ctx->chp.cref);
+      if ( ctx->facts )
+	cref = NULL;
+      else
+	cref = nextClause(&ctx->chp, argv, environment_frame, ctx->def);
     }
 
     if ( !(fid = PL_open_foreign_frame()) )
@@ -5661,11 +5823,27 @@ PRED_IMPL("retract", 1, retract,
       return false;
     }
 
-    while( cref )
-    { Clause clause = cref->value.clause;
+    while( cref || ctx->facts )
+    { Clause clause;
+      size_t row = NO_ROW;
+      bool match;
 
-      if ( (clause->flags&CLAUSE_SSU_FLAGS) == (flags&CLAUSE_SSU_FLAGS) &&
-	   decompile(clause, cl, 0) )
+      if ( cref && !ctx->facts && ison(cref->value.clause, CL_SEGMENT) )
+      { ctx->facts = segmentTable(cref->value.clause);
+	ctx->row   = FACTS_FIRST;
+      }
+      if ( ctx->facts )
+      { clause = ( (flags&CLAUSE_SSU_FLAGS) == 0
+		   ? retract_row(ctx, head, body, &row) : NULL );
+	match = clause != NULL;
+      } else
+      { clause = cref->value.clause;
+	match = ( (clause->flags&CLAUSE_SSU_FLAGS) ==
+		  (flags&CLAUSE_SSU_FLAGS) &&
+		  decompile(clause, cl, 0) );
+      }
+
+      if ( match )
       { bool erased;
 
 	if ( WAKEUP_PENDING() )		/* erase after the constraints */
@@ -5677,7 +5855,9 @@ PRED_IMPL("retract", 1, retract,
 	}
 
 	if ( erased || CTX_CNTRL != FRG_FIRST_CALL )
-	{ if ( !ctx->chp.cref )		/* deterministic last one */
+	{ if ( ctx->facts && ctx->row == NO_ROW )
+	    ctx->facts = NULL;
+	  if ( !ctx->chp.cref && !ctx->facts )	/* deterministic last one */
 	  { free_retract_context(ctx);
 	    PL_close_foreign_frame(fid);
 	    return true;
@@ -5687,10 +5867,12 @@ PRED_IMPL("retract", 1, retract,
 	    ctx = alloc_retract_context(ctx);
 
 	  DEBUG(0,
-		assert(visibleClause(
+		assert(!ctx->chp.cref ||
+		       visibleClause(
 			   ctx->chp.cref->value.clause,
 			   generationFrame(environment_frame))));
-	  protectCRef(ctx->chp.cref);
+	  if ( ctx->chp.cref )
+	    protectCRef(ctx->chp.cref);
 
 	  PL_close_foreign_frame(fid);
 	  ForeignRedoPtr(ctx);
@@ -5698,7 +5880,7 @@ PRED_IMPL("retract", 1, retract,
 	{ /* The clause was not erased, usually because another thread
 	     erased it first: continue at the current generation.  See
 	     (*) above. */
-	  cref = retract_move_generation(ctx, clause, head, fid);
+	  cref = retract_move_generation(ctx, clause, row, head, fid);
 	  continue;
 	}
       }
@@ -5708,6 +5890,7 @@ PRED_IMPL("retract", 1, retract,
 
       PL_rewind_foreign_frame(fid);
       argv = head_arguments(head);	/* decompile() may have shifted */
+      ctx->facts = NULL;		/* no more rows */
       cref = nextClause(&ctx->chp, argv, environment_frame, ctx->def);
     }
 
@@ -5742,6 +5925,80 @@ allVars(DECL_LD size_t argc, Word argv)
     setVar(*reset[r]);
 
   return allvars;
+}
+
+
+/* Retract the rows of a segment that are visible at `gen`.  If we do not
+   have to retract them individually, erase the segment.  Returns false if
+   there is an exception. */
+
+#define retractall_segment(def, clause, gen) \
+	LDFUNC(retractall_segment, def, clause, gen)
+static bool
+retractall_segment(DECL_LD Definition def, Clause clause, gen_t gen)
+{ FactTable ft = segmentTable(clause);
+  size_t row = 0;
+
+  if ( !def->events && !(def->tabling && ison(def->tabling, TP_INCREMENTAL)) &&
+       !(LD->transaction.generation && ison(def, P_TRANSACT)) &&
+       eraseSegment(def, clause) )
+    return true;
+
+  for(; (row=nthVisibleFact(ft, row, 0, gen)) != NO_ROW; row++)
+  { Clause rclause = updateFactRow(ft, row);
+
+    if ( !rclause ||
+	 (!retractClauseDefinition(def, rclause, true) && PL_exception(0)) )
+      return false;
+  }
+
+  return true;
+}
+
+/* Retract the rows that unify with `head` */
+
+#define retractall_rows(ft, head) LDFUNC(retractall_rows, ft, head)
+static bool
+retractall_rows(DECL_LD FactTable ft, term_t head)
+{ gen_t gen = generationFrame(environment_frame);
+  fid_t fid = PL_open_foreign_frame();
+  size_t row = FACTS_FIRST, next = NO_ROW;
+  size_t arity;
+  term_t av;
+  bool rc = true;
+
+  if ( !fid )
+    return false;
+  if ( !PL_get_name_arity(head, NULL, &arity) ||
+       !(av=PL_new_term_refs(arity)) )
+  { PL_close_foreign_frame(fid);
+    return false;
+  }
+  for(size_t i=0; i<arity; i++)
+    _PL_get_arg(i+1, head, av+i);
+
+  for(;;)
+  { fid_t fid2 = PL_open_foreign_frame();
+    bool found = fid2 && solveFacts(ft, av, 0, 0, &row, &next, gen);
+
+    if ( found && CONSTRAINTS_HOLD() )
+    { Clause clause = updateFactRow(ft, row);
+
+      if ( clause )
+	(void)retractClauseDefinition(clause->predicate, clause, true);
+    }
+    if ( !fid2 || PL_exception(0) )
+    { rc = false;
+      break;
+    }
+    PL_discard_foreign_frame(fid2);
+    if ( !found || next == NO_ROW )
+      break;
+    row = next;
+  }
+  PL_close_foreign_frame(fid);
+
+  return rc;
 }
 
 
@@ -5780,11 +6037,6 @@ PRED_IMPL("retractall", 1, retractall, PL_FA_NONDETERMINISTIC|PL_FA_ISO)
     return false;
   }
   releaseProcedureRef(proc);		/* def is now accessed */
-  if ( !ensureClauses(def) )
-  { popPredicateAccess(def);
-    return false;
-  }
-
   argv = valTermRef(thehead);
   deRef(argv);
   if ( isTerm(*argv) )
@@ -5811,7 +6063,11 @@ PRED_IMPL("retractall", 1, retractall, PL_FA_NONDETERMINISTIC|PL_FA_ISO)
     acquire_def(def);
     for(cref = def->impl.clauses.first_clause; cref; cref = cref->next)
     { if ( visibleClauseCNT(cref->value.clause, gen) )
-      { if ( !(rc=retractClauseDefinition(def, cref->value.clause, true)) )
+      { if ( unlikely(ison(cref->value.clause, CL_SEGMENT)) )
+	{ if ( !(rc=retractall_segment(def, cref->value.clause, gen)) )
+	    break;
+	} else if ( !(rc=retractClauseDefinition(def, cref->value.clause,
+						 true)) )
 	{ if ( PL_exception(0) )
 	    break;
 	}
@@ -5829,7 +6085,11 @@ PRED_IMPL("retractall", 1, retractall, PL_FA_NONDETERMINISTIC|PL_FA_ISO)
     cref = firstClause(argv, environment_frame, def, &chp);
 
     while( cref )
-    { if ( decompileHead(cref->value.clause, thehead) &&
+    { if ( unlikely(ison(cref->value.clause, CL_SEGMENT)) )
+      { if ( !(rc=retractall_rows(segmentTable(cref->value.clause),
+				  thehead)) )
+	  break;
+      } else if ( decompileHead(cref->value.clause, thehead) &&
 	   CONSTRAINTS_HOLD() )
       { if ( !(rc=retractClauseDefinition(def, cref->value.clause, true)) )
 	{ if ( PL_exception(0) )
@@ -6023,7 +6283,7 @@ num_visible_clauses(DECL_LD Definition def, atom_t key, gen_t gen)
       if ( key == ATOM_number_of_rules && ison(cl, UNIT_CLAUSE) )
 	continue;
       if ( visibleClause(cl, gen) )
-	count += clauseFacts(cl);
+	count += clauseFacts(cl, gen);
     }
     release_def(def);
   }

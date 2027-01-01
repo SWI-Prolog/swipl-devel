@@ -1219,6 +1219,7 @@ with one operation, it turns out to be faster as well.
 #define CL_SHARED_SLOTS		(0x0800) /* Branch-local variables share slots */
 #define CL_DEF_REF		(0x1000) /* Counted in predicate->clause_refs */
 #define CL_SEGMENT		(0x2000) /* Is a fact table, see pl-facts.c */
+#define CL_ROW			(0x4000) /* Row of a CL_SEGMENT clause */
 #define CL_ARGS_REUSED		(0xffff0000) /* Argument slots holding variables */
 #define CL_ARGS_REUSED_SHIFT	16	 /* see reusedArgsClause() */
 #define MAX_REUSED_ARGS		16
@@ -1785,6 +1786,7 @@ typedef struct clause_list
   ClauseIndex  *clause_indexes;		/* Hash index(es) */
   unsigned int	number_of_clauses;	/* number of associated clauses */
   size_t	erased_clauses;		/* number of erased clauses in set */
+  size_t	erased_rows;		/* idem, for rows of CL_SEGMENT */
   unsigned int	number_of_rules;	/* number of real rules */
   unsigned	unindexed : 1;		/* no index possible */
   unsigned	fixed_indexes : 1;	/* Do not search for alternatives */

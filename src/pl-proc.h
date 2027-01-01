@@ -125,6 +125,7 @@ void		freeClause(Clause c);
 void		lingerClauseRef(ClauseRef c);
 void		freeClauseRef(ClauseRef cref);
 void		acquire_clause(Clause cl);
+int		announceErasedClause(Clause clause) WUNUSED;
 void		release_clause(Clause cl);
 ClauseRef	newClauseRef(Clause cl, word key);
 void		registerDroppedFacts(Definition def);

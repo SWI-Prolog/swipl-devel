@@ -45,6 +45,7 @@
 #include "pl-tabling.h"
 #include "pl-wam.h"
 #include "pl-wrap.h"
+#include "pl-facts.h"
 
 #undef LD
 #define LD LOCAL_LD
@@ -920,7 +921,19 @@ dd_clause(DECL_LD LocalFrame fr)
 
   if ( (proofFrame(fr) & FRP_RECORDED) && fr->clause &&
        (open=openCall()) && !(nodeInfo(open)&(PRF_TRUSTED|PRF_LEAF)) )
-    open[PR_CLAUSE] = clauseRef(fr->clause->value.clause);
+  { Clause cl = fr->clause->value.clause;
+
+    if ( unlikely(ison(cl, CL_SEGMENT)) )
+    { atom_t ref = segmentRowRef(fr);
+
+      if ( ref )
+      { open[PR_CLAUSE] = ref;
+	PL_unregister_atom(ref);
+      }
+    } else
+    { open[PR_CLAUSE] = clauseRef(cl);
+    }
+  }
 }
 
 

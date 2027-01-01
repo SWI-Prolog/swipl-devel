@@ -1844,9 +1844,10 @@ threaded versions of SWI-Prolog.
 
     \prologflagitem{dynamic_fact_table_threshold}{integer}{rw}
 As \prologflag{fact_table_threshold}, but for dynamic predicates.  Clauses
-that are added to the predicate are normal clauses.  Any operation that
-needs the real clauses, including clause/2 and retract/1, transparently
-converts the table to clauses.  Default is 1,000.
+that are added to the predicate are normal clauses.  Facts of the table can
+be retracted.  Operations that need the real clauses, such as
+copy_predicate_clauses/2, transparently convert the table to clauses.
+Default is 1,000.
 
     \prologflagitem{exit_status}{integer}{r}
 Set by halt/1 to its argument, making the exit status available to

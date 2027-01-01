@@ -445,10 +445,10 @@ If that matters, it can be added later as bulk loading.
 
   - **7a-1** *Done*.  Segments in the clause list, created when loading
     dynamic facts from a .qlf file.  Calling and adding clauses uses the
-    table.  Anything else, including `clause/2` and retract, converts the
-    segment to clauses (`expandSegments()`).
-  - **7a-2** `clause/2`, `nth_clause/3` and retract on rows, including in
-    transactions.
+    table.  Anything else converts the segment to clauses
+    (`expandSegments()`).
+  - **7a-2** *Done*.  `clause/2`, `nth_clause/3`, retract and erase on rows,
+    including in transactions.  Does not convert the table.
   - **7b** Merging clauses into segments.
   - **7c** Merging segments, dead rows and `retractall/1`.
   - Possibly: use the same representation for static predicates, replacing
@@ -478,9 +478,39 @@ Results for 1M facts `d(Int,Atom,Int)`.  Times include 32 ns for the loop:
 | Same after adding 100,000 clauses | 158 ns | 210 ns |
 | Enumerate | 29 ns | 29 ns |
 | `assertz/1` | 256 ns | 275 ns |
-| First `retract/1` | 117 ms | 0.01 ms |
+| `clause/2` on first argument | 177 ns | 290 ns |
+| `clause/3`, creating the reference | 465 ns | 355 ns |
+| First `retract/1` (7a-1: 117 ms) | 0.04 ms | 0.01 ms |
+| `retract/1` on first argument | 460 ns | 475 ns |
+| `retractall/1` on first argument | 530 ns | 430 ns |
+| `retract/1` in a transaction | 880 ns | 700 ns |
+| Call on first argument, one row retracted | 103 ns | 180 ns |
+| Same, 300,000 rows retracted | 122 ns | 190 ns |
+| `retractall/1`, all rows | 30 ms | 200 ms |
+| Private memory, 300,000 rows retracted | 36 Mb | 176 Mb |
 
-The last is the time to convert the table and is solved by 7a-2.
+Private memory excludes the .qlf file (18 Mb), which is mapped.
+
+A row is retracted by creating the clause for the row, which is then
+retracted as any other clause.  So, the clause tells at what generations the
+row is visible and may be used by transactions.  These clauses are not in the
+clause list, but in a hash table of the fact table (`CL_ROW`).  A bitmap
+tells for which rows we must look at the clause.  If no goal can see a
+retracted row, clause GC deletes the clause.  After that the row is dead: its
+bit is set and it has no clause.
+
+`retractall/1` on all rows erases the segment in one step if there are no
+event hooks, the predicate is not incrementally tabled and we are not in a
+transaction.
+
+If the segment is converted, the clauses that exist for rows are used in the
+clause list.  Thus, references remain valid.  Between using these clauses and
+updating the clause list no thread may erase a row, because goals that start
+at that moment use the table and do not see that.  See `adoptFactRows()`.
+
+What still converts the table: `'$clause'/4` if it must enumerate the clauses
+(variable names), `copy_predicate_clauses/2`, setting a break point, saving a
+state, reloading the file and making the predicate static.
 
 Each step is tested using *N* = 0, merging as soon as possible and by
 comparing random updates from concurrent threads and transactions with the
