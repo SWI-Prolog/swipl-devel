@@ -88,6 +88,7 @@ All output is printed using print_message/2 and a term ddebug(Message).
               dd_verdicts/2,
               dd_verdict/3,
               dd_find/3,
+              dd_query/3,
               dd_question/2,
               dd_named_bindings/2
             ]).
@@ -496,12 +497,18 @@ select_answer(Node, State, Command) :-
 
 %!  find_goal(+Text:string, +State0, -State, -Show) is semidet.
 %
-%   Find a goal below the current node whose text contains Text.
+%   Find a goal below the current node  that   matches  Text.  This is plain
+%   text or a pattern that starts with  `=`, `==` or `=@=`, see dd_query/3.
 
 find_goal(Text, S0, S, Show) :-
-    dd_find(text(Text), S0.session, Hits),
+    dd_query(Text, Term, []),
+    dd_find(Term, S0.session, Hits),
     (   Hits == []
-    ->  (   at_top(S0)
+    ->  (   at_top(S0),
+            dd_current(S0.session, Node),
+            dd_kind(Node, proof)
+        ->  feedback(no_match(proof))
+        ;   at_top(S0)
         ->  feedback(no_match(top))
         ;   feedback(no_match(below))
         ),
@@ -801,8 +808,9 @@ convert_arg(int, String, Int) =>
     catch(number_string(Int, String), error(_,_), fail),
     integer(Int).
 convert_arg(text, String, Text) =>
-    split_string(String, "", " \t", [Text]),
-    Text \== "".
+    split_string(String, "", " \t", [Stripped]),
+    Stripped \== "",
+    Text = String.                      % leading space: see dd_query/3
 
 end_of_file(end_of_file) :-
     !.
@@ -836,7 +844,7 @@ key_command(m,     m,        more,         "Show more goals and answers").
 key_command(v,     v,        answers,      "Go to the proof of an answer").
 key_command(s,     s,        search,
             "Show all calls made by this goal, including failed ones").
-key_command('/',   /,        find(text),   "Find goal below this one").
+key_command('/',   /,        find(text),   "Find goal below this one, using text or = Pattern").
 key_command('V',   'V',      values,       "Show the variables of the clause").
 key_command(e,     e,        edit,         "Edit the source").
 key_command('L',   'L',      listing,      "List the source").
@@ -1266,7 +1274,7 @@ prompt_phase(judge,  'Judging').
 prompt_phase(found,  'Found the bug.  Browsing').
 
 arg_prompt(down, 'Go to goal number').
-arg_prompt(find, 'Find goal with text').
+arg_prompt(find, 'Find goal with text or = Pattern').
 
 select_prompt(answer, 'Answer').
 select_prompt(goal,   'Goal').
@@ -1308,6 +1316,10 @@ feedback(no_source) -->
     [ ansi(warning, 'No source', []) ].
 feedback(no_match(top)) -->
     [ 'No matching goals' ].
+feedback(no_match(proof)) -->
+    [ 'No matching goals in the proof of this answer (`s` shows all calls ',
+      'made by the current goal)'
+    ].
 feedback(no_match(below)) -->
     [ 'No matching goals below this one (`t` goes to the top)' ].
 feedback(hits(Count)) -->

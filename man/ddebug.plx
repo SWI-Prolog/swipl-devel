@@ -189,7 +189,7 @@ Right, \const{l} & Go to the next goal of the same clause \\
 \const{d} & Go to a goal, asking for the number \\
 \const{t} & Go to the query \\
 \const{g} & Show the goals that lead here (backtrace) \\
-\const{/} & Find a goal below this one that contains some text \\
+\const{/} & Find a goal below this one that contains some text or matches a pattern (see \secref{ddebug-find}) \\
 \const{m} & Show more goals and answers \\
 \const{s} & Show all calls made by this goal, including failed ones \\
 \const{v} & Go to the proof of an answer \\
