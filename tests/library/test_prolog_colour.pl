@@ -74,4 +74,19 @@ test(function) :-
     assertion(range_class(39, 1, function)),
     assertion(range_class(41, 3, no_function)).
 
+test(data, Classes == [ 0-1-functor, 2-5-atom, 9-1-var, 12-3-string,
+                        17-5-list, 18-1-int, 20-1-var, 24-1-atom,
+                        25-1-functor, 26-1-int ]) :-
+    data_classes("f('A b', X, \"s\", [1|Y], x-1)", Classes).
+test(data, Classes == [0-4-atom]) :-    % not a goal
+    data_classes("true", Classes).
+test(data, Classes == [0-11-atom]) :-
+    data_classes("end_of_file", Classes).
+
+data_classes(String, Classes) :-
+    retractall(range_class(_, _, _)),
+    prolog_colourise_data(String, module(user), assert_range_class),
+    findall(B-L-C, range_class(B, L, C), Classes0),
+    sort(Classes0, Classes).
+
 :- end_tests(prolog_colour).
