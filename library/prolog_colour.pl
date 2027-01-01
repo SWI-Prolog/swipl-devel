@@ -40,6 +40,7 @@
             prolog_colourise_stream/4,  % +Stream, +SourceID, :ColourItem, +Opts
             prolog_colourise_term/4,    % +Stream, +SourceID, :ColourItem, +Opts
             prolog_colourise_query/3,   % +String, +SourceID, :ColourItem
+            prolog_colourise_data/3,    % +String, +SourceID, :ColourItem
             syntax_colour/2,            % +Class, -Attributes
             syntax_message//1           % +Class
           ]).
@@ -78,6 +79,7 @@
     prolog_colourise_stream(+, +, 3),
     prolog_colourise_stream(+, +, 3, +),
     prolog_colourise_query(+, +, 3),
+    prolog_colourise_data(+, +, 3),
     prolog_colourise_term(+, +, 3, +).
 
 :- predicate_options(prolog_colourise_term/4, 4,
@@ -437,10 +439,26 @@ process_use_module2(File, Imports, Src) :-
 %           the cross-referenced environment SourceID.
 
 prolog_colourise_query(QueryString, SourceID, ColourItem) :-
+    colourise_string(query, QueryString, SourceID, ColourItem).
+
+%!  prolog_colourise_data(+Data:string, +SourceId, :ColourItem)
+%
+%   Colourise a term that is  data,  i.e.,   not  a  goal.  As with the
+%   arguments of a goal, this calls ColourItem for the syntactical class of
+%   each subterm. SourceId only provides the operators and flags for reading
+%   Data and may be  module(Module).  Variables   have  class  `var`, also if
+%   they appear only once.
+%
+%   @see prolog_colourise_query/3
+
+prolog_colourise_data(DataString, SourceID, ColourItem) :-
+    colourise_string(data, DataString, SourceID, ColourItem).
+
+colourise_string(Role, String, SourceID, ColourItem) :-
     query_colour_state(SourceID, ColourItem, TB),
     setup_call_cleanup(
         save_settings(TB, [], State),
-        colourise_query(QueryString, TB),
+        colourise_string(Role, String, TB),
         restore_settings(State)).
 
 query_colour_state(module(Module), ColourItem, TB) :-
@@ -458,7 +476,7 @@ query_colour_state(SourceID, ColourItem, TB) :-
                       TB).
 
 
-colourise_query(QueryString, TB) :-
+colourise_string(Role, QueryString, TB) :-
     colour_state_module(TB, SM),
     string_length(QueryString, End),
     (   catch(term_string(Query, QueryString,
@@ -469,15 +487,20 @@ colourise_query(QueryString, TB) :-
                           ]),
               E,
               read_error(E, TB, 0, End))
-    ->  warnable_singletons(Singletons0, Singletons),
-        colour_state_singletons(TB, Singletons),
-        colourise_comments(Comments, TB),
-        (   Query == end_of_file
-        ->  true
-        ;   colourise_body(Query, TB, TermPos)
-        )
+    ->  colourise_comments(Comments, TB),
+        colourise_role(Role, Query, Singletons0, TB, TermPos)
     ;   true                        % only a syntax error
     ).
+
+colourise_role(data, Data, _, TB, TermPos) =>
+    colour_state_singletons(TB, []),
+    colourise_term_arg(Data, TB, TermPos).
+colourise_role(query, Query, _, _, _), Query == end_of_file =>
+    true.
+colourise_role(query, Query, Singletons0, TB, TermPos) =>
+    warnable_singletons(Singletons0, Singletons),
+    colour_state_singletons(TB, Singletons),
+    colourise_body(Query, TB, TermPos).
 
 %!  prolog_colourise_term(+Stream, +SourceID, :ColourItem, +Options)
 %
