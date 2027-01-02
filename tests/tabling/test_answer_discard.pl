@@ -177,6 +177,38 @@ mo(a, 2).
 :- table su/1 as subsumptive.
 su(X) :- between(1, 10, X).
 
+:- table big/1.
+big(X) :- between(1, 50000, X).
+
+%   abolish_while_restoring(+Delay)
+%
+%   Enumerate the discarded answer trie of a private table from another
+%   thread, which restores the nodes, and abolish the table after Delay
+%   seconds.  The thread must see all answers or none.  This used to
+%   access freed nodes.
+
+abolish_while_restoring(Delay) :-
+    abolish_all_tables,
+    forall(big(_), true),
+    forall(big(_), true),
+    assertion(nodes(big(_), 1)),
+    answer_trie(big(_), T),
+    thread_self(Me),
+    thread_create(count_answers(Me, T), Id),
+    thread_get_message(restoring(Id)),
+    sleep(Delay),
+    abolish_all_tables,
+    thread_join(Id, Status),
+    assertion(Status == true),
+    thread_get_message(answers(Id, Count)),
+    assertion(memberchk(Count, [0, 50000])).
+
+count_answers(Main, T) :-
+    thread_self(Me),
+    thread_send_message(Main, restoring(Me)),
+    aggregate_all(count, trie_gen(T, _), Count),
+    thread_send_message(Main, answers(Me, Count)).
+
 :- begin_tests(answer_discard).
 
 test(lazy, Compiled == false) :-
@@ -266,6 +298,10 @@ test(abolish, L == L0) :-
     call_twice(p(_), L0),
     abolish_all_tables,
     all(p(X), p(X), L).
+test(abolish_restore, [condition(threads), cleanup(abolish_all_tables)]) :-
+                                        % abolish while another thread
+    forall(member(Delay, [0, 0.001, 0.002, 0.005, 0.01, 0.02, 0.05]),
+           abolish_while_restoring(Delay)). % restores the nodes
 test(conditional, true(N > 1)) :-
     abolish_all_tables,
     call_twice(und(_), _),
