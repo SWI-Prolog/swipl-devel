@@ -435,18 +435,35 @@ trie_discard_nodes(trie *trie)
 }
 
 
+/* Restore the nodes of a trie from its clause.  The trie may belong to
+ * another thread, e.g., if the IDG viewer shows the answers of a private
+ * table.  The owner may abolish the table while we are adding the nodes.
+ * Holding a reference makes empty_trie() leave the nodes alone.  It still
+ * discards the clause, so the clause may be gone when we get here (the
+ * table is empty) or when we are done.  The reference is only needed here:
+ * tries that have their nodes do not pay for this.
+ */
+
 #define trie_restore_nodes(trie) LDFUNC(trie_restore_nodes, trie)
 static bool
 trie_restore_nodes(DECL_LD trie *trie)
-{ atom_t dbref = trie->clause;
-  unsigned int values = trie->value_count;
+{ atom_t dbref;
+  unsigned int values;
   fid_t fid;
   term_t av;
   qid_t qid;
   bool rc = false;
 
   DEBUG(MSG_TRIE_GC, Sdprintf("Restoring nodes of trie %p\n", trie));
-  assert(dbref && isoff(trie, TRIE_ISMAP));
+  assert(isoff(trie, TRIE_ISMAP));
+  acquire_trie(trie);
+  if ( !(dbref = trie->clause) )	/* abolished by the owner, who may */
+  { clear(trie, TRIE_DISCARDED);	/* have skipped this for our reference */
+    trie->value_count = 0;
+    release_trie(trie);
+    return true;
+  }
+  values = trie->value_count;
   clear(trie, TRIE_DISCARDED);
   trie->value_count = 0;
 
@@ -478,9 +495,14 @@ trie_restore_nodes(DECL_LD trie *trie)
 
   if ( !rc )
   { trie_clear_nodes(trie);
-    trie->value_count = values;
-    set(trie, TRIE_DISCARDED);
+    if ( trie->clause )
+    { trie->value_count = values;
+      set(trie, TRIE_DISCARDED);
+    } else				/* abolished while restoring */
+    { trie->value_count = 0;
+    }
   }
+  release_trie(trie);
 
   return rc;
 }
