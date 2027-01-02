@@ -503,7 +503,10 @@ unlinkProcedureSource(SourceFile sf, Procedure proc)
 
 void
 unlinkRedefinedProcedure(Procedure proc, size_t index)
-{ GET_LD
+{
+#ifdef O_PLMT
+  GET_LD
+#endif
   SourceFile sf;
 
   if ( index && (sf=acquireIndexSourceFile(index)) )
