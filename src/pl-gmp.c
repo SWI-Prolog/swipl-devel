@@ -350,6 +350,9 @@ mp_test_alloc(void)
 { GET_LD
   AR_CTX;
 
+  if ( !HAS_LD )		/* PL_action() before PL_initialise() */
+    return true;
+
   AR_BEGIN();
 
   char *first  = mp_alloc(8);
