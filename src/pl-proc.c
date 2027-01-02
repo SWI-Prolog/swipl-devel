@@ -1175,6 +1175,11 @@ clause-list. Such predicates can't be active  and can't become active as
 that requires clauses which, even under  MT,   can  only  be added after
 locking the L_PREDICATE mutex.
 
+If the reset is not complete, the predicate remains wrapped.  This also
+applies to foreign predicates, which are abolished if they are registered
+again.  This happens when reloading a file that uses a statically linked
+foreign library.
+
 (*) A thread may be calling the listeners  of the predicate, which may be
 us if a listener abolishes the predicate.   So, we cannot destroy the
 event list here and can  only  remove   its  listeners.  This requires the
@@ -1217,7 +1222,8 @@ resetProcedure(Procedure proc, bool isnew)
     tbl_reset_tabling_attributes(def);
 
   deleteIndexes(def, &def->impl.clauses, isnew);
-  freeCodesDefinition(def, !isnew);
+  /* A foreign predicate has no clauses, but it may be running */
+  freeCodesDefinition(def, !isnew || (flags0&P_FOREIGN));
 
   return events;
 }
