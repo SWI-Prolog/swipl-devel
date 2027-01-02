@@ -613,7 +613,9 @@ Consequences for our design:
     booleans.  Column types must be extensible.
   - Indexes remain ours: two arrays of row numbers, next to data that may
     be somebody else's.
-  - Big endian hardware must convert and thus cannot map these files.
+  - Files use the byte order of the machine that created them.  A machine
+    with the other byte order swaps the bytes while loading and thus cannot
+    map the tables.
 
 #### Costs
 
@@ -667,7 +669,8 @@ Each step is useful by itself and can be measured.
  1. Fast conversion of ASCII file names.  *Done* (7d9c158b9).
  2. New file layout with sections, still loading everything.  Includes
     boot.prc and saved states.  *Done*.  Loading takes the same time as
-    before for `halt`, `clpfd` and `http_server`.   3. Pending bodies for static predicates: libraries, boot.prc and states.
+    before for `halt`, `clpfd` and `http_server`.
+ 3. Pending bodies for static predicates: libraries, boot.prc and states.
     *Done*.  Compared to loading
     everything using the same binary (user cycles):
 
@@ -756,7 +759,8 @@ Each step is useful by itself and can be measured.
         columns with mixed types.  Dynamic, multifile, thread local and
         `det` predicates and predicates with meta arguments always use
         clauses.
-      - Big endian machines do not create tables.
+      - A table in a file has the byte order of the machine that created it.
+        If this is not ours, we convert it in memory (`swapFactImage()`).
 
     Memory after the first call and time for the first call.  1,000
     predicates with three arguments (integer, atom, integer):
@@ -843,9 +847,63 @@ Each step is useful by itself and can be measured.
     Testing: the full test suite passes if the system is built with
     `-DQLF_MAP_THRESHOLD=0`.
  7. Fact tables for dynamic predicates: segments, updates, transactions.
- 8. Possibly: store the head selection code in the body instead of
-    computing it on the first call.  This is about 8% of the time for
-    loading `http_server`.
+    *Done*, see "Updates".
+ 8. Store the head selection code in the body instead of computing it on the
+    first call.  *Skipped*.  Building these trees takes 5.5% of the time for
+    loading `http_server` and 3.5% for `halt` and `clpfd`, which is the
+    maximum we can win.  It requires code to save and restore the trees and
+    larger files, while the best tree depends on which arguments are bound in
+    the calls and thus on how a library is used.  Instead, we made building
+    the trees cheaper, which saves 1.5% for `http_server`.
+ 9. Possibly: store the assessment of the arguments of large static
+    predicates, which decides on the clause indexes.  This is small (about 6
+    bytes per argument).  Measured for 200,000 clauses with 4 arguments that
+    cannot use a table:
+
+    | First call | Time |
+    |---|---|
+    | Any, loads the clauses | 53 ms |
+    | On the first argument, assess and create the index | 7.7 ms |
+    | On an argument that is not worth an index, only assess | 4.4 ms |
+
+    So, this saves about 4 ms for each argument that is used, after the 53 ms
+    for loading the clauses.  Assessing all predicates takes about 0.7% of
+    the time for loading `http_server` and `clpfd`.  *Dropped*.
+
+## Comparison using large datasets
+
+Compared to the version without these changes, both using a PGO build
+(2027-01-02).
+
+OpenRuleBench, 134 cases that take less than 5 seconds.  Numbers are new/old,
+so lower is better:
+
+| Group | CPU time |
+|---|---|
+| recursion | 0.97 |
+| large joins | 0.99 |
+| compound | 1.01 |
+| stratified, nonstratified | 1.05 |
+| lubm, wordnet | 1.10 |
+| indexing | 1.60 |
+| All | 1.06 |
+| All, except for indexing | 1.01 |
+
+The geometric mean of the peak memory is 0.78.  The time for `indexing` is
+caused by retracting 1M facts one by one from a merged table.  With merging
+disabled, the cases we checked take the same time as the old version.
+
+Alpino:
+
+| | Old | New |
+|---|---|---|
+| Start saved state | 0.22 s, 280 MB | 0.07 s, 158 MB |
+| Start from .qlf files | 0.26 s, 271 MB | 0.13 s, 156 MB |
+| Idem, and parse one sentence | 0.37 s, 505 MB | 0.27 s, 427 MB |
+| Parse 200 sentences | 12.0 s, 657 MB | 12.0 s, 622 MB |
+
+Using a dynamic predicate with 50,000 facts as a queue for 1M steps takes 2.0
+seconds and 1.7 seconds without merging.
 
 ## Decisions
 
@@ -864,6 +922,13 @@ Jan, 2027-01-01:
     and clauses are merged into segments.
  9. Step 7: the minimal number of clauses to merge is a flag.
 10. Step 7: a clause reference may prevent merging the clause.
+11. Skip step 8 (2027-01-02).
+12. Drop step 9 (2027-01-02).
+13. Merging is enabled by default, but not for predicates from which many
+    facts were retracted (2027-01-02).
+14. Lazy loading is always enabled (2027-01-02).
+15. Tables in files use the byte order of the machine that creates the file.
+    Other machines convert them while loading (2027-01-02).
 
 Open:
 

@@ -1872,10 +1872,9 @@ clauses by a table with typed columns.  See also
 and does not change the semantics.  Later clauses are added to the table if
 there are enough of them compared to the size of the table.  Thread-local
 predicates, tabled and incremental predicates and predicates with event
-hooks (see prolog_listen/2) are not merged.  A table does not reference the
-atoms that appear in it, which may thus be reclaimed by atom garbage
-collection and are created again when needed.  The value 0 merges whenever
-possible.  Default is 10,000.
+hooks (see prolog_listen/2) are not merged.  If many facts in tables were
+retracted one by one, clauses are only merged if there are at least four times
+as many.  The value 0 merges whenever possible.  Default is 10,000.
 
     \prologflagitem{file_name_case_handling}{atom}{r}
 This flag defines how Prolog handles the case of file names. The flag is
