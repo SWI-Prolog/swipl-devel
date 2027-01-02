@@ -10,7 +10,8 @@
 # dynamic_fact_table_threshold and fact_table_merge_threshold.  Using 0,
 # all predicates with facts that fit use a table (see src/pl-facts.c).
 # Tests that examine the clause indexes or supervisor of such facts fail.
-# These are in `expected` below.
+# These and failures that are not related to pending predicates are in
+# `expected` below.
 #
 # Default is build/src/swipl.  This uses a copy of the tests because it
 # creates .qlf files.  Groups that fail both ways are not related to
@@ -47,7 +48,12 @@ export -f run
 export swipl dir flags
 
 expected='head_select:(mode_threads|mode_first|mode_wait|mode_wait_leaf|try_rest)'
-expected="($expected|jit_static:(bintree|catch_all)) "
+expected="$expected|jit_static:(bintree|catch_all)"
+# These fail from .qlf files, also without pending predicates
+expected="$expected|xsb_attv_tests:fd1|xsb_basic_tests:testsg"
+expected="$expected|xsb_test_incremental:incremental1"
+expected="$expected|xsb_test_tables:(expand|ins)"
+expected="($expected) "
 
 # True if all failures of a group are expected
 only_expected()				# output file, status
@@ -68,7 +74,7 @@ for g in $groups; do
   source=$(cat "$f.source.status") pending=$(cat "$f.pending.status")
   if [ "$pending" != 0 ] && [ "$source" = 0 ] &&
      only_expected "$f.pending" "$pending"; then
-    echo "$g: only expected failures (examine clauses of a fact table)"
+    echo "$g: only expected failures"
   elif [ "$pending" != 0 ] && [ "$source" = 0 ]; then
     echo "$g: FAILED with pending predicates"
     grep -A6 "FAILED" "$f.pending" | head -40
