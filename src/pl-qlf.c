@@ -1789,7 +1789,8 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 		{ size_t hdr = sizeOfBuffer(&buf);
 
 		  addWord(0);		/* The header; set below */
-		  addBuffer(&buf, 'W', pl_wchar_t);
+		  addBuffer(&buf, 0, pl_wchar_t);
+		  *(baseBuffer(&buf, char)+hdr+sizeof(word)) = 'W';
 		  if ( !qlfGetWChars(fd, l, (Buffer)&buf) )
 		    goto bad_clause;
 
