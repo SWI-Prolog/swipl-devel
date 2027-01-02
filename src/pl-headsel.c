@@ -361,7 +361,7 @@ pop_compound(hsel_walk *w)
 
 bool
 head_pattern(Clause cl, hsel_pattern *p)
-{ hsel_walk w = { .pattern = p, .level = 0, .nslots = 0 };
+{ hsel_walk w;				/* large: do not clear */
   Code PC = cl->codes;
   size_t arity = cl->predicate->functor->arity;
 
@@ -372,6 +372,9 @@ head_pattern(Clause cl, hsel_pattern *p)
   p->repeats   = 0;
   p->commits   = false;
   p->ssu       = !!ison(cl, CLAUSE_SSU_FLAGS);
+  w.pattern    = p;
+  w.level      = 0;
+  w.nslots     = 0;
   w.arg[0]     = 0;
   w.rlast[0]   = false;
 
@@ -535,7 +538,7 @@ typedef struct hsel_node
   size_t	patch[HSEL_MAX_PATCH];	/* table slots to point here */
   unsigned int	npatch;
   size_t	from;			/* switch the slots belong to */
-  hsel_known	known[HSEL_MAX_KNOWN];
+  hsel_known	known[HSEL_MAX_KNOWN];	/* must be last: see copy_node() */
 } hsel_node;
 
 typedef struct hsel_fixup
@@ -586,6 +589,16 @@ parent_path(code path)
     p |= (code)HSEL_PATH_ARG(path, i) << (2+HSEL_PATH_BITS*i);
 
   return p;
+}
+
+/* Copy a node.  Most of a node is unused space in known[], which we do
+ * not copy.
+ */
+
+static inline void
+copy_node(hsel_node *to, const hsel_node *from)
+{ memcpy(to, from,
+	 offsetof(hsel_node, known) + from->nknown*sizeof(hsel_known));
 }
 
 static const hsel_known *
@@ -643,7 +656,7 @@ accepts(const hsel_pattern *p, code path, const hsel_outcome *o)
   { const hsel_test *t = &p->tests[i];
     bool ok;
 
-    if ( test_path(t) != path )
+    if ( t->code != path )
       continue;
     switch(t->kind)
     { case HT_CONST:
@@ -720,18 +733,11 @@ choose_path(const hsel_compiler *c, const hsel_node *n, uint64_t *wait)
     const hsel_pattern *pi = &c->patterns[i];
 
     for(unsigned int t=0; t<pi->ntests; t++)
-    { code path = test_path(&pi->tests[t]);
+    { code path = pi->tests[t].code;
       unsigned int k;
-      bool seen = false;
 
-      if ( HT_IS_ACMP(pi->tests[t].kind) )
-	continue;			/* see choose_cmp() */
-      for(unsigned int t2=0; t2<t; t2++)
-      { if ( test_path(&pi->tests[t2]) == path &&
-	     !HT_IS_ACMP(pi->tests[t2].kind) )
-	  seen = true;
-      }
-      if ( seen || !testable(n, path) )
+      if ( HT_IS_ACMP(pi->tests[t].kind) || /* see choose_cmp() */
+	   pi->tests[t].dup || !testable(n, path) )
 	continue;
       if ( !arg_bound(c, path) )
       { *wait |= (uint64_t)1 << HSEL_PATH_ARG(path, 0);
@@ -815,7 +821,7 @@ repeats_unbound(const hsel_node *n, const hsel_pattern *p)
 
 static const hsel_known *
 known_prefix(const hsel_node *n, const hsel_test *t, int d)
-{ code prefix = test_path(t);
+{ code prefix = t->code;
 
   while( HSEL_PATH_DEPTH(prefix) > d )
     prefix = parent_path(prefix);
@@ -1438,8 +1444,9 @@ next_node(tmp_buffer *agenda, hsel_node *node)
   { if ( node_before(&nodes[i], &nodes[best]) )
       best = i;
   }
-  *node = nodes[best];
-  memmove(&nodes[best], &nodes[best+1], (n-best-1)*sizeof(*nodes));
+  copy_node(node, &nodes[best]);
+  for(size_t i=best+1; i<n; i++)
+    copy_node(&nodes[i-1], &nodes[i]);
   seekBuffer(agenda, n-1, hsel_node);
 }
 
@@ -1605,7 +1612,7 @@ emit_switch(hsel_compiler *c, const hsel_node *n, code path)
     { const hsel_test *tst = &p->tests[t];
       size_t k;
 
-      if ( test_path(tst) != path || tst->kind == HT_TYPE ||
+      if ( tst->code != path || tst->kind == HT_TYPE ||
 	   HT_IS_ACMP(tst->kind) )
 	continue;
       for(k=0; k<nkeys; k++)
@@ -1739,7 +1746,7 @@ push_branches(tmp_buffer *agenda, const hsel_node *n, const hsel_test *t)
 { for(int b=0; b<2; b++)
   { hsel_node *child = allocFromBuffer(agenda, sizeof(hsel_node));
 
-    *child = *n;
+    copy_node(child, n);
     add_fact(child, t, b == 0 ? t->cmp : HSEL_ORD_ALL & ~t->cmp);
   }
 }
@@ -1760,11 +1767,12 @@ push_branches(tmp_buffer *agenda, const hsel_node *n, const hsel_test *t)
 
 static uint64_t
 outcome_cand(const hsel_compiler *c, const hsel_node *n)
-{ hsel_node tmp = *n;
+{ hsel_node tmp;
   size_t arity = c->def->functor->arity;
   uint64_t args = ( arity >= 64 ? ~(uint64_t)0 : ((uint64_t)1<<arity)-1 );
   uint64_t unbound = args & ~c->bound;
 
+  copy_node(&tmp, n);
   if ( unbound )
     wait_unbound(c, &tmp, unbound, false);
   return leaf_cand(c, &tmp, true);
@@ -1792,7 +1800,7 @@ cmp_pays(const hsel_compiler *c, const hsel_node *n, const hsel_test *t)
   while( !isEmptyBuffer(&agenda) && budget-- > 0 )
   { size_t nn = entriesBuffer(&agenda, hsel_node);
 
-    node = baseBuffer(&agenda, hsel_node)[nn-1];
+    copy_node(&node, &baseBuffer(&agenda, hsel_node)[nn-1]);
     seekBuffer(&agenda, nn-1, hsel_node);
     uint64_t oc = outcome_cand(c, &node);
     if ( !(oc & (oc-1)) )
@@ -1835,7 +1843,7 @@ push_cmp_child(hsel_compiler *c, const hsel_node *parent,
 	       const size_t *slots, unsigned int nslots)
 { hsel_node *n = allocFromBuffer(&c->agenda, sizeof(hsel_node));
 
-  *n = *parent;
+  copy_node(n, parent);
   n->leaf   = false;
   n->from   = from;
   n->npatch = nslots;
@@ -1897,6 +1905,24 @@ drop_moded_tests(Definition def, hsel_pattern *p)
   p->ntests = to;
 }
 
+/* Set the encoded path of the tests and find those that test the same
+ * path as an earlier test.
+ */
+
+static void
+encode_paths(hsel_pattern *p)
+{ for(unsigned int i=0; i<p->ntests; i++)
+  { hsel_test *t = &p->tests[i];
+
+    t->code = test_path(t);
+    t->dup  = false;
+    for(unsigned int j=0; j<i && !t->dup; j++)
+    { if ( p->tests[j].code == t->code && !HT_IS_ACMP(p->tests[j].kind) )
+	t->dup = true;
+    }
+  }
+}
+
 static bool
 collect_clauses(hsel_compiler *c, Definition def)
 { size_t n = 0;
@@ -1909,6 +1935,7 @@ collect_clauses(hsel_compiler *c, Definition def)
 	 !head_pattern(cl, p) )
       return false;
     drop_moded_tests(def, p);
+    encode_paths(p);
     c->crefs[n++] = cref;
   }
 
@@ -2086,7 +2113,7 @@ hsel_build(Definition def, unsigned int rebuilds, uint64_t bound)
       { var = malloc(2*sizeof(*var));
 	if ( !var )
 	  outOfCore();
-	var[0] = node;
+	copy_node(&var[0], &node);
 	wait_unbound(&c, &var[0], wait, false);
 	if ( !ssu_certain(&c, &var[0]) )	/* fuse a leaf of one */
 					/* clause, but not S_SSU_TRUSTME */
@@ -2104,10 +2131,10 @@ hsel_build(Definition def, unsigned int rebuilds, uint64_t bound)
       if ( var )
       { hsel_node *att = &var[1];
 
-	*att = node;
+	copy_node(att, &node);
 	wait_unbound(&c, att, wait, true);
 	set_jump(&c, wpos, 0, emit_node_leaf(&c, att));
-	node = var[0];
+	copy_node(&node, &var[0]);
 	free(var);
       }
       if ( !trust )

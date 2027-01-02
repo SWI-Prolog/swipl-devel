@@ -117,6 +117,8 @@ typedef struct hsel_test
   bool		approx;			/* guard: class does not decide */
   uint8_t	cmp;			/* HT_ACMP_*: HSEL_ORD_* that pass */
   uint16_t	path[HSEL_MAX_DEPTH];	/* 0-based argument numbers */
+  bool		dup;			/* an earlier test has this path */
+  code		code;			/* encoded path (see encode_paths()) */
   word		value;			/* constant, functor_t or mask */
 } hsel_test;
 
