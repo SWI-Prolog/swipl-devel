@@ -75,8 +75,29 @@ test(wrapped, [cleanup(unwrap), Count-Codes == 1-`abc`]) :-
     reload_readutil,
     read_abc(Codes),
     nb_getval(test_foreign_supervisor, Count).
+test(wrapped_install, [ condition(shared_readutil(_)),
+                        cleanup(unwrap), Count-Codes == 1-`abc`
+                      ]) :-             % as reloading using static linking
+    wrap_predicate(read_util:read_stream_to_codes(_,_), test_reload, Wrapped,
+                   ( Wrapped,
+                     nb_setval(test_foreign_supervisor, 1)
+                   )),
+    nb_setval(test_foreign_supervisor, 0),
+    shared_readutil(File),
+    open_shared_object(File, Handle),
+    @(call_shared_object_function(Handle, install_readutil), read_util),
+    read_abc(Codes),
+    nb_getval(test_foreign_supervisor, Count).
 
 :- end_tests(foreign_supervisor).
+
+shared_readutil(File) :-
+    current_prolog_flag(open_shared_object, true),
+    absolute_file_name(foreign(readutil), File,
+                       [ file_type(executable),
+                         access(read),
+                         file_errors(fail)
+                       ]).
 
 read_abc(Codes) :-
     setup_call_cleanup(

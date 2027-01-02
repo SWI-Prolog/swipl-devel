@@ -187,7 +187,10 @@ createForeignSupervisor(Definition def, Func f)
   assert(def->impl.foreign.function == f);
   (void)f;
 
-  def->codes = foreignSupervisor(def);
+  if ( def->codes && isCallWrapper(skipWrapperPrefix(def->codes)[0]) )
+    freeCodesDefinition(def, true);	/* keep the wrapper, see S_WRAP */
+  else
+    def->codes = foreignSupervisor(def);
 
   return true;
 }
