@@ -5,6 +5,13 @@
 #include <gmp.h>
 #include <SWI-Prolog.h>
 
+#ifdef __SANITIZE_ADDRESS__
+const char *
+__asan_default_options(void)
+{ return "detect_leaks=0";		/* as pl-main.c */
+}
+#endif
+
 static void *(*allocate)(size_t);
 static void  (*deallocate)(void *, size_t);
 static int live;
