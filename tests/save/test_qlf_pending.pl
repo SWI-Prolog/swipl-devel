@@ -86,11 +86,13 @@ create_files :-
     forall(between(1, Count, I), create_file(Dir, I)),
     create_large_file(Dir),
     create_hook_file(Dir),
+    create_loading_file(Dir),
     format(string(Goal),
            "forall(between(1,~d,I),\c
             (format(atom(F),'pending_~~d.pl',[I]),qcompile(F,[imports([])]))),\c
             qcompile('pending_large.pl',[imports([])]),\c
-            qcompile('pending_hook.pl',[imports([])])",
+            qcompile('pending_hook.pl',[imports([])]),\c
+            qcompile('pending_loading.pl',[imports([])])",
            [Count]),
     process_create(prolog(swipl),
                    ['-f', none, '--no-packs', '--no-pce', '-g', Goal,
@@ -139,6 +141,43 @@ create_hook_file(Dir) :-
                      flag(pending_hook_called, N, N+1).
                 `]),
         close(Out)).
+
+%   A file with a directive that creates a thread that calls the predicates
+%   before the directive, while we load the predicates after it.
+
+create_loading_file(Dir) :-
+    format(atom(File), '~w/pending_loading.pl', [Dir]),
+    setup_call_cleanup(
+        open(File, write, Out),
+        ( format(Out, '~s',
+                 [`:- module(pending_loading, []).
+                   :- dynamic worker/1.
+                   work(Me) :-
+                       call_p(1),
+                       thread_send_message(Me, pending_loading),
+                       forall(between(2, 1000, I), call_p(I)).
+                   call_p(I) :-
+                       atom_concat(p, I, Name),
+                       G =.. [Name,I,atom(A)],
+                       call(G),
+                       atom_concat(a, I, A).
+                  `]),
+          forall(between(1, 1000, I), loading_clause(Out, p, a, I)),
+          format(Out, '~s',
+                 [`
+                   :- if(current_prolog_flag(threads, true)).
+                   :- thread_self(Me),
+                      thread_create(work(Me), Id),
+                      assertz(worker(Id)),
+                      thread_get_message(pending_loading).
+                   :- endif.
+                  `]),
+          forall(between(1, 5000, I), loading_clause(Out, q, b, I))
+        ),
+        close(Out)).
+
+loading_clause(Out, P, A, I) :-
+    format(Out, '~w~d(X, atom(Y)) :- X = ~d, Y = ~w~d.~n', [P,I,I,A,I]).
 
 source_line(`p(1).`).
 source_line(`p(2).`).
@@ -301,7 +340,22 @@ test(unload, [setup(load(M)), error(existence_error(procedure, _))]) :-
 test(threads, true(Errors == [])) :-
     rounds(Count),
     findall(Error, first_call_round(Count, call_all, Error), Errors).
-% As above, while we unload the file
+% Another thread calls the predicates while we are loading the file
+test(while_loading, [ setup(load_qlf(M)), cleanup(unload(M)),
+                      Status-Count == true-5000,
+                      forall(M = pending_loading)
+                    ]) :-
+    retract(M:worker(Id)),
+    !,
+    thread_join(Id, Status),
+    aggregate_all(count,
+                  ( between(1, 5000, I),
+                    atom_concat(q, I, Name),
+                    Goal =.. [Name,I,atom(A)],
+                    call(M:Goal),
+                    atom_concat(b, I, A)
+                  ), Count).
+% As `threads`, while we unload the file
 test(threads_unload, true(Errors == [])) :-
     rounds(Count),
     findall(Error, first_call_round(Count, unload, Error), Errors).

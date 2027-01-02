@@ -4202,7 +4202,7 @@ VMI(S_FACTS, 0, 1, (CA1_FOREIGN))
       VMH_GOTO(facts_return, state, row);
 
     SAVE_REGISTERS(QID);
-    rc = startFacts(DEF, argFrameP(FR, 0), state, &row);
+    rc = startFacts(DEF, argFrameP(FR, 0), state, &row, GEN_MAX);
     LOAD_REGISTERS(QID);
     if ( likely(rc == FACTS_TRUE) )
       VMH_GOTO(facts_return, state, row);
@@ -4262,18 +4262,134 @@ VMI(S_FACTS_REDO, 0, 0, ())
   size_t row;
 
   if ( likely(!LD->alerted) )
-  { if ( quickRedoFacts(DEF, state, argFrameP(FR, 0)) != FACTS_CALL )
+  { if ( quickRedoFacts(DEF, state, argFrameP(FR, 0), GEN_MAX) != FACTS_CALL )
     { if ( unlikely(LD->yield.frequency) )
 	VMH_GOTO(exit_checking_wakeup);
       VMH_GOTO(exit_continue);
     }
-    if ( redoFacts(DEF, state, &row) == FACTS_TRUE )
+    if ( redoFacts(DEF, state, &row, GEN_MAX) == FACTS_TRUE )
       VMH_GOTO(facts_return, state, row);
   }
 
   FR->clause = word2ptr(ClauseRef, ForeignRedoIntVal(nextFactRow(state)));
   PC = factsForeignRedoCode(DEF);
   NEXT_INSTRUCTION;
+}
+END_VMI
+
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+I_FACTS, I_FACTS_REDO: Run a clause that is a fact table, see
+newSegmentClause().  These share the fast functions with S_FACTS.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+VMI(I_FACTS, 0, 1, (CA1_FOREIGN))
+{ Definition facts = code2ptr(Definition, *PC);
+  size_t row = NO_ROW;
+
+  DEBUG(0, assert(ison(FR, FR_GEN)));
+  if ( likely(!LD->alerted) )
+  { Word argv = argFrameP(FR, 0);
+    fact_state *state = (fact_state *)argFrameP(FR, DEF->functor->arity);
+    facts_rc rc;
+
+    rc = quickFacts(facts, argv, &row);
+    if ( rc == FACTS_CALL )
+    { SAVE_REGISTERS(QID);
+      rc = startFacts(facts, argv, state, &row, generationFrameVal(FR));
+      LOAD_REGISTERS(QID);
+      if ( rc == FACTS_TRUE )
+	VMH_GOTO(segment_return, state, row);
+    }
+    switch(rc)
+    { case FACTS_TRUE:
+	PC = CL->value.clause->codes+SEGMENT_EXIT;
+	NEXT_INSTRUCTION;
+      case FACTS_MORE:
+	VMH_GOTO(segment_return, state, row);
+      case FACTS_FALSE:
+	if ( exception_term )
+	  THROW_EXCEPTION;
+	CLAUSE_FAILED;
+      case FACTS_CALL:
+	break;
+    }
+  }
+
+  VMH_GOTO(segment_solve, row);
+}
+END_VMI
+
+/* As facts_return */
+
+VMH(segment_return, 2, (fact_state *, size_t), (state, row))
+{ Code codes = CL->value.clause->codes;
+  bool rc;
+
+  if ( nextFactRow(state) != NO_ROW )
+  { Choice ch = newChoice(CHP_JUMP, FR);
+    setJumpChoice(ch, codes+SEGMENT_REDO);
+  }
+  SAVE_REGISTERS(QID);
+  rc = returnFact(code2ptr(Definition, codes[1]), state, row,
+		  argFrameP(FR, 0));
+  LOAD_REGISTERS(QID);
+  if ( !rc )
+    THROW_EXCEPTION;
+  PC = codes+SEGMENT_EXIT;
+  NEXT_INSTRUCTION;
+}
+END_VMH
+
+/* General case.  Starts at `row` or the first if this is NO_ROW.  This may
+   shift the stacks. */
+
+VMH(segment_solve, 1, (size_t), (row))
+{ Code codes = CL->value.clause->codes;
+  Choice ch = newChoice(CHP_JUMP, FR);
+  size_t next = NO_ROW;
+  bool rc;
+
+  setJumpChoice(ch, codes+SEGMENT_REDO);
+  setSegmentRow((fact_state *)argFrameP(FR, DEF->functor->arity), row, row);
+  SAVE_REGISTERS(QID);
+  rc = solveSegment(code2ptr(FactTable, codes[1]),
+		    consTermRef(argFrameP(FR, 0)), &row, &next,
+		    generationFrameVal(FR));
+  LOAD_REGISTERS(QID);
+  if ( !rc && exception_term )
+    THROW_EXCEPTION;
+  if ( rc )
+    setSegmentRow((fact_state *)argFrameP(FR, DEF->functor->arity), row, next);
+  if ( !rc || next == NO_ROW )
+  { ch = BFR;				/* may be shifted */
+    BFR = ch->parent;
+    lTop = (LocalFrame)ch;
+    if ( !rc )
+      CLAUSE_FAILED;
+  }
+  PC = codes+SEGMENT_EXIT;
+  NEXT_INSTRUCTION;
+}
+END_VMH
+
+VMI(I_FACTS_REDO, 0, 0, ())
+{ Definition facts = code2ptr(Definition, CL->value.clause->codes[1]);
+  fact_state *state = (fact_state *)argFrameP(FR, DEF->functor->arity);
+  size_t row;
+
+  if ( likely(!LD->alerted) )
+  { if ( quickRedoFacts(facts, state, argFrameP(FR, 0),
+			generationFrameVal(FR)) != FACTS_CALL )
+    { PC = CL->value.clause->codes+SEGMENT_EXIT;
+      NEXT_INSTRUCTION;
+    }
+    if ( redoFacts(facts, state, &row, generationFrameVal(FR)) == FACTS_TRUE )
+      VMH_GOTO(segment_return, state, row);
+  }
+
+  row = nextFactRow(state);
+  VMH_GOTO(segment_solve, row);
 }
 END_VMI
 

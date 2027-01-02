@@ -8703,6 +8703,7 @@ localiseDefinition(DECL_LD Definition def)
 					/* def's supervisor (e.g., a wrapper) */
   local->codes = SUPERVISOR(virgin);	/* and lingering list are def's own */
   local->lingering = NULL;
+  local->retired = NULL;
   local->functor_ref = false;		/* def holds the functor reference */
   ATOMIC_INC(&GD->statistics.predicates);
   ATOMIC_ADD(&local->module->code_size, sizeof(*local));

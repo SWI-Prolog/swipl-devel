@@ -36,6 +36,7 @@
 
 /*#define O_DEBUG 1*/
 #include "pl-srcfile.h"
+#include "pl-facts.h"
 #include "pl-transaction.h"
 #include "pl-headsel.h"
 #include "pl-comp.h"
@@ -517,7 +518,10 @@ unlinkProcedureSource(SourceFile sf, Procedure proc)
 
 void
 unlinkRedefinedProcedure(Procedure proc, size_t index)
-{ GET_LD
+{
+#ifdef O_PLMT
+  GET_LD
+#endif
   SourceFile sf;
 
   if ( index && (sf=acquireIndexSourceFile(index)) )
@@ -873,7 +877,7 @@ source_clause_count(DECL_LD SourceFile sf)
       for(ClauseRef c=def->impl.clauses.first_clause; c; c=c->next)
       { Clause cl = c->value.clause;
 	if ( cl->owner_no == sf->index && visibleClause(cl, gen) )
-	  count++;
+	  count += clauseFacts(cl, gen);
       }
       release_def(def);
     }
@@ -2339,7 +2343,7 @@ PRED_IMPL("$clause_from_source", 4, clause_from_source, 0)
       for(cref = def->impl.clauses.first_clause; cref; cref = cref->next )
       { Clause cl = cref->value.clause;
 
-	if ( cl->source_no == source_no )
+	if ( cl->source_no == source_no && isoff(cl, CL_SEGMENT) )
 	{ if ( ln >= (int)cl->line_no )
 	  { if ( !c || c->line_no < cl->line_no )
 	    { c = cl;

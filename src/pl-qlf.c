@@ -417,6 +417,8 @@ static wic_state *newLoadState(IOSTREAM *fd);
 static void	releaseLoadState(wic_state *state);
 static bool	detachLoadState(wic_state *state);
 static void	resetVolatileSymbols(wic_state *state);
+static void	lockLoadState(wic_state *state);
+static void	unlockLoadState(wic_state *state);
 static bool	loadPredicate(wic_state *state, int skip);
 static bool	loadImport(wic_state *state, int skip);
 static void	saveWicClause(wic_state *state, Clause cl);
@@ -616,34 +618,44 @@ inflateData(wic_state *state, qlf_data *d)
   return true;
 }
 
-/* Make state->wicFd read the body of a predicate.  The caller must restore
-   state->wicFd. */
+/* Make reader->wicFd read the body of a predicate.  The caller must restore
+   reader->wicFd.  `reader` is `state` or a reader for it.  See openReader().
+   As the block has our body, it remains after unlocking. */
 
 static bool
-openBody(wic_state *state, uint64_t block, uint64_t offset, uint64_t size)
-{ qlf_data *d;
+openBody(wic_state *state, wic_state *reader, const qlf_body *body)
+{ uint64_t block = body->block;
+  bool rc;
 
+  lockLoadState(state);
   if ( block >= entriesBuffer(&state->blocks, qlf_block) )
-    return qlfError(state, "Invalid block for QLF body");
-  d = &fetchBuffer(&state->blocks, block, qlf_block).content;
-  if ( !d->data || offset > d->size || size > d->size-offset )
-    return qlfError(state, "Invalid offset for QLF body");
-  if ( !verifyData(state, d) || !inflateData(state, d) )
-    return false;
+  { rc = qlfError(reader, "Invalid block for QLF body");
+  } else
+  { qlf_data *d = &fetchBuffer(&state->blocks, block, qlf_block).content;
 
-  setInput(state->bodies.fd, d->data+offset, (size_t)size);
-  state->wicFd = state->bodies.fd;
-  return true;
+    if ( !d->data || body->offset > d->size ||
+	 body->size > d->size-body->offset )
+    { rc = qlfError(reader, "Invalid offset for QLF body");
+    } else if ( (rc = verifyData(reader, d) && inflateData(reader, d)) )
+    { setInput(reader->bodies.fd, d->data+body->offset, (size_t)body->size);
+      reader->wicFd = reader->bodies.fd;
+    }
+  }
+  unlockLoadState(state);
+
+  return rc;
 }
 
 /* The clauses of a body have been loaded */
 
 static void
 discardBody(wic_state *state, uint64_t block)
-{ qlf_block *b = &fetchBuffer(&state->blocks, block, qlf_block);
+{ lockLoadState(state);
+  qlf_block *b = &fetchBuffer(&state->blocks, block, qlf_block);
 
   if ( b->bodies > 0 && --b->bodies == 0 )
     freeData(&b->content);
+  unlockLoadState(state);
 }
 
 static inline bool
@@ -1299,7 +1311,17 @@ resolveSymbol(DECL_LD wic_state *state, uint32_t id)
 
   if ( !xr )
     return qlfError(state, "Invalid QLF symbol %u (type %d)", id, tag);
-  state->XR.values[id] = xr;
+  if ( !COMPARE_AND_SWAP_WORD(&state->XR.values[id], 0, xr) )
+  { word w = LOAD_SEQ_CST(state->XR.values[id]);
+
+    /* Another reader was first.  See openReader().  The symbol may be
+       volatile and thus already be forgotten. */
+    if ( isAtom(xr) )
+      PL_unregister_atom(word2atom(xr));
+    else if ( tag == XR_FILE )
+      word2ptr(SourceFile, xr)->count--;
+    return w ? w : xr;
+  }
   if ( state->detached && (tag == XR_PRED || tag == XR_MODULE) )
     addBuffer(&state->volatile_ids, id, uint32_t);
 
@@ -1540,6 +1562,57 @@ releaseLoadState(wic_state *state)
   }
 }
 
+static void
+lockLoadState(wic_state *state)
+{
+#ifdef O_PLMT
+  recursiveMutexLock(&state->lock);
+#endif
+}
+
+static void
+unlockLoadState(wic_state *state)
+{
+#ifdef O_PLMT
+  recursiveMutexUnlock(&state->lock);
+#endif
+}
+
+/* A pending body may be needed while the file is still being loaded, either
+   by a directive or by another thread.  Therefore we read it using our own
+   state that has its own streams and error status.  It shares the values
+   for symbols with `state`, which are set atomically.  We do not hold a
+   lock while loading the file because this may call Prolog.
+
+   The caller must hold state->lock.  This keeps the load_state, which
+   we need for the path of source files: see finishLoadState(). */
+
+static void
+openReader(wic_state *reader, wic_state *state)
+{ qlf_section *from = &state->section[QS_SYMBOLS];
+  qlf_section *sec  = &reader->section[QS_SYMBOLS];
+
+  memset(reader, 0, sizeof(*reader));
+  reader->wicFile    = state->wicFile;
+  reader->load_state = state->load_state;
+  reader->detached   = true;
+  reader->XR	     = state->XR;
+  reader->XR.max     = state->XR.count;
+  sec->data	     = from->data;
+  sec->size	     = from->size;
+  sec->fd	     = Sopen_string(&sec->input, sec->data, sec->size, "r");
+  reader->bodies.fd  = Sopen_string(&reader->bodies.input, "", 0, "r");
+  initBuffer(&reader->volatile_ids);
+}
+
+static void
+closeReader(wic_state *reader)
+{ resetVolatileSymbols(reader);
+  discardBuffer(&reader->volatile_ids);
+  Sclearerr(reader->section[QS_SYMBOLS].fd);
+  Sclearerr(reader->bodies.fd);
+}
+
 /* Forget the modules and procedures, such that they can be reclaimed.
    They are resolved again if the next body needs them. */
 
@@ -1589,6 +1662,21 @@ detachLoadState(wic_state *state)
   return rc;
 }
 
+/* Loading the file is complete.  Wait for readers that use the path
+   translation. */
+
+static bool
+finishLoadState(wic_state *state)
+{ bool rc;
+
+  lockLoadState(state);
+  rc = detachLoadState(state);
+  popPathTranslation(state);
+  unlockLoadState(state);
+
+  return rc;
+}
+
 bool
 loadWicFromStream(const char *rcpath, IOSTREAM *fd)
 { wic_state *state = newLoadState(fd);
@@ -1621,9 +1709,8 @@ loadWicFd(wic_state *state)
   } else
   { rc = false;
   }
-  if ( !detachLoadState(state) )
+  if ( !finishLoadState(state) )
     rc = false;
-  popPathTranslation(state);
 
   return rc;
 }
@@ -2391,6 +2478,8 @@ used before inspecting or changing the clauses.
     this prevents these from being reclaimed, see resetVolatileSymbols().
   - The clauses get the generation at which we attached the body, so they
     look as if they have been there since.
+  - A body may be loaded while another thread is still loading the file.
+    See openReader().
   - Creating clauses may create modules and procedures.  Therefore we
     read the clauses holding state->lock and add them all at once holding
     the lock on the definition.  The caller may not hold a lock on a
@@ -2407,6 +2496,40 @@ canAttachBody(wic_state *state, Definition def, unsigned int flags,
 	   !def->impl.any.defined &&
 	   def != PROCEDURE_catch3->definition && /* see I_CALLCATCH */
 	   !(state->currentSource && state->currentSource->reload) );
+}
+
+/* Add the table as a clause to a dynamic predicate.  We do not do so if
+   somebody needs to know about the individual clauses, and only if the
+   predicate has no clauses. */
+
+#define canAddSegment(state, def, flags) \
+	LDFUNC(canAddSegment, state, def, flags)
+#define addSegment(proc, body, ft) LDFUNC(addSegment, proc, body, ft)
+
+static bool
+canAddSegment(DECL_LD const wic_state *state, Definition def,
+	      unsigned int flags)
+{ return ( (flags&PRED_DYNAMIC) && ison(def, P_DYNAMIC) &&
+	   !(flags&(PRED_MULTIFILE|PRED_MULTI_OWNER|PRED_BLOBS)) &&
+	   isoff(def, P_MULTIFILE|P_THREAD_LOCAL) &&
+	   !def->impl.any.defined &&
+	   !def->events && !def->tabling &&
+	   !LD->transaction.generation &&
+	   !(state->currentSource && state->currentSource->reload) );
+}
+
+static bool
+addSegment(DECL_LD Procedure proc, const qlf_body *body, FactTable ft)
+{ Clause clause = newSegmentClause(ft);
+
+  ATOMIC_ADD(&proc->definition->module->code_size, clauseMemory(clause));
+  if ( body->owner )
+  { addProcedureSourceFile(body->source, proc);
+    body->owner->current_procedure = proc;
+    body->owner->number_of_clauses += body->count-1;
+  }
+
+  return assertProcedureSource(body->owner, proc, clause) != NULL;
 }
 
 #define attachBody(state, proc, body) LDFUNC(attachBody, state, proc, body)
@@ -2541,8 +2664,9 @@ the data of the block.  Returns NULL on errors.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 static FactTable
-takeFactTable(wic_state *state, Definition def, const qlf_body *body)
-{ IOSTREAM *fd = state->wicFd;
+takeFactTable(wic_state *state, wic_state *reader, Definition def,
+	      const qlf_body *body)
+{ IOSTREAM *fd = reader->wicFd;
   qlf_block *b;
   FactTable ft;
   char *data;
@@ -2550,9 +2674,10 @@ takeFactTable(wic_state *state, Definition def, const qlf_body *body)
   void *closure;
   size_t size = (size_t)body->size;
 
-  if ( !openBody(state, body->block, body->offset, body->size) )
+  if ( !openBody(state, reader, body) )
     return NULL;
-  state->wicFd = fd;
+  reader->wicFd = fd;
+  lockLoadState(state);
   b = &fetchBuffer(&state->blocks, body->block, qlf_block);
   data = b->content.data+body->offset;
   if ( b->content.mapped && (uintptr_t)data%sizeof(int64_t) == 0 )
@@ -2566,7 +2691,8 @@ takeFactTable(wic_state *state, Definition def, const qlf_body *body)
     { char *copy;
 
       if ( !(copy = malloc(size+1)) )
-      { PL_no_memory();
+      { unlockLoadState(state);
+	PL_no_memory();
 	return NULL;
       }
       data = memcpy(copy, data, size);
@@ -2574,6 +2700,7 @@ takeFactTable(wic_state *state, Definition def, const qlf_body *body)
     release = free;
     closure = data;
   }
+  unlockLoadState(state);
   if ( !(ft=openFactTable(def, data, size, release, closure)) )
   { (*release)(closure);
   } else if ( factTableRows(ft) != body->count )
@@ -2581,7 +2708,7 @@ takeFactTable(wic_state *state, Definition def, const qlf_body *body)
     ft = NULL;
   }
   if ( !ft )
-  { qlfError(state, "Invalid fact table");
+  { qlfError(reader, "Invalid fact table");
     return NULL;
   }
   discardBody(state, body->block);
@@ -2652,8 +2779,7 @@ accessFacts(Definition def)
 
 bool
 openPendingFacts(Definition def)
-{ GET_LD
-  qlf_body body;
+{ qlf_body body;
   wic_state *state;
   FactTable ft = NULL;
   bool done = false;
@@ -2669,16 +2795,20 @@ openPendingFacts(Definition def)
   ATOMIC_INC(&state->references);
   UNLOCKDEF(def);
 
-#ifdef O_PLMT
-  recursiveMutexLock(&state->lock);
-#endif
+  lockLoadState(state);
   LOCKDEF(def);
   bool current = ( def->pending &&
 		   def->pending->generation == body.generation );
   bool open = current && !def->pending->facts;
   UNLOCKDEF(def);
-  if ( open && !(ft = takeFactTable(state, def, &body)) )
-    current = false;
+  if ( open )
+  { wic_state reader;
+
+    openReader(&reader, state);
+    if ( !(ft = takeFactTable(state, &reader, def, &body)) )
+      current = false;
+    closeReader(&reader);
+  }
   if ( current )
   { LOCKDEF(def);
     if ( def->pending && def->pending->generation == body.generation )
@@ -2696,9 +2826,7 @@ openPendingFacts(Definition def)
     }
     UNLOCKDEF(def);
   }
-#ifdef O_PLMT
-  recursiveMutexUnlock(&state->lock);
-#endif
+  unlockLoadState(state);
   if ( ft )				/* predicate changed while opening */
     freeFactTable(ft);
   releaseLoadState(state);
@@ -2729,16 +2857,14 @@ loadPendingClauses(Definition def)
 
   wic_state *state = body.state;
   initBuffer(&clauses);
-#ifdef O_PLMT
-  recursiveMutexLock(&state->lock);
-#endif
+  lockLoadState(state);
   if ( ison(def, P_QLF_PENDING) )	/* else another thread did the job */
   { Procedure proc = getDefinitionProc(def);
-    IOSTREAM *fd = state->wicFd;
+    wic_state reader;
 
     DEBUG(MSG_QLF_PREDICATE,
 	  Sdprintf("Loading pending %s\n", predicateName(def)));
-    state->read_error = false;
+    openReader(&reader, state);
     FactTable ft = NULL, taken = NULL;
 
     if ( body.is_facts )
@@ -2749,18 +2875,15 @@ loadPendingClauses(Definition def)
       ft = def->pending ? def->pending->facts : NULL;
       UNLOCKDEF(def);
       if ( !ft )
-	ft = taken = takeFactTable(state, def, &body);
+	ft = taken = takeFactTable(state, &reader, def, &body);
       else
 	beginFactConversion(ft);
       rc = ft && factsToClauses(ft, proc, &body, (Buffer)&clauses);
     } else
-    { rc = openBody(state, body.block, body.offset, body.size);
-      if ( rc )
-      { rc = loadClauses(state, proc, &body, (Buffer)&clauses);
-	state->wicFd = fd;
-      }
+    { rc = ( openBody(state, &reader, &body) &&
+	     loadClauses(&reader, proc, &body, (Buffer)&clauses) );
     }
-    resetVolatileSymbols(state);
+    closeReader(&reader);
 
     size_t count = entriesBuffer(&clauses, Clause);
     Clause *base = baseBuffer(&clauses, Clause);
@@ -2795,9 +2918,7 @@ loadPendingClauses(Definition def)
       }
     }
   }
-#ifdef O_PLMT
-  recursiveMutexUnlock(&state->lock);
-#endif
+  unlockLoadState(state);
   discardBuffer(&clauses);
   releaseLoadState(state);
 
@@ -2864,7 +2985,10 @@ loadPredicate(DECL_LD wic_state *state, int skip)
   if ( body.count == 0 )
     return true;
   if ( body.is_facts )
-  { FactTable ft = takeFactTable(state, proc->definition, &body);
+  { FactTable ft = takeFactTable(state, state, proc->definition, &body);
+
+    if ( ft && canAddSegment(state, proc->definition, flags) )
+      return addSegment(proc, &body, ft);
 
     rc = ft && factsToClauses(ft, proc, &body, NULL);
     if ( ft )
@@ -2872,7 +2996,7 @@ loadPredicate(DECL_LD wic_state *state, int skip)
 
     return rc;
   }
-  if ( !openBody(state, body.block, body.offset, body.size) )
+  if ( !openBody(state, state, &body) )
     return false;
   rc = loadClauses(state, proc, &body, NULL);
   state->wicFd = fd;
@@ -3933,8 +4057,7 @@ qcompile/2) do not implement proper exception handling and recovery.
 
 static bool
 saveBlob(wic_state *state, Atom a, char **data, size_t *size)
-{ GET_LD
-  IOSTREAM *fd = state->wicFd;
+{ IOSTREAM *fd = state->wicFd;
   IOSTREAM *tmp = Sopenmem(data, size, "wb");
   term_t ex;
   bool rc;
@@ -4614,7 +4737,7 @@ writeWicClause(wic_state *state, Clause clause)
 static void
 openFactsWic(wic_state *state, Definition def)
 { if ( !state->obfuscate &&
-       isoff(def, P_DYNAMIC|P_MULTIFILE|P_THREAD_LOCAL) &&
+       isoff(def, P_MULTIFILE|P_THREAD_LOCAL) &&
        !needsSupervisorPrefix(def) )
     state->pred.facts = newFactBuilder(def->functor->arity);
 }
@@ -4679,9 +4802,10 @@ saveWicClause(wic_state *state, Clause clause)
 static void
 writeFacts(wic_state *state)
 { FactBuilder fb = state->pred.facts;
+  size_t threshold = ison(state->pred.def, P_DYNAMIC)
+			? GD->facts.dynamic_threshold : GD->facts.threshold;
 
-  if ( factBuilderRows(fb) == 0 ||
-       factBuilderRows(fb) <= GD->facts.threshold )
+  if ( factBuilderRows(fb) == 0 || factBuilderRows(fb) <= threshold )
   { writeFactsAsClauses(state);
   } else
   { tmp_buffer image;
@@ -5623,9 +5747,8 @@ qlfLoad(DECL_LD wic_state *state, Module *module)
   rval = ( readSections(state, QS_BLOCKS) &&
 	   qlfLoadIncludes(state, false) &&
 	   loadPart(state, module, false) );
-  if ( !detachLoadState(state) )
+  if ( !finishLoadState(state) )
     rval = false;
-  popPathTranslation(state);
 
   return rval;
 }

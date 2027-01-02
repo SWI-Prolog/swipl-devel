@@ -2653,6 +2653,7 @@ prolog_frame_attribute(term_t frame, term_t what, term_t value)
   } else if (key == ATOM_clause)
   { if ( isoff(fr->predicate, P_FOREIGN) &&
 	 fr->clause && fr->clause->value.clause &&
+	 isoff(fr->clause->value.clause, CL_SEGMENT) &&
 	 fr->predicate != PROCEDURE_dc_call_prolog->definition &&
 	 fr->predicate != PROCEDURE_dcall1->definition )
     { if ( !PL_unify_clref(result, fr->clause->value.clause) )
@@ -2871,7 +2872,8 @@ PRED_IMPL("prolog_choice_attribute", 3, prolog_choice_attribute, 0)
     return false;
   } else if ( key == ATOM_clause )
   { assert(ch->type == CHP_CLAUSE || ch->type == CHP_CLAUSE_ARGS);
-    return PL_unify_clref(A3, ch->value.clause.cref->value.clause);
+    return ( isoff(ch->value.clause.cref->value.clause, CL_SEGMENT) &&
+	     PL_unify_clref(A3, ch->value.clause.cref->value.clause) );
   } else
     return PL_error(NULL, 0, NULL, ERR_DOMAIN, ATOM_key, A2);
 

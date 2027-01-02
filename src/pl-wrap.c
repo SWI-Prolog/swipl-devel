@@ -140,6 +140,7 @@ unify_closure(term_t t, Definition def, Code supervisor)
 
   c.def = *def;
   c.def.lingering = NULL;
+  c.def.retired = NULL;
   c.def.impl.wrapped.predicate  = def;
   c.def.impl.wrapped.supervisor = supervisor;
   c.def.codes = SUPERVISOR(wrapper);

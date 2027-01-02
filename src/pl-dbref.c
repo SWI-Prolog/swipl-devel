@@ -199,6 +199,7 @@ lookup_clref(Clause clause)
   bool new;
 
   DEBUG(CHK_SECURE, assert(!onStackArea(local, clause)));
+  DEBUG(0, assert(isoff(clause, CL_SEGMENT))); /* see unifyFactRef() */
 
   return lookupBlob((const char*)clause, sizeof(*clause), &clause_blob, &new);
 }
