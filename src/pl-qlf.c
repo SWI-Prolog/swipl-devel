@@ -3617,6 +3617,8 @@ qlfPutWChars(const pl_wchar_t *s, size_t len, IOSTREAM *fd)
   { int c;
 
     s = get_wchar(s, &c);
+    if ( IS_UTF16_SURROGATE(c) )	/* lone: cannot be written */
+      c = UTF8_MALFORMED_REPLACEMENT;
     Sputcode(c, fd);
   }
   fd->encoding = oenc;

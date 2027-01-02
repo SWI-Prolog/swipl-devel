@@ -140,6 +140,30 @@ test(non_bmp_string,
     findall(H-X, qlf_non_bmp:h(H,X), FoundH),
     findall(B, qlf_non_bmp:b(B), FoundB),
     Found = FoundH/FoundB.
+% A lone surrogate cannot be saved.  It is replaced by U+FFFD, such that
+% the remainder of the file is read correctly.
+test(lone_surrogate,
+     [ Found == ["\u4e00\uFFFDa"]-['\u4e00\uFFFDa']-[1],
+       setup((tmp_file(qlf_surrogate, Base),
+              file_name_extension(Base, pl, Pl),
+              file_name_extension(Base, qlf, Qlf))),
+       cleanup((unload_file(Pl), remove_files([Pl,Qlf])))
+     ]) :-
+    setup_call_cleanup(
+        open(Pl, write, Out, [encoding(utf8)]),
+        format(Out,
+               ':- module(qlf_surrogate, []).~n\c
+                term_expansion(s, s(S)) :- string_codes(S, [0x4e00,0xD83D,0x61]).~n\c
+                term_expansion(a, a(A)) :- atom_codes(A, [0x4e00,0xD83D,0x61]).~n\c
+                s.~na.~nn(1).~n', []),
+        close(Out)),
+    qcompile(Pl, [imports([])]),
+    unload_file(Pl),
+    load_files(Qlf, [imports([])]),
+    findall(S, qlf_surrogate:s(S), Ss),
+    findall(A, qlf_surrogate:a(A), As),
+    findall(N, qlf_surrogate:n(N), Ns),
+    Found = Ss-As-Ns.
 test(h_integer,
      [ Found =@= Expected,
        setup(test_files(integers, Prolog, Qlf)),
