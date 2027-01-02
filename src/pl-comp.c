@@ -6550,15 +6550,21 @@ record_clause(DECL_LD term_t term, term_t owner, term_t source, term_t ref)
   { return PL_type_error("source-location", source);
   }
 
-  if ( (clause = assert_term(term, NULL, CL_END, a_owner, &loc, 0, 0)) )
-  { if ( ref )
+  if ( ref )
+  { bool rc;
+
+    disableMergeFacts(NULL);		/* keep `clause` */
+    if ( (rc=!!(clause = assert_term(term, NULL, CL_END, a_owner,
+				     &loc, 0, 0))) )
     { assert(isoff(clause, CL_ERASED));
-      return PL_unify_clref(ref, clause);
-    } else
-      return true;
+      rc = PL_unify_clref(ref, clause);
+    }
+    enableMergeFacts();
+
+    return rc;
   }
 
-  return false;
+  return assert_term(term, NULL, CL_END, a_owner, &loc, 0, 0) != NULL;
 }
 
 
@@ -9022,6 +9028,18 @@ clause_facts(term_t head, term_t body, term_t ref, int flags,
 }
 
 
+/* If we need the variable names we must decompile the clause.  So, no tables
+   may be created until we are done. */
+
+#define doneClauses(def, names) LDFUNC(doneClauses, def, names)
+static void
+doneClauses(DECL_LD Definition def, bool names)
+{ popPredicateAccess(def);
+  if ( names )
+    enableMergeFacts();
+}
+
+
 static foreign_t
 clause(term_t head, term_t body, term_t ref, term_t bindings, int flags,
        size_t PL__ac, control_t PL__ctx)
@@ -9103,16 +9121,19 @@ clause(term_t head, term_t body, term_t ref, term_t bindings, int flags,
 	}
 	popPredicateAccess(def);
       }
-      /* If we need the variable names we must decompile the clause */
+      if ( bindings )
+	disableMergeFacts(def);
       if ( !(bindings ? ensureClauses(def) : ensureLoaded(def)) ||
 	   !(dref=pushPredicateAccessObj(def)) )
-      { releaseProcedureRef(proc);
+      { if ( bindings )
+	  enableMergeFacts();
+	releaseProcedureRef(proc);
 	return false;
       }
       releaseProcedureRef(proc);	/* def is now accessed */
 
       if ( bindings && !ensureClauses(def) ) /* added since the above call */
-      { popPredicateAccess(def);
+      { doneClauses(def, true);
 	return false;
       }
 
@@ -9128,7 +9149,7 @@ clause(term_t head, term_t body, term_t ref, term_t bindings, int flags,
       break;
     case FRG_CUTTED:
       state = CTX_PTR;
-      popPredicateAccess(state->def);
+      doneClauses(state->def, bindings != 0);
       freeForeignState(state, sizeof(*state));
       return true;
     default:
@@ -9140,7 +9161,7 @@ clause(term_t head, term_t body, term_t ref, term_t bindings, int flags,
   { Module mref;
 
     if ( !PL_strip_module_ref(head, &module, head, &mref, 0) )
-    { popPredicateAccess(def);
+    { doneClauses(def, bindings != 0);
       return false;
     }
     releaseModuleRef(mref);		/* only needed the plain head */
@@ -9242,7 +9263,7 @@ out:
     PL_close_foreign_frame(fid);
   if ( state != &state_buf )
     freeForeignState(state, sizeof(*state));
-  popPredicateAccess(def);
+  doneClauses(def, bindings != 0);
   return rc;
 }
 
@@ -9345,6 +9366,7 @@ PRED_IMPL("nth_clause",  3, nth_clause, PL_FA_TRANSPARENT|PL_FA_NONDETERMINISTIC
       if ( !(dref = pushPredicateAccessObj(def)) )
 	return false;
       generation = dref->generation;
+    retry:
       LOCKDEF(def);			/* sync with expandSegments() */
       ft = factClauseRow(clause, &row);
       UNLOCKDEF(def);
@@ -9373,6 +9395,9 @@ PRED_IMPL("nth_clause",  3, nth_clause, PL_FA_TRANSPARENT|PL_FA_NONDETERMINISTIC
 	  i += clauseFacts(cref->value.clause, generation);
       }
       release_def(def);
+      if ( !ft && ison(clause, CL_ROW) && /* merged while searching */
+	   isoff(clause, CL_ERASED) )
+	goto retry;
       popPredicateAccess(def);
     }
 
@@ -10272,8 +10297,8 @@ vm_compile(term_t t, CompileInfo ci)
 }
 
 
-static
-PRED_IMPL("$vm_assert", 3, vm_assert, PL_FA_TRANSPARENT)
+static foreign_t
+vmAssert(term_t PL__t0, size_t PL__ac, control_t PL__ctx)
 { GET_LD
   Clause orig = NULL;
   ClauseRef where = CL_END;
@@ -10358,6 +10383,17 @@ PRED_IMPL("$vm_assert", 3, vm_assert, PL_FA_TRANSPARENT)
     retractClauseDefinition(def, where->value.clause, true);
 
   return PL_unify_clref(A3, cref->value.clause);
+}
+
+static
+PRED_IMPL("$vm_assert", 3, vm_assert, PL_FA_TRANSPARENT)
+{ foreign_t rc;
+
+  disableMergeFacts(NULL);		/* we need the real clauses */
+  rc = vmAssert(PL__t0, PL__ac, PL__ctx);
+  enableMergeFacts();
+
+  return rc;
 }
 
 
@@ -11071,8 +11107,8 @@ Set/clear a breakpoint at PC on ClauseRef.   Setting a break replaces an
 instruction with D_BREAK.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
-static
-PRED_IMPL("$break_at", 3, break_at, 0)
+static foreign_t
+breakAt(term_t PL__t0, size_t PL__ac, control_t PL__ctx)
 { PRED_LD
   Clause clause = NULL;
   size_t offset;
@@ -11106,6 +11142,17 @@ PRED_IMPL("$break_at", 3, break_at, 0)
     rc = callEventHook(et, clause, offset);
     rc = endCritical() && rc;
   }
+
+  return rc;
+}
+
+static
+PRED_IMPL("$break_at", 3, break_at, 0)
+{ foreign_t rc;
+
+  disableMergeFacts(NULL);		/* we need the real clauses */
+  rc = breakAt(PL__t0, PL__ac, PL__ctx);
+  enableMergeFacts();
 
   return rc;
 }

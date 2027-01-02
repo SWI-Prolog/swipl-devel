@@ -489,11 +489,16 @@ test(free_copies,
 :- dynamic
 	vma/1.
 
-%   '$vm_assert'/3 accounts the VM codes of the new clause once
+%   '$vm_assert'/3 accounts the VM codes of the new clause once.  Do not
+%   merge the facts into a table.
 
 test(codes,
-     [ setup(stop_gc_thread(Old)),
-       cleanup((retractall(vma(_)), set_prolog_gc_thread(Old))),
+     [ setup(( stop_gc_thread(Old),
+	       current_prolog_flag(fact_table_merge_threshold, Merge),
+	       set_prolog_flag(fact_table_merge_threshold, 1 000 000 000) )),
+       cleanup(( retractall(vma(_)),
+		 set_prolog_flag(fact_table_merge_threshold, Merge),
+		 set_prolog_gc_thread(Old) )),
        VMAsserted == Asserted
      ]) :-
 	vm_codes(vma(a), Codes),

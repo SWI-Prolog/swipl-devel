@@ -2701,7 +2701,7 @@ takeFactTable(wic_state *state, wic_state *reader, Definition def,
     closure = data;
   }
   unlockLoadState(state);
-  if ( !(ft=openFactTable(def, data, size, release, closure)) )
+  if ( !(ft=openFactTable(def, data, size, false, release, closure)) )
   { (*release)(closure);
   } else if ( factTableRows(ft) != body->count )
   { freeFactTable(ft);
@@ -4739,7 +4739,7 @@ openFactsWic(wic_state *state, Definition def)
 { if ( !state->obfuscate &&
        isoff(def, P_MULTIFILE|P_THREAD_LOCAL) &&
        !needsSupervisorPrefix(def) )
-    state->pred.facts = newFactBuilder(def->functor->arity);
+    state->pred.facts = newFactBuilder(def->functor->arity, false);
 }
 
 static void
@@ -4762,7 +4762,7 @@ writeFactsAsClauses(wic_state *state)
       outOfCore();
     memcpy(data, baseBuffer(&image, char), size);
     discardBuffer(&image);
-    if ( !(ft=openFactTable(state->pred.def, data, size, free, data)) )
+    if ( !(ft=openFactTable(state->pred.def, data, size, false, free, data)) )
       outOfCore();			/* we just created it */
     for(size_t row=0; row<rows; row++)
     { if ( !factClause(ft, row, (Buffer)&buf) )

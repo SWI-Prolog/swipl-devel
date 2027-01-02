@@ -553,8 +553,8 @@ transaction_commit(DECL_LD Buffer shared)
       { DEBUG(MSG_COMMIT,
 	      Sdprintf("Commit erased clause %p for %s\n",
 		       cl, predicateName(cl->predicate)));
+	retract_clause_gen(cl, gen_commit); /* first, see startMergeFacts() */
 	ATOMIC_DEC(&cl->tr_erased_no);
-	retract_clause_gen(cl, gen_commit);
       }
     }
 #ifdef O_PLMT

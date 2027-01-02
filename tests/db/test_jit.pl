@@ -55,7 +55,12 @@ test_jit :-
 This module tests behaviour of the just-in-time indexes.
 */
 
-:- begin_tests(jit).
+% These tests examine the indexes on clauses.  Avoid merging facts.
+
+:- begin_tests(jit,
+	       [ setup(merge_threshold(Old, 1 000 000 000)),
+		 cleanup(merge_threshold(_, Old))
+	       ]).
 
 :- dynamic
     d/2.
@@ -254,6 +259,10 @@ owner_churn(From, To) :-
            )).
 
 :- end_tests(jit).
+
+merge_threshold(Old, New) :-
+	current_prolog_flag(fact_table_merge_threshold, Old),
+	set_prolog_flag(fact_table_merge_threshold, New).
 
 :- begin_tests(jit_static).
 

@@ -1140,6 +1140,7 @@ startReconsultFile(SourceFile sf)
     r->reload_gen        = GEN_RELOAD;
     r->pred_access_count = popNPredicateAccess(0);
     sf->reload = r;
+    disableMergeFacts(NULL);
 
     LD->reload.generation = r->reload_gen;
     LD->reload.nesting++;
@@ -1991,6 +1992,7 @@ endReconsult(DECL_LD SourceFile sf)
     sf->recount = LD->transaction.generation != 0;
     sf->reload = NULL;
     freeHeap(reload, sizeof(*reload));
+    enableMergeFacts();
 
     if ( --LD->reload.nesting == 0 )
     { LD->reload.generation = GEN_INVALID;

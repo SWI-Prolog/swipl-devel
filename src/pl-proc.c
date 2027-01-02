@@ -94,6 +94,11 @@ static void	registerDirtyDefinition(Definition def);
 #define registerErasedClauses(def, n) LDFUNC(registerErasedClauses, def, n)
 static void	registerErasedClauses(Definition def, size_t n);
 static void	unregisterDirtyDefinition(Definition def);
+static void	requestMergeClauses(Definition def);
+static ClauseRef find_prev(Definition def, ClauseRef prev, ClauseRef cref);
+#define eraseSegment(def, clause, update) \
+	LDFUNC(eraseSegment, def, clause, update)
+static bool	eraseSegment(Definition def, Clause clause, bool update);
 static gen_t	ddi_oldest_generation(DirtyDefInfo ddi);
 static void	gcClauseRefs(void);
 
@@ -2585,6 +2590,29 @@ localiseClause(Clause clause, Definition local)
   if ( counted )
     releaseDefinitionClause(odef);
 }
+
+/* Retracting a row from a table is expensive.  If this happened to many
+   rows, it probably happens again.  So, we wait until there are many more
+   clauses.  Erasing a table in one step, e.g., by retractall/1, does not
+   count. */
+
+static inline bool
+isVolatileDefinition(Definition def, size_t clauses)
+{ return clauses/4 < def->impl.clauses.rows_retracted;
+}
+
+/* True if we should ask clause GC to merge clauses.  See mergeClauses().
+   The caller holds the lock on def. */
+
+static inline bool
+considerMergeClauses(Definition def)
+{ ClauseList clist = &def->impl.clauses;
+
+  return ( clist->number_of_clauses >= clist->merge_at &&
+	   clist->number_of_clauses >= GD->facts.merge_threshold &&
+	   !isVolatileDefinition(def, clist->number_of_clauses) &&
+	   ison(def, P_DYNAMIC) && isoff(def, P_LOCALISED) );
+}
 #endif
 
 /* If `proc` is given and not pinned, it is no longer volatile after
@@ -2598,6 +2626,7 @@ assertDefinition_(DECL_LD Definition def, Clause clause, ClauseRef where,
 { word key;
   ClauseRef cref;
   gen_t created;
+  bool merge;
 
   if ( !add_ssu_clause(def, clause) )
   { freeClause(clause);
@@ -2673,6 +2702,7 @@ assertDefinition_(DECL_LD Definition def, Clause clause, ClauseRef where,
   } else				/* insert before */
   { ClauseRef cr;
 
+    clear(def, P_MERGING);		/* cancel, see mergeClauses() */
     for(cr = def->impl.clauses.first_clause; cr; cr = cr->next)
     { if ( cr->next == where )
       { cref->next = where;
@@ -2683,7 +2713,8 @@ assertDefinition_(DECL_LD Definition def, Clause clause, ClauseRef where,
     assert(cr);
   }
 
-  def->impl.clauses.number_of_clauses++;
+  if ( def->impl.clauses.number_of_clauses++ == 0 )
+    def->impl.clauses.merge_at = 0;	/* forget about old clauses */
   if ( isoff(clause, UNIT_CLAUSE) )
     def->impl.clauses.number_of_rules++;
   if ( ison(def, P_DIRTYREG) )
@@ -2694,6 +2725,7 @@ assertDefinition_(DECL_LD Definition def, Clause clause, ClauseRef where,
 
   addClauseToIndexes(def, clause, where);
   release_def(def);
+  merge = considerMergeClauses(def);
   DEBUG(CHK_SECURE, checkDefinition(def));
   UNLOCKDEF(def);
 
@@ -2743,6 +2775,8 @@ assertDefinition_(DECL_LD Definition def, Clause clause, ClauseRef where,
 
 out:
   release_clause(clause);
+  if ( unlikely(merge) )
+    requestMergeClauses(def);
 
   return cref;
 }
@@ -2835,6 +2869,7 @@ replaceSegment(Definition def, ClauseRef prev, ClauseRef seg,
   if ( !crefs )
     outOfCore();
   waitIndexFills(def);
+  clear(def, P_MERGING);		/* cancel, see mergeClauses() */
   for(size_t i=0; i<count; i++)
   { Clause clause = clauses[i];
     word key;
@@ -2962,6 +2997,349 @@ expandSegments(Definition def)
   }
 
   return rc;
+}
+
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Merging clauses of a dynamic predicate into fact tables
+
+If a dynamic predicate gets many clauses, assertDefinition_() asks clause
+GC to replace runs of at least `fact_table_merge_threshold` adjacent facts
+by a segment.  Like expandSegments(), this is not an update.  We only merge
+clauses that are visible to all goals and transactions that use the
+predicate, i.e., that are not newer than the oldest generation at which it
+is accessed.  Goals that are using the old clauses continue doing so and
+find the remaining clauses after the last one.  See startMergeFacts() for
+changes to the old clauses.
+
+  - The tables are created without holding a lock.  P_MERGING is cleared
+    and `GD->facts.merge_epoch` changes if something happens in between
+    that the merge cannot deal with.
+  - A run includes adjacent segments, so we normally have one table.  We
+    wait until there are half as many new clauses as rows in the tables.
+    So, on average a row is copied twice.  If we could not merge the
+    clauses, we try again if their number doubled.  This is the role of
+    `merge_at`.
+  - A table for which more than half of the rows are dead is replaced by
+    one without these rows.  See cleanDefinition().
+  - If many rows were retracted we do not merge clauses and the above only
+    concerns the tables we have.  See isVolatileDefinition().
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+static bool
+canMergeClauses(Definition def)
+{ return ( ison(def, P_DYNAMIC) &&
+	   isoff(def, P_FOREIGN|P_LOCALISED|P_THREAD_LOCAL|P_ERASED) &&
+	   !def->events && !def->tabling &&
+	   !def->retired &&
+	   def->functor->arity > 0 &&
+	   GD->facts.merge_disabled == 0 &&
+	   GD->halt.cleaning == CLN_NORMAL );
+}
+
+static void
+requestMergeClauses(Definition def)
+{ GET_LD
+
+  if ( canMergeClauses(def) )
+  { set(def, P_MERGE);
+    registerDirtyDefinition(def);
+    if ( isSignalledGCThread(SIG_CLAUSE_GC) || GD->clauses.cgc_active )
+      return;				/* try again at the next assert */
+    signalGCThread(SIG_CLAUSE_GC);
+  }
+  def->impl.clauses.merge_at = (size_t)def->impl.clauses.number_of_clauses*2;
+}
+
+typedef struct merge_run
+{ FactBuilder fb;			/* NULL if there are no clauses */
+  tmp_buffer  clauses;			/* the clauses and segments */
+  ClauseRef   first;
+  ClauseRef   last;
+  ClauseRef   stop;			/* segment that does not fit */
+  bool	      segments_only;		/* do not add clauses */
+  size_t      memory;			/* size of the clauses */
+  size_t      references;		/* clauses with a clause reference */
+  size_t      segments;
+  size_t      segment_rows;		/* rows in the segments */
+  size_t      dead_rows;		/* idem, that no goal can see */
+  gen_t	      created;			/* latest created */
+} merge_run;
+
+static void
+clearMergeRun(merge_run *run)
+{ if ( run->fb )
+  { freeFactBuilder(run->fb);
+    run->fb = NULL;
+  }
+  emptyBuffer(&run->clauses, 1024*1024);
+  run->memory	    = 0;
+  run->references   = 0;
+  run->segments     = 0;
+  run->segment_rows = 0;
+  run->dead_rows    = 0;
+  run->created	    = 0;
+}
+
+static inline size_t
+mergeRunLength(merge_run *run)
+{ return entriesBuffer(&run->clauses, Clause);
+}
+
+/* Add a clause or segment to the run.  Returns false if this is not
+   possible.  If this is a segment of which we could only add some rows, this
+   sets run->stop. */
+
+static bool
+addMergeRun(merge_run *run, Definition def, ClauseRef cref, gen_t oldest)
+{ Clause clause = cref->value.clause;
+
+  if ( ison(clause, CL_ERASED|CL_ROW|CL_MERGED) ||
+       isoff(clause, UNIT_CLAUSE) ||
+       (run->segments_only && isoff(clause, CL_SEGMENT)) ||
+       clause->predicate != def ||
+       clause->generation.created > oldest ||
+       clause->generation.erased != GEN_MAX )
+    return false;
+  if ( mergeRunLength(run) > 0 )
+  { Clause c0 = fetchBuffer(&run->clauses, 0, Clause);
+
+    if ( clause->owner_no  != c0->owner_no ||
+	 clause->source_no != c0->source_no )
+      return false;
+  }
+  if ( !run->fb && !(run->fb=newFactBuilder(def->functor->arity, true)) )
+    return false;
+  if ( ison(clause, CL_SEGMENT) )
+  { FactTable ft = segmentTable(clause);
+
+    if ( cref == run->stop )
+      return false;
+    if ( !addSegmentRows(run->fb, clause) )
+    { run->stop = cref;
+      return false;
+    }
+    run->segments++;
+    run->segment_rows += factTableRows(ft);
+    run->dead_rows    += factTableDeadRows(ft);
+  } else
+  { if ( !addFact(run->fb, clause) )
+      return false;
+    clause->merged_row = (clsize_t)(factBuilderRows(run->fb)-1);
+    if ( ison(clause, DBREF_CLAUSE) )
+      run->references++;
+  }
+  if ( mergeRunLength(run) == 0 )
+    run->first = cref;
+  run->last = cref;
+  addBuffer(&run->clauses, clause, Clause);
+  run->memory += clauseMemory(clause);
+  if ( clause->generation.created > run->created )
+    run->created = clause->generation.created;
+
+  return true;
+}
+
+/* Called with L_FACTS and the definition locked */
+
+static void
+linkMergedClauses(Definition def, ClauseRef cref,
+		  ClauseRef first, ClauseRef last)
+{ ClauseRef prev = find_prev(def, NULL, first);
+
+  set(def, P_SEGMENTS);
+  cref->next = last->next;
+  if ( prev )
+    STORE_RELEASE(prev->next, cref);
+  else
+    STORE_RELEASE(def->impl.clauses.first_clause, cref);
+  if ( def->impl.clauses.last_clause == last )
+    def->impl.clauses.last_clause = cref;
+  deleteIndexes(def, &def->impl.clauses, false);
+}
+
+/* Replace the clauses of `run` by a segment.  Returns false if the merge is
+   cancelled. */
+
+static bool
+mergeRun(Definition def, merge_run *run, unsigned int epoch)
+{ size_t count = mergeRunLength(run);
+  Clause segment;
+  ClauseRef cref;
+  size_t erased, erased_memory;
+
+  if ( !(segment=startMergeFacts(def, run->fb,
+				 baseBuffer(&run->clauses, Clause), count,
+				 run->created)) )
+    return false;
+
+  LOCKDEF(def);
+  waitIndexFills(def);
+  if ( !canMergeClauses(def) || isoff(def, P_MERGING) ||
+       epoch != GD->facts.merge_epoch )
+  { cancelMergeFacts(segment);
+    UNLOCKDEF(def);
+    return false;
+  }
+
+  cref = newClauseRef(segment, 0);
+  erased = finishMergeFacts(def, cref, run->first, run->last,
+			    linkMergedClauses, run->memory, &erased_memory);
+  count -= erased;
+  def->impl.clauses.erased_clauses    -= erased;
+  def->impl.clauses.number_of_clauses -= (unsigned int)count;
+  def->impl.clauses.number_of_clauses++;
+  if ( def->module )
+  { ATOMIC_SUB(&def->module->code_size, run->memory-erased_memory);
+    ATOMIC_ADD(&def->module->code_size, clauseMemory(segment));
+  }
+  if ( ison(def, P_DIRTYREG) )
+  { ATOMIC_SUB(&GD->clauses.dirty, count);
+    ATOMIC_INC(&GD->clauses.dirty);
+  }
+  DEBUG(CHK_SECURE, checkDefinition(def));
+  UNLOCKDEF(def);
+
+  return true;
+}
+
+/* All rows of the segments in the run are dead */
+
+static void
+eraseDeadSegments(Definition def, merge_run *run)
+{ GET_LD
+  size_t count = mergeRunLength(run);
+
+  for(size_t i=0; i<count; i++)
+    eraseSegment(def, fetchBuffer(&run->clauses, i, Clause), false);
+}
+
+/* True if it is worthwhile to merge the clauses of the run */
+
+static bool
+mustMergeRun(merge_run *run)
+{ size_t clauses = mergeRunLength(run)-run->segments;
+
+  if ( run->references > clauses/4 )
+    return false;			/* the clauses remain */
+  if ( clauses > 0 && clauses >= GD->facts.merge_threshold &&
+       clauses >= run->segment_rows/2 )
+    return true;
+
+  return run->dead_rows > run->segment_rows/2;
+}
+
+/* Quick test to avoid copying a large table for a few clauses.  Sets
+   `segments_only` if we should only remove dead rows. */
+
+static bool
+mustMergeClauses(Definition def, size_t *rowsp, bool *segments_only)
+{ size_t rows = 0, clauses = 0;
+  bool dead = false;
+
+  for(ClauseRef c=def->impl.clauses.first_clause; c; c=c->next)
+  { Clause clause = c->value.clause;
+
+    if ( ison(clause, CL_ERASED) )
+      continue;
+    if ( ison(clause, CL_SEGMENT) )
+    { FactTable ft = segmentTable(clause);
+
+      rows += factTableRows(ft)-factTableDeadRows(ft);
+      if ( factTableDeadRows(ft) > factTableRows(ft)/2 )
+	dead = true;
+    } else
+    { clauses++;
+    }
+  }
+  *rowsp = rows;
+  *segments_only = isVolatileDefinition(def, clauses);
+
+  return dead || (clauses >= rows/2 && !*segments_only);
+}
+
+/* Called by clause GC.  `oldest` is the oldest generation at which `def` is
+   accessed.  Returns true if we merged some clauses. */
+
+static bool
+mergeClauses(Definition def, gen_t oldest)
+{ unsigned int epoch = LOAD_SEQ_CST(GD->facts.merge_epoch);
+  size_t rows = 0, left;
+  bool merged = false;
+  bool stopped = false;
+  merge_run run = {0};
+  ClauseRef cref;
+
+  clear(def, P_MERGE);
+  LOCKDEF(def);
+  if ( !canMergeClauses(def) )
+  { UNLOCKDEF(def);
+    return false;
+  }
+  set(def, P_MERGING);
+  UNLOCKDEF(def);
+
+  initBuffer(&run.clauses);
+  if ( !mustMergeClauses(def, &rows, &run.segments_only) )
+    goto out;
+  rows = 0;
+  for(cref = def->impl.clauses.first_clause; ; )
+  { size_t count;
+
+    if ( cref && addMergeRun(&run, def, cref, oldest) )
+    { cref = cref->next;
+      continue;
+    }
+    count = mergeRunLength(&run);
+    if ( run.stop && cref == run.stop && !stopped )
+    { if ( count > 0 )			/* create the run without the segment */
+	cref = run.first;
+      else
+	run.stop = NULL;		/* no memory: skip */
+      stopped = (count > 0);
+      clearMergeRun(&run);
+      if ( !stopped )
+	cref = cref->next;
+      continue;
+    }
+    stopped = false;
+    run.stop = NULL;
+
+    if ( count > 0 )
+    { rows += run.segment_rows-run.dead_rows;
+      if ( mustMergeRun(&run) )
+      { rows += count-run.segments;
+	if ( factBuilderRows(run.fb) == 0 )
+	{ eraseDeadSegments(def, &run);
+	  merged = true;
+	  break;			/* cleared P_MERGING */
+	} else if ( !mergeRun(def, &run, epoch) )
+	{ break;
+	}
+	merged = true;
+      }
+    }
+    clearMergeRun(&run);
+    if ( !cref )
+      break;
+    if ( count == 0 )			/* cannot merge this clause */
+      cref = cref->next;
+  }
+  clearMergeRun(&run);
+
+out:
+  discardBuffer(&run.clauses);
+  LOCKDEF(def);
+  clear(def, P_MERGING);
+  left = def->impl.clauses.number_of_clauses;
+  if ( !merged || left >= GD->facts.merge_threshold )
+    left *= 2;				/* could not merge these */
+  def->impl.clauses.merge_at = left > rows/2 ? left : rows/2;
+  UNLOCKDEF(def);
+  if ( merged )
+    registerDroppedFacts(def);
+
+  return merged;
 }
 
 
@@ -3178,6 +3556,7 @@ removeClausesPredicate(Definition def, size_t sfindex, int fromfile)
 
   if ( GD->halt.cleaning != CLN_DATA )		/* normal operation */
   { waitIndexFills(def);
+    clear(def, P_MERGING);		/* cancel, see mergeClauses() */
     PL_LOCK(L_GENERATION);
     update = global_generation()+1;
     acquire_def(def);
@@ -3280,6 +3659,8 @@ retract_clause(DECL_LD Clause clause, gen_t generation)
   { Clause logged = NULL;
 
     PL_LOCK(L_GENERATION);			/* See (*) */
+    if ( unlikely(ison(clause, CL_ROW|CL_MERGED)) )
+      touchFactRow(clause);
     if ( clause->generation.erased > GD->_generation )
     { gen_t egen = GD->_generation+1;
       clause->generation.erased = egen;
@@ -3305,9 +3686,7 @@ retract_clause(DECL_LD Clause clause, gen_t generation)
   waitIndexFills(def);
   set(clause, CL_ERASED);
   setLastErased(def, clause->generation.erased);
-  if ( (row=ison(clause, CL_ROW)) )
-  { erasedFactRow(def, clause);
-  } else
+  if ( !(row=(ison(clause, CL_ROW) && erasedFactRow(def, clause))) )
   { deleteActiveClauseFromIndexes(def, clause); /* just updates "dirtyness" */
     def->impl.clauses.erased_clauses++;
     MEMORY_RELEASE();			/* see setLastErased() */
@@ -3342,9 +3721,6 @@ bool
 retractClauseDefinition(Definition def, Clause clause, int notify)
 { GET_LD
 
-  if ( unlikely(ison(clause, CL_ROW)) )
-    touchFactRow(clause);
-
   if ( def->events && notify &&
        !(LD->transaction.flags&TR_BULK) &&
        !predicate_update_event(def, ATOM_retract, clause, 0) )
@@ -3354,7 +3730,11 @@ retractClauseDefinition(Definition def, Clause clause, int notify)
   { int rc;
 
     if ( (rc=transaction_retract_clause(clause)) == true )
+    { MEMORY_BARRIER();			/* see startMergeFacts() */
+      if ( unlikely(ison(clause, CL_ROW|CL_MERGED)) )
+	touchFactRow(clause);
       return true;
+    }
     if ( rc < 0 )
       return false;
   }
@@ -3364,11 +3744,11 @@ retractClauseDefinition(Definition def, Clause clause, int notify)
 
 
 /* Erase all rows of a segment for retractall/1.  This is an atomic update.
-   Returns false if the segment was replaced by clauses. */
+   Returns false if the segment was replaced.  If `update` is false, all rows
+   are dead and the predicate does not change. */
 
-#define eraseSegment(def, clause) LDFUNC(eraseSegment, def, clause)
 static bool
-eraseSegment(DECL_LD Definition def, Clause clause)
+eraseSegment(DECL_LD Definition def, Clause clause, bool update)
 { size_t size = clauseMemory(clause);
   FactTable ft = segmentTable(clause);
   gen_t egen;
@@ -3380,6 +3760,7 @@ eraseSegment(DECL_LD Definition def, Clause clause)
     return rc;
   }
   waitIndexFills(def);
+  clear(def, P_MERGING);		/* cancel, see mergeClauses() */
   PL_LOCK(L_GENERATION);
   egen = global_generation()+1;
   clause->generation.erased = egen;
@@ -3402,7 +3783,8 @@ eraseSegment(DECL_LD Definition def, Clause clause)
   if ( ison(def, P_DIRTYREG) )
     ATOMIC_DEC(&GD->clauses.dirty);
   registerErasedClauses(def, 1);
-  setLastModifiedPredicate(def, egen, TWF_RETRACT);
+  if ( update )
+    setLastModifiedPredicate(def, egen, TWF_RETRACT);
 
   return true;
 }
@@ -3568,6 +3950,7 @@ cleanDefinition(Definition def, DirtyDefInfo ddi, gen_t start,
 		Buffer tr_starts, bool *rcp)
 { size_t removed = 0;			/* clauses */
   size_t rows = 0;			/* rows of segments */
+  size_t segments = 0;
 
   DEBUG(CHK_SECURE,
 	LOCKDEF(def);
@@ -3593,7 +3976,11 @@ cleanDefinition(Definition def, DirtyDefInfo ddi, gen_t start,
 
       if ( unlikely(ison(cl, CL_SEGMENT)) )
       { cgc_rows ctx = { ddi, start, tr_starts };
-	rows += cleanFactRows(def, segmentTable(cl), row_is_garbage, &ctx, rcp);
+	FactTable ft = segmentTable(cl);
+
+	rows += cleanFactRows(def, ft, row_is_garbage, &ctx, rcp);
+	if ( factTableDeadRows(ft) > factTableRows(ft)/2 )
+	  set(def, P_MERGE);		/* create a table without them */
       }
 
       if ( ison(cl, CL_ERASED) && ddi_is_garbage(ddi, start, tr_starts, cl) )
@@ -3607,6 +3994,7 @@ cleanDefinition(Definition def, DirtyDefInfo ddi, gen_t start,
 	    continue;
 	  }
 	  unlinkFactRows(def, segmentTable(cl));
+	  segments++;
 	}
 	prev = find_prev(def, prev, cref);
 	if ( !prev )
@@ -3641,6 +4029,8 @@ cleanDefinition(Definition def, DirtyDefInfo ddi, gen_t start,
     { LOCKDEF(def);
       waitIndexFills(def);
       cleanClauseIndexes(def, &def->impl.clauses, ddi, start, tr_starts);
+      if ( segments > 0 && !findSegment(def, &prev) )
+	clear(def, P_SEGMENTS);
       UNLOCKDEF(def);
     }
     gen_t active = ddi_oldest_generation(ddi);
@@ -4990,6 +5380,82 @@ the last clause erased before CGC was kept until some other database
 update advanced the generation.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
+/* One pass of clause GC.  Returns true if clauses were merged into fact
+   tables. */
+
+#define collectClauses(removed, rc) LDFUNC(collectClauses, removed, rc)
+static bool
+collectClauses(DECL_LD size_t *removed, bool *rc)
+{ gen_t start_gen = global_generation();
+  tmp_buffer tr_starts;
+  bool merged = false;
+
+  MEMORY_BARRIER();			/* see setTransactionStart() */
+  DEBUG(MSG_CGC, Sdprintf("CGC @ %lld ... ", start_gen));
+  DEBUG(MSG_CGC_STACK,
+	{ Sdprintf("CGC @ %lld ... ", start_gen);
+	  PL_backtrace(5,0);
+	});
+
+					/* sanity-check */
+  FOR_TABLE(GD->procedures.dirty, n, v)
+  { DirtyDefInfo ddi = val2ptr(v);
+
+    DEBUG(CHK_SECURE,
+	  { Definition def = key2ptr(n);
+	    LOCKDEF(def);
+	    checkDefinition(def);
+	    UNLOCKDEF(def);
+	  });
+    ddi_reset(ddi);			/* see (*) */
+  }
+
+  initBuffer(&tr_starts);
+  markPredicatesInEnvironments(LD, (Buffer)&tr_starts);
+#ifdef O_ENGINES
+  forThreadLocalDataUnsuspended(markPredicatesInEnvironments,
+				(Buffer)&tr_starts);
+#endif
+
+  DEBUG(MSG_CGC, Sdprintf("(marking done)\n"));
+
+  FOR_TABLE(GD->procedures.dirty, n, v)
+  { Definition def = key2ptr(n);
+    DirtyDefInfo ddi = val2ptr(v);
+
+    if ( isoff(def, P_FOREIGN) &&
+	 mustCleanDefinition(def) )
+    { size_t del = cleanDefinition(def, ddi,
+				   start_gen, (Buffer)&tr_starts,
+				   rc);
+
+      *removed += del;
+      DEBUG(MSG_CGC_PRED,
+	    Sdprintf("cleanDefinition(%s, %s): "
+		     "%zd clauses (left %d)\n",
+		     predicateName(def),
+		     ddi_generation_name(ddi),
+		     del,
+		     (int)def->impl.clauses.erased_clauses));
+    }
+
+    if ( unlikely(ison(def, P_MERGE)) && ison(ddi, DDI_MARKING) )
+    { gen_t oldest = ddi_oldest_generation(ddi);
+
+      if ( mergeClauses(def, oldest < start_gen ? oldest : start_gen) )
+	merged = true;
+    }
+
+    maybeUnregisterDirtyDefinition(def, ddi);
+  }
+
+  discardBuffer(&tr_starts);
+  gcClauseRefs();
+
+  return merged;
+}
+
+
 foreign_t
 pl_garbage_collect_clauses(void)
 { GET_LD
@@ -5006,11 +5472,8 @@ pl_garbage_collect_clauses(void)
   { size_t removed = 0;
     size_t erased_pending = GD->clauses.erased_size;
     double gct, t0 = ThreadCPUTime(CPU_USER);
-    gen_t start_gen = global_generation();
     int verbose = truePrologFlag(PLFLAG_TRACE_GC) && !LD->in_print_message;
-    tmp_buffer tr_starts;
 
-    MEMORY_BARRIER();			/* see setTransactionStart() */
     if ( verbose )
     { if ( (rc=printMessage(ATOM_informational,
 			    PL_FUNCTOR_CHARS, "cgc", 1,
@@ -5018,59 +5481,8 @@ pl_garbage_collect_clauses(void)
 	goto out;
     }
 
-    DEBUG(MSG_CGC, Sdprintf("CGC @ %lld ... ", start_gen));
-    DEBUG(MSG_CGC_STACK,
-	  { Sdprintf("CGC @ %lld ... ", start_gen);
-	    PL_backtrace(5,0);
-	  });
-
-					/* sanity-check */
-    FOR_TABLE(GD->procedures.dirty, n, v)
-    { DirtyDefInfo ddi = val2ptr(v);
-
-      DEBUG(CHK_SECURE,
-	    { Definition def = key2ptr(n);
-	      LOCKDEF(def);
-	      checkDefinition(def);
-	      UNLOCKDEF(def);
-	    });
-      ddi_reset(ddi);			  /* see (*) */
-    }
-
-    initBuffer(&tr_starts);
-    markPredicatesInEnvironments(LD, (Buffer)&tr_starts);
-#ifdef O_ENGINES
-    forThreadLocalDataUnsuspended(markPredicatesInEnvironments,
-				  (Buffer)&tr_starts);
-#endif
-
-    DEBUG(MSG_CGC, Sdprintf("(marking done)\n"));
-
-    FOR_TABLE(GD->procedures.dirty, n, v)
-    { Definition def = key2ptr(n);
-      DirtyDefInfo ddi = val2ptr(v);
-
-      if ( isoff(def, P_FOREIGN) &&
-	   mustCleanDefinition(def) )
-      { size_t del = cleanDefinition(def, ddi,
-				     start_gen, (Buffer)&tr_starts,
-				     &rc);
-
-	removed += del;
-	DEBUG(MSG_CGC_PRED,
-	      Sdprintf("cleanDefinition(%s, %s): "
-		       "%zd clauses (left %d)\n",
-		       predicateName(def),
-		       ddi_generation_name(ddi),
-		       del,
-		       (int)def->impl.clauses.erased_clauses));
-      }
-
-      maybeUnregisterDirtyDefinition(def, ddi);
-    }
-
-    discardBuffer(&tr_starts);
-    gcClauseRefs();
+    if ( collectClauses(&removed, &rc) )
+      collectClauses(&removed, &rc);	/* discard the merged clauses */
     GD->clauses.cgc_count++;
     GD->clauses.cgc_reclaimed	+= removed;
     GD->clauses.cgc_time        += (gct=ThreadCPUTime(CPU_USER) - t0);
@@ -5949,7 +6361,7 @@ retractall_segment(DECL_LD Definition def, Clause clause, gen_t gen)
 
   if ( !def->events && !(def->tabling && ison(def->tabling, TP_INCREMENTAL)) &&
        !(LD->transaction.generation && ison(def, P_TRANSACT)) &&
-       eraseSegment(def, clause) )
+       eraseSegment(def, clause, true) )
     return true;
 
   for(; (row=nthVisibleFact(ft, row, 0, gen)) != NO_ROW; row++)
@@ -6651,13 +7063,17 @@ implicitDynamicProcedure(Procedure proc)
 bool
 setDynamicDefinition(Definition def, bool isdyn)
 { bool rc;
+  bool to_static = !isdyn && ison(def, P_DYNAMIC);
 
-  if ( !isdyn && ison(def, P_SEGMENTS) && !expandSegments(def) )
-    return false;
-
-  LOCKDEF(def);
-  rc = setDynamicDefinition_unlocked(def, isdyn);
-  UNLOCKDEF(def);
+  if ( to_static )
+    disableMergeFacts(def);
+  if ( (rc = (isdyn || isoff(def, P_SEGMENTS) || expandSegments(def))) )
+  { LOCKDEF(def);
+    rc = setDynamicDefinition_unlocked(def, isdyn);
+    UNLOCKDEF(def);
+  }
+  if ( to_static )
+    enableMergeFacts();
 
   return rc;
 }
@@ -7036,8 +7452,8 @@ remoduleClause(Clause cl, Module old, Module new)
 }
 
 
-static
-PRED_IMPL("copy_predicate_clauses", 2, copy_predicate_clauses, PL_FA_TRANSPARENT)
+static foreign_t
+copyPredicateClauses(term_t PL__t0, size_t PL__ac, control_t PL__ctx)
 { PRED_LD
   Procedure from, to;
   Definition def, copy_def;
@@ -7089,7 +7505,8 @@ PRED_IMPL("copy_predicate_clauses", 2, copy_predicate_clauses, PL_FA_TRANSPARENT
     if ( visibleClause(cl, generation) )
     { Clause copy = dupClause(cl);
 
-      copy->flags &= ~(CL_DEF_REF|CL_ERASED|DBREF_CLAUSE|DBREF_ERASED_CLAUSE);
+      copy->flags &= ~(CL_DEF_REF|CL_ERASED|CL_ROW|CL_MERGED|
+		       DBREF_CLAUSE|DBREF_ERASED_CLAUSE);
       copy->references = 0;
       copy->tr_erased_no = 0;
       countNewClause(copy);
@@ -7124,6 +7541,17 @@ PRED_IMPL("copy_predicate_clauses", 2, copy_predicate_clauses, PL_FA_TRANSPARENT
     }
   }
   discardBuffer(&copies);
+
+  return rc;
+}
+
+static
+PRED_IMPL("copy_predicate_clauses", 2, copy_predicate_clauses, PL_FA_TRANSPARENT)
+{ foreign_t rc;
+
+  disableMergeFacts(NULL);		/* we need the real clauses */
+  rc = copyPredicateClauses(PL__t0, PL__ac, PL__ctx);
+  enableMergeFacts();
 
   return rc;
 }

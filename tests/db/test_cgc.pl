@@ -118,7 +118,9 @@ test(shift_cgc) :-
 
 :- begin_tests(erased).
 
-test(erased_clauses, [ N-Size1 == 100-Size0,
+test(erased_clauses, [ setup(merge_threshold(Old, 1 000 000 000)),
+		       cleanup(merge_threshold(_, Old)),
+		       N-Size1 == 100-Size0,
 		       true(Space > ClauseSpace), true(Space < Size0),
 		       true(GN >= 100), true(GS >= Space)
 		     ]) :-
@@ -140,5 +142,9 @@ test(erased_clauses, [ N-Size1 == 100-Size0,
 	     )).
 test(no_erased_clauses, fail) :-
 	predicate_property(test_cgc:step_, erased_clauses(_)).
+
+merge_threshold(Old, New) :-		% keep the facts as clauses
+	current_prolog_flag(fact_table_merge_threshold, Old),
+	set_prolog_flag(fact_table_merge_threshold, New).
 
 :- end_tests(erased).

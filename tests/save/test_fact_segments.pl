@@ -46,6 +46,7 @@ has_foreign_lib(Name) :-
 :- use_module(library(apply)).
 :- use_module(library(debug)).
 :- use_module(library(filesex)).
+:- use_module(library(gensym)).
 :- use_module(library(lists)).
 :- use_module(library(prolog_proof)).
 
@@ -54,10 +55,13 @@ has_foreign_lib(Name) :-
 Facts of a dynamic predicate that are loaded from a .qlf file are a single
 clause (segment) in the clause list.  Each test uses its own file, compiled
 by another process, because loading a file again loads clauses.
+
+Clause GC creates such tables by merging clauses.  This is tested by the unit
+`merge_facts`.
 */
 
 test_fact_segments :-
-    run_tests([ fact_segments ]).
+    run_tests([ fact_segments, merge_facts ]).
 
 :- dynamic
     dir/1.                              % directory holding the files
@@ -565,6 +569,450 @@ test(random, [ forall(member(M, [random1,random2,random3])),
 
 :- end_tests(fact_segments).
 
+:- begin_tests(merge_facts, [ setup(merge_setup(Old)),
+                              cleanup(merge_cleanup(Old)) ]).
+
+test(merge, [ setup(filled(M)), cleanup(emptied(M)),
+              [Rows,Nths,C,Ks,Table] == [Ref,Ref,N,Ks0,true] ]) :-
+    reference(Ref),
+    length(Ref, N),
+    facts(M, Rows),
+    findall(f(K,A,F),
+            ( nth_clause(M:f(_,_,_), _, R), clause(M:f(K,A,F), true, R) ),
+            Nths),
+    predicate_property(M:f(_,_,_), number_of_clauses(C)),
+    findall(K, member(f(K,a3,_), Ref), Ks0),
+    findall(K, M:f(K,a3,_), Ks),
+    table(M, Table).
+test(mixed, [ cleanup(emptied(M)), Rows == Ref ]) :-
+    M = mixed,                          % rules, types that do not fit
+    emptied(M),
+    forall(between(1, 200, I), assertz(M:f(I, a, I))),
+    forall(between(201, 400, I), assertz(M:f(b, I, "s"))),
+    assertz((M:f(401, X, X) :- X = 401)),
+    forall(between(402, 600, I), assertz(M:f(I, g(I), I))),
+    forall(between(601, 800, I), ( Y is I/2.0, assertz(M:f(I, _, Y)))),
+    findall(K-A, M:f(K,A,_), Ref0),
+    collect,
+    assertion(table(M, true)),
+    findall(K-A, M:f(K,A,_), Rows0),
+    maplist(ground_pair, Ref0, Ref),
+    maplist(ground_pair, Rows0, Rows).
+test(grow, [ setup(filled(M)), cleanup(emptied(M)),
+             [Rows,Table] == [Ref,true] ]) :-
+    reference(Ref0),                    % merge the table and the clauses
+    forall(member(f(K,A,F), Ref0), assertz(M:f(K,A,F))),
+    collect,
+    reverse(Ref0, Rev),
+    forall(member(f(K,A,F), Rev), asserta(M:f(K,A,F))),
+    forall(member(f(K,A,F), Ref0), assertz(M:f(K,A,F))),
+    collect,
+    append([Ref0,Ref0,Ref0,Ref0], Ref),
+    facts(M, Rows),
+    table(M, Table).
+test(atoms, [ cleanup(emptied(M)),
+              [Rows1,Rows2] == [Ref1,Ref2] ]) :-
+    % merged tables must reference their atoms, also after merging again
+    M = merged_atoms,
+    dynamic(M:f/3),
+    atom_rows(M, 1, 100),
+    collect,
+    assertion(table(M, true)),
+    garbage_collect_atoms,
+    atom_values(M, Rows1),
+    atom_refs(1, 100, Ref1),
+    atom_rows(M, 101, 300),
+    collect,
+    collect,                            % discard the first table
+    garbage_collect_atoms,
+    atom_values(M, Rows2),
+    atom_refs(1, 300, Ref2).
+test(atoms_released, [ cleanup(emptied(M)), true(Left < 10) ]) :-
+    M = merged_atoms2,
+    dynamic(M:f/3),
+    atom_rows(M, 1001, 1300),
+    collect,
+    assertion(table(M, true)),
+    retractall(M:f(_,_,_)),
+    collect,
+    garbage_collect_atoms,
+    aggregate_all(count, ( current_atom(A),
+                           sub_atom(A, 0, _, _, 'merged atom 1')
+                         ), Left).
+test(running, [ setup(clauses(M)), cleanup(emptied(M)),
+                [Rows,Left,Table] == [Ref,Ref1,true] ]) :-
+    reference(Ref),                     % retract while merging
+    exclude([f(5,_,_)]>>true, Ref, Ref1),
+    findall(f(K,A,F),
+            ( clause(M:f(K,A,F), true),
+              (   F =:= 1.0
+              ->  collect
+              ;   F =:= 100.0
+              ->  retractall(M:f(5,_,_)),
+                  collect
+              ;   true
+              )
+            ), Rows),
+    facts(M, Left),
+    table(M, Table).
+test(retract, [ setup(clauses(M)), cleanup(emptied(M)),
+                [Rows,Now,Left] == [Ref,Nows,0] ]) :-
+    reference(Ref),                     % retract merged clauses
+    length(Ref, N),
+    numlist(1, N, L0),
+    reverse([0|L0], [_|Nows]),
+    findall(f(K,A,F)-C,
+            ( retract(M:f(K,A,F)),
+              ( F =:= 5.0 -> collect ; true ),
+              count(M, C)
+            ), Pairs),
+    pairs_keys_values(Pairs, Rows, Now),
+    count(M, Left).
+test(retract_twice, [ setup(clauses(M)), cleanup(emptied(M)),
+                      [Rows,Left] == [Ref,0] ]) :-
+    reference(Ref),                     % retry also returns erased clauses
+    findall(f(K,A,F),                   % others retract the rows
+            ( retract(M:f(K,A,F)),
+              (   K == 1
+              ->  collect,
+                  ignore(retract(M:f(3,_,1.5)))
+              ;   K == 4
+              ->  retractall(M:f(_,_,_))
+              ;   true
+              )
+            ), Rows),
+    count(M, Left).
+test(reference, [ setup(clauses(M)), cleanup(emptied(M)),
+                  [Row,N,Left,Table] == [f(9,a2,4.5),8,Exp,true] ]) :-
+    rows(Rows),
+    Exp is Rows-2,
+    nth_clause(M:f(_,_,_), 9, R9),
+    nth_clause(M:f(_,_,_), 3, R3),
+    nth_clause(M:f(_,_,_), 4, R4),
+    collect,
+    clause(M:Row, true, R9),
+    erase(R3),
+    assertion(\+ M:f(3,_,1.5)),
+    assertion(\+ clause(_, _, R3)),
+    retract(M:f(4,_,2.0)),
+    assertion(\+ clause(_, _, R4)),
+    nth_clause(_, N0, R9),
+    N is N0+1,
+    count(M, Left),
+    table(M, Table).
+test(transaction, [ setup(clauses(M)), cleanup(emptied(M)),
+                    [In,Out1,Out2] == [296,Rows,296] ]) :-
+    rows(Rows),                         % started before the merge
+    Change = ( once(( retract(M:f(7,_,_)), collect )),
+               forall(( M:f(K,_,F), K == 8 ),
+                      ( collect, retract(M:f(K,_,F)) )),
+               count(M, C)
+             ),
+    catch(transaction((Change, throw(rollback(C)))), rollback(In), true),
+    count(M, Out1),
+    emptied(M),
+    clauses(M),
+    transaction(once(Change)),
+    count(M, Out2).
+test(transaction_running, [ setup(clauses(M)), cleanup(emptied(M)),
+                            [C0,C1,C2,C3] == [Rows,Rows,Rows2,Rows2] ]) :-
+    rows(Rows),                         % retract a merged clause
+    Rows2 is Rows-1,
+    (   clause(M:f(3,_,F), true, Ref),
+        M:f(K,_,F),
+        collect,
+        catch(transaction(( erase(Ref),
+                            count(M, Rows2),
+                            throw(undo) )), undo, true),
+        count(M, C0),
+        snapshot(( retract(M:f(K,_,F)), count(M, Rows2) )),
+        count(M, C1),
+        transaction(erase(Ref)),
+        count(M, C2)
+    ->  collect,
+        count(M, C3)
+    ).
+test(dead, [ setup(filled(M)), cleanup(emptied(M)),
+             [Rows,Left,Table] == [Ref,Ref2,true] ]) :-
+    reference(Ref),                     % replace a table with dead rows
+    include([f(K,_,_)]>>(K mod 10 =:= 0), Ref, Ref1),
+    exclude([f(20,_,_)]>>true, Ref1, Ref2),
+    findall(f(K,A,F),
+            ( M:f(K,A,F),
+              (   F =:= 1.0
+              ->  forall(( between(0, 99, I), I mod 10 =\= 0 ),
+                         retractall(M:f(I,_,_)))
+              ;   true
+              )
+            ), Rows),
+    clause(M:f(20,_,_), true, R20),
+    !,
+    collect,
+    (   M:f(20,_,F0),                   % merge while running
+        retractall(M:f(0,_,_)),
+        retractall(M:f(10,_,_)),
+        forall(member(f(K,A,F), Ref1),
+               ( memberchk(K, [0,10]) -> assertz(M:f(K,A,F)) ; true )),
+        collect,
+        retract(M:f(20,_,F0)),
+        fail
+    ;   true
+    ),
+    assertion(\+ clause(_, _, R20)),
+    facts(M, Left0),
+    msort(Left0, Left1),
+    msort(Ref2, Ref3),
+    ( Left1 == Ref3 -> Left = Ref2 ; Left = Left0 ),
+    table(M, Table).
+test(volatile, [ cleanup(emptied(M)),
+                 Tables == [true,false,false,true] ]) :-
+    % Do not merge if many rows were retracted, unless there are many more.
+    % Some of the 100 facts are not in the table when we retract them.
+    M = merged_volatile,
+    dynamic(M:f/3),
+    findall(Table,
+            ( member(Count-Retract, [100-true, 100-false, 100-false,
+                                     200-false]),
+              forall(between(1, Count, I), assertz(M:f(I, a, 1.0))),
+              collect,
+              table(M, Table),
+              (   Retract == true
+              ->  forall(retract(M:f(_,_,_)), true),
+                  collect
+              ;   true
+              )
+            ), Tables).
+test(reload, [ cleanup(emptied(M)), Tables == [true,true,true] ]) :-
+    M = merged_reload,                  % retractall/1 does not count
+    dynamic(M:f/3),
+    findall(Table,
+            ( between(1, 3, _),
+              forall(between(1, 100, I), assertz(M:f(I, a, 1.0))),
+              collect,
+              table(M, Table),
+              retractall(M:f(_,_,_)),
+              collect
+            ), Tables).
+test(all_dead, [ setup(filled(M)), cleanup(emptied(M)),
+                 [C,Table,Rows] == [0,false,Ref] ]) :-
+    forall(between(0, 99, K), retractall(M:f(K,_,_))),
+    collect,
+    count(M, C),
+    table(M, Table),
+    clauses(M),
+    collect,
+    reference(Ref),
+    facts(M, Rows).
+test(expand, [ setup(clauses(M)), cleanup(emptied(M)),
+               [Rows,Left,Table] == [Ref,0,false] ]) :-
+    reference(Ref),                     % while old goals use the clauses
+    findall(f(K,A,F),
+            ( retract(M:f(K,A,F)),
+              (   F =:= 5.0
+              ->  collect,
+                  assertion(table(M, true)),
+                  forall('$clause'(M:f(_,_,_), true, _, _), true)
+              ;   F =:= 6.0
+              ->  garbage_collect_clauses
+              ;   true
+              )
+            ), Rows),
+    count(M, Left),
+    table(M, Table).
+test(names, [ setup(clauses(M)), cleanup(emptied(M)),
+              Rows == Ref ]) :-         % no merge while enumerating
+    reference(Ref),
+    findall(f(K,A,F),
+            ( '$clause'(M:f(K,A,F), true, _, Bindings),
+              assertion(nonvar(Bindings)),
+              ( F =:= 5.0 -> collect ; true )
+            ), Rows).
+test(properties, [ cleanup(emptied(M)), Tables == [false,false,false] ]) :-
+    M = merge,                          % these must not be merged
+    clauses(M, h),
+    prolog_listen(M:h/3, updated(M)),
+    assertz(M:h(x,y,z)),
+    collect,
+    table(M, h, T1),
+    prolog_unlisten(M:h/3, updated(M)),
+    dynamic([M:i/3], [incremental(true)]),
+    clauses(M, i),
+    collect,
+    table(M, i, T2),
+    clauses(M, j),
+    garbage_collect_clauses,
+    compile_predicates([M:j/3]),
+    table(M, j, T3),
+    Tables = [T1,T2,T3].
+test(threads, [ condition(current_prolog_flag(threads, true)),
+                cleanup(emptied(M)),
+                [Wrong,Left,Taken] == [[],[],All] ]) :-
+    M = merge,                          % producers, consumers and readers
+    emptied(M),
+    N = 2000,
+    Total is 2*N,
+    numlist(1, Total, All),
+    findall(Id,
+            ( between(0, 7, I),
+              thread_create(merge_worker(I, M, N), Id)
+            ), Ids),
+    maplist([Id,Status]>>thread_join(Id, Status), Ids, Status),
+    exclude(==(true), Status, Wrong),
+    findall(K, M:f(K,a,_), Left),
+    findall(K, M:got(K), Taken0),
+    msort(Taken0, Taken).
+test(random, [ forall(between(1, 20, Seed)),
+               setup(filled(M)), cleanup(emptied(M)),
+               Diff == [] ]) :-
+    random_updates(M, Seed, 100, Diff).
+
+:- end_tests(merge_facts).
+
+%!  merge_setup(-Old)
+%
+%   Merge as soon as possible and run clause GC in this thread.
+
+merge_setup(Old) :-
+    (   current_prolog_flag(threads, true)
+    ->  current_prolog_flag(gc_thread, GC),
+        set_prolog_gc_thread(false)
+    ;   GC = false
+    ),
+    current_prolog_flag(fact_table_merge_threshold, N),
+    set_prolog_flag(fact_table_merge_threshold, 20),
+    Old = old(GC, N).
+
+merge_cleanup(old(GC, N)) :-
+    set_prolog_flag(fact_table_merge_threshold, N),
+    (   GC == true
+    ->  set_prolog_gc_thread(true)
+    ;   true
+    ).
+
+%!  atom_rows(+M, +Low, +High) is det.
+%!  atom_values(+M, -Rows:list(string)) is det.
+%!  atom_refs(+Low, +High, -Rows:list(string)) is det.
+%
+%   Facts with atoms that are only used by these facts. The second column
+%   has an atom that represents NULL.
+
+atom_rows(M, Low, High) :-
+    forall(between(Low, High, I),
+           ( atom_concat('merged atom ', I, A),
+             (   I mod 10 =:= 0
+             ->  atom_concat('merged atom ', null, V)
+             ;   V = I
+             ),
+             assertz(M:f(A, V, I))
+           )).
+
+atom_values(M, Rows) :-
+    findall(S-VS, ( M:f(A, V, _),
+                    atom_string(A, S),
+                    format(string(VS), '~w', [V])
+                  ), Rows).
+
+atom_refs(Low, High, Rows) :-
+    findall(S-VS, ( between(Low, High, I),
+                    format(string(S), 'merged atom ~d', [I]),
+                    (   I mod 10 =:= 0
+                    ->  VS = "merged atom null"
+                    ;   format(string(VS), '~d', [I])
+                    )
+                  ), Rows).
+
+%!  collect
+%
+%   Merge the clauses, if needed.
+
+collect :-
+    garbage_collect_clauses.
+
+filled(M) :-
+    clauses(M),
+    collect,
+    assertion(table(M, true)).
+
+%!  clauses(?M) is det.
+%
+%   Add the reference rows to M:f/3.  This asks for merging the clauses,
+%   which is delayed until we call garbage_collect_clauses/0 because the
+%   flag `gc_code` disables this.
+
+clauses(M) :-
+    clauses(M, f).
+
+clauses(M, Name) :-
+    (   var(M)
+    ->  gensym(merge_, M)           % merging depends on old retracts
+    ;   true
+    ),
+    functor(Gen, Name, 3),
+    dynamic(M:Name/3),
+    retractall(M:Gen),
+    garbage_collect_clauses,
+    reference(Ref),
+    current_prolog_flag(gc_code, Old),
+    setup_call_cleanup(
+        set_prolog_flag(gc_code, false),
+        forall(member(f(K,A,F), Ref),
+               ( G =.. [Name,K,A,F], assertz(M:G) )),
+        set_prolog_flag(gc_code, Old)),
+    assertion(table(M, Name, false)).
+
+emptied(M) :-
+    dynamic([M:f/3, M:got/1]),
+    retractall(M:f(_,_,_)),
+    retractall(M:got(_)).
+
+table(M, Bool) :-
+    table(M, f, Bool).
+
+table(M, Name, Bool) :-
+    functor(G, Name, 3),
+    (   is_table(M:G)
+    ->  Bool = true
+    ;   Bool = false
+    ).
+
+ground_pair(Pair, Pair2) :-
+    copy_term(Pair, Pair2),
+    term_variables(Pair2, Vars),
+    maplist(=(var), Vars).
+
+updated(_, _, _).
+
+%   Two producers, three consumers, two readers and one that runs GC.
+
+merge_worker(I, M, N) :-
+    I < 2,
+    !,
+    forall(between(1, N, X), ( K is I*N+X, assertz(M:f(K,a,I)) )),
+    assertz(M:f(end, end, I)).
+merge_worker(I, M, _) :-
+    I < 5,
+    !,
+    repeat,
+    aggregate_all(count, M:f(end,_,_), Ended),
+    (   retract(M:f(K, a, _))           % committed: each row once
+    ->  assertz(M:got(K)),
+        fail
+    ;   Ended == 2
+    ),
+    !.
+merge_worker(I, M, _) :-
+    I < 7,
+    !,
+    forall(between(1, 200, _),
+           snapshot(( aggregate_all(count, M:f(_,_,_), C),
+                      aggregate_all(count, clause(M:f(_,_,_), true), C),
+                      findall(K, M:f(K,a,0), Ks),
+                      sort(Ks, Ks)      % ordered, no duplicates
+                    ))).
+merge_worker(_, _, _) :-
+    forall(between(1, 100, _),
+           ( garbage_collect_clauses, sleep(0) )).
+
 :- dynamic save:g/3.
 
 count(M, Count) :-
@@ -606,11 +1054,13 @@ update_rows(M, I) :-
 %   Perform the same random operations on M:f/3, which starts as a table,
 %   and g/3, which are normal clauses and compare the results.
 
-:- dynamic g/3.
+:- thread_local g/3.                    % never uses a table
+:- dynamic kept/2.
 
 random_updates(M, Seed, Count, Diff) :-
     set_random(seed(Seed)),
     retractall(g(_,_,_)),
+    retractall(kept(_,_)),
     reference(Ref),
     forall(member(f(K,A,F), Ref), assertz(g(K,A,F))),
     findall(I-Op, ( between(1, Count, I), random_op(Op, 2) ), Ops),
@@ -625,7 +1075,7 @@ random_updates(M, Seed, Count, Diff) :-
     ).
 
 random_op(Op, Depth) :-
-    random_between(1, 24, N),
+    random_between(1, 32, N),
     random_pattern(P),
     random_op(N, P, Depth, Op).
 
@@ -649,6 +1099,20 @@ random_op(18, _, _, nth(I)) :- !, random_between(1, 300, I).
 random_op(19, _, _, nths) :- !.
 random_op(20, _, _, property) :- !.
 random_op(21, _, _, rule) :- !.         % bound arguments: depends on indexes
+random_op(N, _, D, nested(Type, Ops)) :-
+    N >= 22, N =< 25,
+    D > 0,
+    !,
+    nth0(I, [call,retract,clause,nth], Type),
+    I is N-22,
+    !,
+    D1 is D-1,
+    length(Ops, 4),
+    maplist(random_sub_op(D1), Ops).
+random_op(26, _, _, add(N)) :- !, random_between(20, 100, N).
+random_op(27, _, _, keep(I)) :- !, random_between(1, 300, I).
+random_op(28, _, _, kept) :- !.
+random_op(29, _, _, erase_kept) :- !.
 random_op(_, P, _, clause(P)).
 
 random_sub_op(Depth, Op) :-
@@ -735,6 +1199,51 @@ do_op(rule, Pred, R) :-
 do_op(clause(P), Pred, R) :-
     goal(Pred, P, G),
     findall(P, clause(G, true), R).
+
+do_op(nested(Type, Ops), Pred, Rows-R) :-  % change while running
+    goal(Pred, p(K,A,F), G),
+    length(Ops, Len),
+    State = state(0, []),
+    findall(K-A-F,
+            ( nested_goal(Type, G),
+              arg(1, State, C0), C is C0+1, nb_setarg(1, State, C),
+              (   C mod 20 =:= 0,
+                  I is C//20, I =< Len
+              ->  nth1(I, Ops, Op),
+                  do_op(Op, Pred, R1),
+                  garbage_collect_clauses,
+                  arg(2, State, Rs),
+                  nb_setarg(2, State, [R1|Rs])
+              ;   C =< 100
+              )
+            ), Rows),
+    arg(2, State, R).
+do_op(add(N), Pred, true) :-
+    forall(between(1, N, I),
+           ( row(I, K, A, F), goal(Pred, p(K,A,F), G), assertz(G) )).
+do_op(keep(I), Pred, R) :-                 % references remain valid
+    goal(Pred, P, G),
+    (   nth_clause(G, I, Ref)
+    ->  clause(G, true, Ref),
+        assertz(kept(Pred, Ref)),
+        R = P
+    ;   R = false
+    ).
+do_op(kept, Pred, R) :-
+    goal(Pred, P, G),
+    findall(P, ( kept(Pred, Ref), clause(G, true, Ref) ), R).
+do_op(erase_kept, Pred, R) :-
+    (   retract(kept(Pred, Ref))
+    ->  ( catch(erase(Ref), error(_,_), fail) -> R = true ; R = false )
+    ;   R = none
+    ).
+
+nested_goal(call, G) :- call(G).
+nested_goal(retract, G) :- retract(G).
+nested_goal(clause, G) :- clause(G, true).
+nested_goal(nth, G) :-
+    nth_clause(G, _, Ref),
+    clause(G, true, Ref).
 
 op_list([], _, []).
 op_list([H|T], Pred, [R|Rs]) :-

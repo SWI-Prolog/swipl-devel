@@ -55,6 +55,9 @@
 #ifndef DYNAMIC_FACT_TABLE_THRESHOLD	/* set to 0 for testing */
 #define DYNAMIC_FACT_TABLE_THRESHOLD 1000 /* default for the Prolog flag */
 #endif
+#ifndef FACT_TABLE_MERGE_THRESHOLD	/* set to 0 for testing */
+#define FACT_TABLE_MERGE_THRESHOLD 10000 /* default for the Prolog flag */
+#endif
 #ifndef QLF_MAP_THRESHOLD		/* set to 0 for testing */
 #define QLF_MAP_THRESHOLD (1024*1024)	/* default for the Prolog flag */
 #endif
@@ -123,6 +126,10 @@ struct PL_global_data
     size_t	dynamic_threshold;	/* dynamic_fact_table_threshold */
     TablePP	tables;			/* hidden predicate --> predicate */
     TablePP	rows;			/* Clause --> fact_row */
+    size_t	merge_threshold;	/* fact_table_merge_threshold */
+    struct fact_table *merged;		/* tables whose clauses are in use */
+    unsigned int merge_disabled;	/* see disableMergeFacts() */
+    unsigned int merge_epoch;
   } facts;
 
   struct				/* see pl-qlf.c */

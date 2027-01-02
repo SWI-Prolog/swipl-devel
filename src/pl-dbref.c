@@ -197,11 +197,18 @@ atom_t
 lookup_clref(Clause clause)
 { GET_LD
   bool new;
+  atom_t a;
 
   DEBUG(CHK_SECURE, assert(!onStackArea(local, clause)));
   DEBUG(0, assert(isoff(clause, CL_SEGMENT))); /* see unifyFactRef() */
 
-  return lookupBlob((const char*)clause, sizeof(*clause), &clause_blob, &new);
+  a = lookupBlob((const char*)clause, sizeof(*clause), &clause_blob, &new);
+  if ( new )
+    MEMORY_BARRIER();			/* see startMergeFacts() */
+  if ( unlikely(ison(clause, CL_MERGED)) )
+    referenceFactRow(clause);
+
+  return a;
 }
 
 

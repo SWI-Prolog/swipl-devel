@@ -1864,6 +1864,19 @@ operation that needs the real clauses, such as setting a breakpoint,
 transparently converts the table to clauses.  The flag is used when \emph{creating}
 the file.  The value 0 uses a table whenever possible.  Default is 8.
 
+    \prologflagitem{fact_table_merge_threshold}{integer}{rw}
+If a dynamic predicate has at least this number of adjacent clauses that are
+facts with atomic arguments, clause garbage collection may replace these
+clauses by a table with typed columns.  See also
+\prologflag{dynamic_fact_table_threshold}.  This reduces the memory usage
+and does not change the semantics.  Later clauses are added to the table if
+there are enough of them compared to the size of the table.  Thread-local
+predicates, tabled and incremental predicates and predicates with event
+hooks (see prolog_listen/2) are not merged.  A table does not reference the
+atoms that appear in it, which may thus be reclaimed by atom garbage
+collection and are created again when needed.  The value 0 merges whenever
+possible.  Default is 10,000.
+
     \prologflagitem{file_name_case_handling}{atom}{r}
 This flag defines how Prolog handles the case of file names. The flag is
 used for case normalization and to determine whether two names refer to

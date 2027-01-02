@@ -1202,6 +1202,8 @@ with one operation, it turns out to be faster as well.
 #define P_QLF_PENDING		FLAG64(50) /* See loadPendingClauses() */
 #define P_FACTS			FLAG64(51) /* Hidden predicate of a fact table */
 #define P_SEGMENTS		FLAG64(52) /* Has CL_SEGMENT clauses */
+#define P_MERGE			FLAG64(53) /* Clause GC must merge facts */
+#define P_MERGING		FLAG64(54) /* Clause GC is merging facts */
 
 /* Flags on clauses (unsigned int) */
 
@@ -1221,6 +1223,7 @@ with one operation, it turns out to be faster as well.
 #define CL_DEF_REF		(0x1000) /* Counted in predicate->clause_refs */
 #define CL_SEGMENT		(0x2000) /* Is a fact table, see pl-facts.c */
 #define CL_ROW			(0x4000) /* Row of a CL_SEGMENT clause */
+#define CL_MERGED		(0x8000) /* Merged into a CL_SEGMENT clause */
 #define CL_ARGS_REUSED		(0xffff0000) /* Argument slots holding variables */
 #define CL_ARGS_REUSED_SHIFT	16	 /* see reusedArgsClause() */
 #define MAX_REUSED_ARGS		16
@@ -1747,7 +1750,10 @@ struct clause
   unsigned int		references;	/* # ClauseRef pointing at me */
   unsigned int		tr_erased_no;	/* # transactions that erased me */
   clsize_t		code_size;	/* size of ->codes */
-  clsize_t		shared_base;	/* First shared slot (CL_SHARED_SLOTS) */
+  union
+  { clsize_t		shared_base;	/* First shared slot (CL_SHARED_SLOTS) */
+    clsize_t		merged_row;	/* CL_MERGED: row of the table */
+  };
   code			codes[];	/* VM codes of clause */
 };
 
@@ -1788,6 +1794,8 @@ typedef struct clause_list
   unsigned int	number_of_clauses;	/* number of associated clauses */
   size_t	erased_clauses;		/* number of erased clauses in set */
   size_t	erased_rows;		/* idem, for rows of CL_SEGMENT */
+  size_t	merge_at;		/* #clauses for considerMergeClauses() */
+  size_t	rows_retracted;		/* see isVolatileDefinition() */
   unsigned int	number_of_rules;	/* number of real rules */
   unsigned	unindexed : 1;		/* no index possible */
   unsigned	fixed_indexes : 1;	/* Do not search for alternatives */

@@ -41,7 +41,7 @@
 typedef struct fact_builder *FactBuilder;
 typedef struct fact_table   *FactTable;
 
-FactBuilder	newFactBuilder(size_t arity);
+FactBuilder	newFactBuilder(size_t arity, bool handles);
 void		freeFactBuilder(FactBuilder fb);
 bool		addFact(FactBuilder fb, Clause clause);
 size_t		factBuilderRows(const FactBuilder fb);
@@ -49,6 +49,7 @@ void		factImage(FactBuilder fb, Buffer b);
 void		addFactIndex(Definition def, Buffer b);
 
 FactTable	openFactTable(Definition def, char *data, size_t size,
+			      bool handles,
 			      void (*release)(void*), void *closure);
 void		freeFactTable(void *table);
 void		initFacts(void);
@@ -59,6 +60,19 @@ size_t		factImageSize(const FactTable ft);
 Clause		newSegmentClause(FactTable ft);
 void		linger_segment(Definition def, ClauseRef cref);
 void		relinkRetiredClauses(Definition def, ClauseRef cref);
+bool		addSegmentRows(FactBuilder fb, Clause segment);
+size_t		factTableDeadRows(const FactTable ft);
+Clause		startMergeFacts(Definition def, FactBuilder fb,
+				Clause *clauses, size_t count, gen_t created);
+size_t		finishMergeFacts(Definition def, ClauseRef cref,
+				 ClauseRef first, ClauseRef last,
+				 void (*link)(Definition def, ClauseRef cref,
+					      ClauseRef first, ClauseRef last),
+				 size_t memory, size_t *erased_memory);
+void		cancelMergeFacts(Clause segment);
+void		referenceFactRow(Clause clause);
+void		disableMergeFacts(Definition def);
+void		enableMergeFacts(void);
 int64_t		factTableLine(const FactTable ft, size_t row);
 bool		factClause(FactTable ft, size_t row, Buffer b);
 void		setFactTableSource(FactTable ft, gen_t generation,
@@ -91,7 +105,7 @@ Clause		factTableSegment(FactTable ft);
 bool		segmentReplaced(FactTable ft);
 Clause		updateFactRow(FactTable ft, size_t row);
 void		touchFactRow(Clause clause);
-void		erasedFactRow(Definition def, Clause clause);
+bool		erasedFactRow(Definition def, Clause clause);
 void		eraseFactRows(Definition def, FactTable ft, gen_t gen);
 void		unlinkFactRows(Definition def, FactTable ft);
 size_t		cleanFactRows(Definition def, FactTable ft,

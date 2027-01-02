@@ -374,37 +374,41 @@ the segment instead, if nobody needs to know about the individual clauses
 
 ##### Merging
 
-Clause GC merges, normally in the `gc` thread:
+*Done*.  Clause GC merges, normally in the `gc` thread:
 
-  1. Find a run of at least *N* adjacent clauses that fit a table.  The
-     clauses must be committed, not erased, not be involved in the retract
-     of a running transaction, have no clause reference and come from the
-     same file, if any.
+  1. Find a run of adjacent clauses and segments.  The clauses must fit a
+     table, be older than any running goal or transaction and not be erased.
+     Do nothing if more than 1/4 of them have a clause reference.
   2. Create the table.  This does not need locks: clauses do not change.
-  3. Lock the predicate and the generation, check that none of the clauses
-     changed, insert the segment after the run using the next generation
-     *M* as `created` and set `erased` of the clauses to *M*.
+     Rows of old segments that are dead are not copied.
+  3. Lock the predicate and replace the run by the new segment in one step.
 
-A goal that started before *M* sees the clauses and a goal that starts
-later sees the segment: this is the same as for any update.  Clause GC
-removes the old clauses when no goal or transaction needs them.  The merge
-must not change the `last_modified_generation` of the predicate.
+This is not an update: there is no new generation and
+`last_modified_generation` does not change.  Goals that are running continue
+in the old clauses and segments, which are freed by clause GC when these goals
+are done.
 
-Also merge adjacent segments of similar size, such that their number is
-logarithmic in the number of facts, and rewrite a segment if more than half
-of its rows are dead.
+A merge starts if there are at least `fact_table_merge_threshold` (10,000)
+clauses in the run that are not in a table, and at least half the number of rows
+of the segments in the run.  So, each fact is copied a few times at most.  A
+segment is also rewritten if more than half of its rows are dead.
 
-The difficult case is a goal or transaction that started before *M* and
-retracts one of the old clauses, which is already marked as erased by the
-merge.  Such a clause has a flag (`CL_MERGED`) and retracting it must be
-redirected to the row.  For this, the segment has a table from old clauses
-to rows, which is dropped together with the old clauses.  This applies to:
+`assertz/1` asks for clause GC if there are enough clauses.  If clauses cannot
+be merged, it asks again after their number doubled.
 
-  - `retract/1` that is retried after the merge.
-  - A transaction that started before the merge, both when it retracts the
-    clause and when it commits a retract.  Two transactions that retract the
-    same fact, one before and one after the merge, must conflict as they do
-    now.
+The difficult case is a goal or transaction that retracts one of the old
+clauses, e.g., `retract/1` that is retried after the merge or a transaction
+that started before it.  Old clauses have the flag `CL_MERGED` and know their
+row.  Who wants to erase or reference such a clause first makes it the clause
+of the row (`CL_ROW`).  So, there is only one clause for a fact, the clause
+reference remains valid, and two transactions that retract the same fact
+conflict as they do for normal clauses.  Similarly, a row of an old segment is
+redirected to its row in the new segment (`movedRow()`).
+
+Changes that happen while creating the table (step 2) are found in step 3: the
+clauses that were erased or referenced become row clauses.  Adding a clause
+inside the run or removing clauses cancels the merge.  Operations that need the
+real clauses disable merging (`disableMergeFacts()`).
 
 ##### Consequences
 
@@ -412,11 +416,14 @@ to rows, which is dropped together with the old clauses.  This applies to:
     that asserts 10M facts temporarily needs the clauses (144 bytes for
     `d(Int,Atom,Int)`) of what is not yet merged.
   - Predicates that change all the time, such as queues and counters, should
-    not be merged.  They typically do not reach *N*.  Otherwise, only merge
-    clauses that already survived a clause GC.
-  - A clause reference, e.g., from `assertz/2`, prevents merging the clause.
-    A program that keeps all references does not use tables.  It could
-    be supported later by using the clause as the clause of the row.
+    not be merged.  They typically do not reach *N*.  In addition, we count
+    the rows that are retracted one by one.  Clauses are only merged if there
+    are at least four times as many.
+  - A program that keeps the references of many clauses, e.g., from
+    `assertz/2`, does not use tables.
+  - A table that was created by merging refers to atoms by their handle, as
+    clauses do.  Using the text, as we do in files, saved no memory: the
+    atoms are needed as soon as the facts are used.
   - Code that walks the clause list must handle a segment: `clause/2`,
     `nth_clause/3`, `retract/1`, counting, indexing, saving, destroying and
     checking.  The fallback is, as for static code, to convert the table to
@@ -449,8 +456,9 @@ If that matters, it can be added later as bulk loading.
     (`expandSegments()`).
   - **7a-2** *Done*.  `clause/2`, `nth_clause/3`, retract and erase on rows,
     including in transactions.  Does not convert the table.
-  - **7b** Merging clauses into segments.
-  - **7c** Merging segments, dead rows and `retractall/1`.
+  - **7b** *Done*.  Merging clauses and segments into a new segment, without
+    the dead rows.  Without merging segments, 1M facts ended in 8 tables and
+    calls were 8 times slower than using clauses.
   - Possibly: use the same representation for static predicates, replacing
     the hidden predicate.  Then multifile predicates can use tables as well.
 
@@ -461,9 +469,8 @@ is no hidden predicate as for static code.
 Replacing a segment by clauses is not an update.  The clauses get the
 generations of the segment and replace it in the list in one step.  Goals
 that are running the segment continue in the table and find the next clause
-through the old segment, which is freed when they are done.  Merging clauses
-can do the same if all clauses are older than any running goal or
-transaction.  This avoids the generation *M* above.
+through the old segment, which is freed when they are done.  Merging does the
+same.
 
 We do not create a segment when loading in a transaction, reloading a file,
 or if the predicate is multifile, tabled (incremental) or has event hooks.
@@ -488,6 +495,20 @@ Results for 1M facts `d(Int,Atom,Int)`.  Times include 32 ns for the loop:
 | Same, 300,000 rows retracted | 122 ns | 190 ns |
 | `retractall/1`, all rows | 30 ms | 200 ms |
 | Private memory, 300,000 rows retracted | 36 Mb | 176 Mb |
+
+Results for asserting 1M facts `d(Int,Atom,Int)` with and without merging (best
+of 3).  With merging, about 20% of the facts are still clauses at the end:
+
+| | Merge | No merge |
+|---|---|---|
+| `assertz/1`, 1M | 0.61 s | 0.61 s |
+| Size of the predicate | 34-39 Mb | 144 Mb |
+| Resident memory of the process | 82-85 Mb | 175 Mb |
+| Enumerate | 36 ms | 61 ms |
+| First call on first argument | 44 ms | 135 ms |
+| 1M calls on first argument | 0.23 s | 0.16 s |
+| 100,000 times `retract/1` on first argument | 90 ms | 39 ms |
+| `retractall/1`, all rows | 27 ms | 176 ms |
 
 Private memory excludes the .qlf file (18 Mb), which is mapped.
 

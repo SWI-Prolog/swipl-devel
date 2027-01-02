@@ -85,6 +85,12 @@ the frame to FactTable.predicate, which is a non-deterministic foreign
 predicate with the same name.  So, all code that deals with frames and
 choice points handles this as a foreign predicate.
 
+Tables that clause GC creates by merging clauses are never saved.  They use
+`handles`: the cells for atoms hold the index of the atom (indexAtom())
+instead of an index in the dictionary.  Such a table has a reference to the
+atom for each cell.  This avoids creating the text, finding the atom for it
+and finding the cell value for an atom.  See registerCellAtoms().
+
 The context for backtracking is the next row that matches.  As rows are
 always returned in order, this is independent from the index we use.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
@@ -238,19 +244,26 @@ typedef struct build_column
   tmp_buffer valid;			/* char */
 } build_column;
 
+#define BUILDER_ATOMS 1024		/* power of 2 */
+
 struct fact_builder
 { size_t       arity;
   size_t       rows;
+  bool	       handles;			/* atoms are handles */
   tmp_buffer   lines;			/* int64_t */
   tmp_buffer   text;			/* dictionary text */
   tmp_buffer   offsets;			/* uint32_t: start of the texts */
   uint32_t    *hash;			/* hash table for the dictionary */
   size_t       buckets;
+  struct
+  { atom_t     atom;
+    int64_t    text;
+  } atoms[BUILDER_ATOMS];		/* cache: index for recent atoms */
   build_column columns[];
 };
 
 FactBuilder
-newFactBuilder(size_t arity)
+newFactBuilder(size_t arity, bool handles)
 { FactBuilder fb;
 
 #ifdef WORDS_BIGENDIAN
@@ -260,6 +273,7 @@ newFactBuilder(size_t arity)
        !(fb = calloc(1, sizeof(*fb)+arity*sizeof(build_column))) )
     return NULL;
   fb->arity = arity;
+  fb->handles = handles;
   initBuffer(&fb->lines);
   initBuffer(&fb->text);
   initBuffer(&fb->offsets);
@@ -377,8 +391,18 @@ factArgument(FactBuilder fb, Code PC, fact_value *v)
     { atom_t a = code2word(*PC++);
       atom_t a2 = 0;
 
+      size_t k = indexAtom(a)&(BUILDER_ATOMS-1);
+
+      v->type = FV_ATOM;
+      if ( fb->handles )
+      { v->value = (int64_t)indexAtom(a);
+	return PC;
+      }
+      if ( fb->atoms[k].atom == a )
+      { v->value = fb->atoms[k].text;
+	return PC;
+      }
       initBuffer(&text);
-      v->type  = FV_ATOM;
       v->value = -1;
       if ( atomUTF8(a, (Buffer)&text) )
       { size_t len = entriesBuffer(&text, char);
@@ -391,7 +415,11 @@ factArgument(FactBuilder fb, Code PC, fact_value *v)
 	  PL_unregister_atom(a2);
       }
       discardBuffer(&text);
-      return v->value >= 0 ? PC : NULL;
+      if ( v->value < 0 )
+	return NULL;
+      fb->atoms[k].atom = a;
+      fb->atoms[k].text = v->value;
+      return PC;
     }
     case H_STRING:
     { word m;
@@ -502,6 +530,33 @@ swapNull(build_column *c)
   c->constant = constant;
 }
 
+static bool
+addRowValues(FactBuilder fb, const fact_value *row, int64_t line)
+{ if ( fb->rows >= FACTS_MAX_ROWS )
+    return false;
+
+  for(size_t i=0; i<fb->arity; i++)
+  { if ( !fitsColumn(&fb->columns[i], &row[i]) )
+      return false;
+  }
+  for(size_t i=0; i<fb->arity; i++)
+  { build_column *c = &fb->columns[i];
+
+    if ( c->same && c->has_cells && c->null == FN_NONE &&
+	 row[i].type != FV_NONE && row[i].type != FV_NIL &&
+	 row[i].type != c->type )
+      cellsToNull(c);
+    else if ( row[i].type != c->type &&
+	      !sameValue(&row[i], &c->constant) && canSwapNull(c, &row[i]) )
+      swapNull(c);
+    addCell(c, &row[i]);
+  }
+  addBuffer(&fb->lines, line, int64_t);
+  fb->rows++;
+
+  return true;
+}
+
 /* Add a clause to the table.  Returns false without changes to the rows if
    this clause does not fit. */
 
@@ -513,8 +568,7 @@ addFact(FactBuilder fb, Clause clause)
   if ( isoff(clause, UNIT_CLAUSE) ||
        ison(clause, SSU_COMMIT_CLAUSE|SSU_CHOICE_CLAUSE|CL_HEAD_TERMS|
 		    CL_SHARED_SLOTS) ||
-       clause->prolog_vars != fb->arity || clause->variables != fb->arity ||
-       fb->rows >= FACTS_MAX_ROWS )
+       clause->prolog_vars != fb->arity || clause->variables != fb->arity )
     return false;
 
   for(size_t i=0; i<fb->arity; )
@@ -546,26 +600,7 @@ addFact(FactBuilder fb, Clause clause)
   if ( decode(*PC) != I_EXITFACT )
     return false;
 
-  for(size_t i=0; i<fb->arity; i++)
-  { if ( !fitsColumn(&fb->columns[i], &row[i]) )
-      return false;
-  }
-  for(size_t i=0; i<fb->arity; i++)
-  { build_column *c = &fb->columns[i];
-
-    if ( c->same && c->has_cells && c->null == FN_NONE &&
-	 row[i].type != FV_NONE && row[i].type != FV_NIL &&
-	 row[i].type != c->type )
-      cellsToNull(c);
-    else if ( row[i].type != c->type &&
-	      !sameValue(&row[i], &c->constant) && canSwapNull(c, &row[i]) )
-      swapNull(c);
-    addCell(c, &row[i]);
-  }
-  addBuffer(&fb->lines, (int64_t)clause->line_no, int64_t);
-  fb->rows++;
-
-  return true;
+  return addRowValues(fb, row, clause->line_no);
 }
 
 static int
@@ -733,6 +768,7 @@ typedef struct fact_row
 
 typedef enum
 { FTS_ACTIVE = 0,
+  FTS_MERGING,				/* Not yet in the clause list */
   FTS_CONVERTED,			/* The predicate has clauses */
   FTS_DROPPED				/* The predicate lost the facts */
 } fact_table_state;
@@ -746,6 +782,7 @@ struct fact_table
   size_t	 size;			/* size of the image */
   size_t	 rows;
   size_t	 arity;
+  bool		 handles;		/* atom cells are handles */
   size_t	 texts;			/* size of the dictionary */
   const uint32_t *offsets;		/* of the texts */
   const char	*text;
@@ -767,6 +804,13 @@ struct fact_table
   uint32_t	*touched;		/* rows that may be erased */
   size_t	 erased_rows;		/* erased, not yet cleaned */
   Clause	*clauses;		/* converted rows */
+  Clause	*merged;		/* clauses this was created from */
+  FactTable	 next_merged;		/* GD->facts.merged */
+  size_t	 dead_rows;		/* rows that no goal can see */
+  size_t	 first_row;		/* all rows before this one are dead */
+  FactTable	 moved;			/* rows were moved to this table */
+  size_t	 moved_base;		/* row of our first row in `moved` */
+  uint32_t	*moved_rows;		/* idem, for each row if some are dead */
   fact_plan	*plans;
   const fact_plan *plan[PLAN_SLOTS];	/* by planSlot(), set once */
   uint32_t	*atom_hash;		/* find atom: index+1 or 0 */
@@ -806,6 +850,7 @@ inImage(size_t size, uint64_t offset, uint64_t count, uint64_t width)
 static bool
 validText(const FactTable ft, fact_type type, int64_t value)
 { return ( (type != FV_ATOM && type != FV_STRING) ||
+	   (type == FV_ATOM && ft->handles) ||
 	   (value >= 0 && (size_t)value < ft->texts) );
 }
 
@@ -861,10 +906,11 @@ openFactIndexes(FactTable ft, char *data, size_t size)
 
 /* Create a table for `def` from its image.  If successful, the table
    becomes the owner of `data`: it calls `release` on `closure` if it no
-   longer needs the data.  Returns NULL if the image is invalid. */
+   longer needs the data.  Returns NULL if the image is invalid.  `handles`
+   must be that of the builder that created the image. */
 
 FactTable
-openFactTable(Definition def, char *data, size_t size,
+openFactTable(Definition def, char *data, size_t size, bool handles,
 	      void (*release)(void*), void *closure)
 { const uint64_t *h = (const uint64_t*)data;
   size_t arity = def->functor->arity;
@@ -882,6 +928,7 @@ openFactTable(Definition def, char *data, size_t size,
 
   ft->rows	 = (size_t)h[FH_ROWS];
   ft->arity	 = arity;
+  ft->handles	 = handles;
   ft->texts	 = (size_t)h[FH_DICT_COUNT];
   ft->offsets	 = (const uint32_t*)(data+h[FH_DICT_OFFSETS]);
   ft->text	 = data+h[FH_DICT_TEXT];
@@ -1000,15 +1047,54 @@ hasDroppedFactTable(Definition def)
   return false;
 }
 
+/* Add or remove the references from the cells of a table with handles.  We
+   use one reference for subsequent rows with the same atom. */
+
+static void
+referenceCellAtoms(FactTable ft, void (*action)(atom_t a))
+{ for(size_t i=0; i<ft->arity; i++)
+  { const fact_column *c = &ft->columns[i];
+
+    if ( c->null == FN_CONST && c->constant.type == FV_ATOM )
+      (*action)(MK_ATOM(c->constant.value));
+    if ( c->type == FV_ATOM )
+    { int64_t last = -1;
+
+      for(size_t row=0; row<ft->rows; row++)
+      { int64_t v;
+
+	if ( !isNullCell(c, row) &&
+	     (v=getCell(c->data, c->width, row)) != last )
+	{ (*action)(MK_ATOM(v));
+	  last = v;
+	}
+      }
+    }
+  }
+}
+
+static void
+registerCellAtoms(FactTable ft)
+{ referenceCellAtoms(ft, PL_register_atom);
+}
+
+static void
+unregisterCellAtoms(FactTable ft)
+{ referenceCellAtoms(ft, PL_unregister_atom);
+}
+
 void
 freeFactTable(void *ptr)
 { FactTable ft = ptr;
 
   dropFactRows(ft);
+  if ( ft->handles )
+    unregisterCellAtoms(ft);
   if ( ft->row_clauses )
     destroyHTablePP(ft->row_clauses);
   free(ft->clauses);
   free(ft->touched);
+  free(ft->moved_rows);
   if ( GD->facts.tables )
     deleteHTablePP(GD->facts.tables, &ft->predicate);
   for(size_t i=0; i<ft->texts; i++)
@@ -1064,12 +1150,14 @@ factTableSize(FactTable ft)
   return size;
 }
 
-/* Get the atom for a text.  The table keeps a reference to this atom */
+/* Get the atom for a cell.  The table keeps a reference to this atom */
 
 static atom_t
 factAtom(FactTable ft, int64_t i)
 { atom_t a;
 
+  if ( ft->handles )
+    return MK_ATOM(i);
   if ( (size_t)i >= ft->texts )
     return 0;
   if ( !(a = LOAD_SEQ_CST(ft->atoms[i])) )
@@ -1153,6 +1241,8 @@ static inline int64_t
 findAtom(const FactTable ft, atom_t a)
 { const uint32_t *hash;
 
+  if ( ft->handles )
+    return (int64_t)indexAtom(a);
   if ( LOAD_SEQ_CST(ft->text_hash) && (hash=ft->atom_hash) )
   { uint32_t i;
 
@@ -1358,6 +1448,8 @@ rowKey(size_t row)
 { return (void*)(uintptr_t)(row+1);
 }
 
+static void	forgetMergedClauses(FactTable ft);
+
 /* The functions below must be called holding L_FACTS */
 
 static fact_row *
@@ -1437,8 +1529,59 @@ look at the clause.
     to the clauses for goals that are still using the segment.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
+/* A new clause for a row of a segment that has been erased is erased */
+
+static void
+eraseNewRow(FactTable ft, Clause clause)
+{ if ( ft->segment && ison(ft->segment, CL_ERASED) )
+  { clause->generation.erased = ft->segment->generation.erased;
+    set(clause, CL_ERASED);
+    accountErasedRow(clause);
+    ft->erased_rows++;			/* see eraseFactRows() */
+    ft->owner->impl.clauses.erased_rows++;
+  }
+}
+
+/* The clause was merged into a table, but old goals may still use it.  If
+   the clause is needed to represent the row, we add it to the table.  See
+   "Merging clauses" below.  The caller holds L_FACTS. */
+
+static void
+addMergedRow(Clause clause)
+{ if ( ison(clause, CL_MERGED) )
+  { FactTable ft;
+    size_t row = clause->merged_row;
+
+    for(ft=GD->facts.merged; ft; ft = ft->next_merged)
+    { if ( ft->owner == clause->predicate &&
+	   row < ft->rows && ft->merged[row] == clause )
+	break;
+    }
+    assert(ft);
+    if ( isoff(clause, CL_DEF_REF) )
+      referenceDefinition(clause);
+    if ( isoff(clause, CL_ERASED) )
+      eraseNewRow(ft, clause);
+    addRow(ft, row, clause);
+    clear(clause, CL_MERGED);		/* after setting CL_ROW */
+  }
+}
+
 #define rowWord(row) ((row)/32)
 #define rowBit(row)  ((uint32_t)1<<((row)%32))
+
+/* If the table was merged into another one, get the current table and row */
+
+static void
+movedRow(FactTable *ftp, size_t *rowp)
+{ FactTable ft = *ftp;
+
+  while( unlikely(ft->moved != NULL) )
+  { *rowp = ft->moved_rows ? ft->moved_rows[*rowp] : ft->moved_base + *rowp;
+    ft = ft->moved;
+  }
+  *ftp = ft;
+}
 
 /* Find the clause for a row, creating it using `new` if this is not NULL.
    In that case `new` is set to NULL.  The caller holds L_FACTS. */
@@ -1452,17 +1595,16 @@ findRowClause(FactTable ft, size_t row, Clause *new)
     return r->clause;
   if ( ft->clauses && ft->clauses[row] )
     return ft->clauses[row];
+  if ( ft->merged && ft->merged[row] && ison(ft->merged[row], CL_MERGED) )
+  { clause = ft->merged[row];
+    addMergedRow(clause);
+    return clause;
+  }
   if ( (clause=*new) )
   { *new = NULL;
     referenceDefinition(clause);
     if ( ft->state != FTS_DROPPED )
-    { if ( ft->segment && ison(ft->segment, CL_ERASED) )
-      { clause->generation.erased = ft->segment->generation.erased;
-	set(clause, CL_ERASED);
-	accountErasedRow(clause);
-	ft->erased_rows++;		/* see eraseFactRows() */
-	ft->owner->impl.clauses.erased_rows++;
-      }
+    { eraseNewRow(ft, clause);
       addRow(ft, row, clause);
     }
   }
@@ -1493,6 +1635,7 @@ updateFactRow(FactTable ft, size_t row)
 
   for(;;)
   { PL_LOCK(L_FACTS);
+    movedRow(&ft, &row);
     if ( (clause=findRowClause(ft, row, &new)) && findRow(ft, row) )
       touchRow(ft, row);		/* else in the clause list */
     PL_UNLOCK(L_FACTS);
@@ -1507,13 +1650,14 @@ updateFactRow(FactTable ft, size_t row)
   return clause;
 }
 
-/* Called before erasing a clause that has CL_ROW */
+/* Called before erasing a clause that has CL_ROW or CL_MERGED */
 
 void
 touchFactRow(Clause clause)
 { fact_row *r;
 
   PL_LOCK(L_FACTS);
+  addMergedRow(clause);
   if ( (r=lookupHTablePP(GD->facts.rows, clause)) )
     touchRow(r->table, r->row);
   PL_UNLOCK(L_FACTS);
@@ -1524,12 +1668,31 @@ static bool
 checkRow(DECL_LD const FactTable ft, size_t row, gen_t gen)
 { fact_row *r = findRow(ft, row);
 
-  return r && visibleClause(r->clause, gen);
+  if ( !r )				/* dead */
+    return false;
+  if ( visibleClause(r->clause, gen) )
+    return true;
+  LD->clauses.erased_skipped++;		/* see considerClauseGC() */
+  return false;
 }
 
 static inline bool
 isTouched(const uint32_t *touched, size_t row)
 { return (touched[rowWord(row)] & rowBit(row)) != 0;
+}
+
+/* True if no goal can see a row that is touched.  Once dead, a row remains
+   dead. */
+
+static bool
+isDeadRow(FactTable ft, size_t row)
+{ bool dead;
+
+  PL_LOCK(L_FACTS);
+  dead = !findRow(ft, row);
+  PL_UNLOCK(L_FACTS);
+
+  return dead;
 }
 
 #define visibleRow(ft, row, gen) LDFUNC(visibleRow, ft, row, gen)
@@ -1582,27 +1745,34 @@ factTableSegment(FactTable ft)
 { return ft->segment;
 }
 
-/* True if the segment was replaced by clauses.  Caller holds the lock on
-   the definition. */
+/* True if the segment was replaced by clauses or merged into another
+   segment.  Caller holds the lock on the definition. */
 
 bool
 segmentReplaced(FactTable ft)
-{ return ft->state == FTS_CONVERTED;
+{ return ft->state == FTS_CONVERTED || ft->moved;
 }
 
 /* `clause` has been erased.  The caller holds the lock on def and has done
-   the accounting for the erased clause. */
+   the accounting for the erased clause.  Returns false if the clause is
+   still in the clause list, see startMergeFacts(). */
 
-void
+bool
 erasedFactRow(Definition def, Clause clause)
 { fact_row *r;
+  bool row;
 
   PL_LOCK(L_FACTS);
   r = lookupHTablePP(GD->facts.rows, clause);
   assert(r);				/* as clause has CL_ROW */
-  r->table->erased_rows++;
-  def->impl.clauses.erased_rows++;
+  if ( (row=(r->table->state != FTS_MERGING)) )
+  { r->table->erased_rows++;
+    def->impl.clauses.erased_rows++;
+    def->impl.clauses.rows_retracted++;
+  }
   PL_UNLOCK(L_FACTS);
+
+  return row;
 }
 
 /* The segment has been erased at `gen`.  Do the same for the rows that
@@ -1680,6 +1850,7 @@ cleanFactRows(Definition def, FactTable ft,
     if ( ison(r->clause, CL_ROW) )	/* not added to the clause list */
     { PL_LOCK(L_FACTS);
       deleteRow(r);
+      ft->dead_rows++;
       ft->erased_rows--;
       def->impl.clauses.erased_rows--;
       PL_UNLOCK(L_FACTS);
@@ -1689,6 +1860,16 @@ cleanFactRows(Definition def, FactTable ft,
     UNLOCKDEF(def);
   }
   discardBuffer(&rows);
+
+  if ( removed && ft->touched )	/* queues: avoid skipping dead rows */
+  { size_t row = ft->first_row;
+
+    PL_LOCK(L_FACTS);			/* see isDeadRow() */
+    while( row < ft->rows && isTouched(ft->touched, row) && !findRow(ft, row) )
+      row++;
+    PL_UNLOCK(L_FACTS);
+    ft->first_row = row;
+  }
 
   return removed;
 }
@@ -1711,6 +1892,13 @@ adoptFactRows(Definition def, FactTable ft, Clause *clauses, ClauseRef *crefs,
 
   memset(stats, 0, sizeof(*stats));
   PL_LOCK(L_FACTS);
+  if ( ft->merged )			/* use the original clauses */
+  { for(size_t row=0; row<ft->rows; row++)
+    { if ( ft->merged[row] )
+	addMergedRow(ft->merged[row]);
+    }
+    forgetMergedClauses(ft);
+  }
   if ( ft->row_clauses )
   { FOR_TABLE(ft->row_clauses, n, v)
     { fact_row *r = val2ptr(v);
@@ -1787,6 +1975,7 @@ factRowRef(FactTable ft, size_t row)
 
   for(;;)
   { PL_LOCK(L_FACTS);
+    movedRow(&ft, &row);
     dropped = new && ft->state == FTS_DROPPED;
     if ( (clause=findRowClause(ft, row, &new)) )
       break;
@@ -1825,6 +2014,7 @@ unifyFactRef(DECL_LD FactTable ft, size_t row, term_t t)
 int
 releaseFactRow(Clause clause)
 { fact_row *r;
+  bool merged = false;
 
   if ( !GD->facts.rows || !lookupHTablePP(GD->facts.rows, clause) )
     return 0;
@@ -1833,16 +2023,29 @@ releaseFactRow(Clause clause)
   if ( (r=lookupHTablePP(GD->facts.rows, clause)) )
   { if ( ison(clause, CL_ERASED) ||
 	 (r->table->touched && isTouched(r->table->touched, r->row)) )
-      r = NULL;				/* need it for the generations */
-    else
+    { r = NULL;				/* need it for the generations */
+    } else
+    { FactTable ft = r->table;
+
       deleteRow(r);
+      if ( ft->merged && ft->merged[r->row] == clause )
+      { clear(clause, DBREF_CLAUSE);	/* an old goal may use it */
+	set(clause, CL_MERGED);
+	clear(clause, CL_ROW);
+	release_clause(clause);		/* see addRow() */
+	merged = true;
+      }
+    }
   }
   PL_UNLOCK(L_FACTS);
   if ( !r )				/* converted, dropped or updated */
     return 0;
   freeHeap(r, sizeof(*r));
-  clear(clause, DBREF_CLAUSE);
-  freeClause(clause);
+  if ( !merged )
+  { clear(clause, DBREF_CLAUSE);
+    accountErasedRow(clause);		/* undone by release_clause() */
+    release_clause(clause);		/* see moveFactRows() */
+  }
 
   return 1;
 }
@@ -1856,7 +2059,8 @@ factClauseRow(Clause clause, size_t *row)
   fact_row *r;
 
   PL_LOCK(L_FACTS);
-  if ( (r=lookupHTablePP(GD->facts.rows, clause)) )
+  if ( (r=lookupHTablePP(GD->facts.rows, clause)) &&
+       r->table->state != FTS_MERGING )
   { *row = r->row;
     ft = r->table;
   }
@@ -1945,7 +2149,8 @@ dropFactRows(FactTable ft)
     { fact_row *r = val2ptr(v);
 
       deleteHTablePP(ft->row_clauses, rowKey(r->row));
-      if ( ison(r->clause, CL_ROW) )	/* else see adoptFactRows() */
+      if ( ison(r->clause, CL_ROW) &&	/* else see adoptFactRows() */
+	   !ft->moved )
 	deleteHTablePP(GD->facts.rows, r->clause);
       r->next = rows;
       rows = r;
@@ -1961,7 +2166,7 @@ dropFactRows(FactTable ft)
   { Clause clause = r->clause;
 
     next = r->next;
-    if ( ison(clause, CL_ROW) )
+    if ( ison(clause, CL_ROW) && !ft->moved )
     { clear(clause, CL_ROW);
       if ( isoff(clause, CL_ERASED) )
       { clause->generation.erased = global_generation();
@@ -2311,7 +2516,7 @@ addFactIndex(Definition def, Buffer b)
 
   if ( ((uint64_t*)baseBuffer(b, char))[FH_ROWS] < FACTS_STORE_INDEX ||
        !(ft=openFactTable(def, baseBuffer(b, char), entriesBuffer(b, char),
-			  NULL, NULL)) )
+			  false, NULL, NULL)) )
     return;
   for(size_t i=0; i<ft->arity && !ix; i++)
     ix = findFactIndex(ft, (uint64_t)1<<i);
@@ -2573,7 +2778,7 @@ nextRowAfter(const FactTable ft, const fact_key *keys, size_t count,
 static size_t
 firstRow(const FactTable ft, const fact_key *keys, size_t count,
 	 const fact_index *ix)
-{ uint32_t from = 0;
+{ uint32_t from = (uint32_t)ft->first_row;
 
   if ( ix )
   { uint64_t h = 0;
@@ -3357,7 +3562,36 @@ typedef struct retired_clauses
   Definition def;
   ClauseRef  first;
   ClauseRef  last;
+  Clause     segment;			/* clauses were merged into this */
+  Clause    *clauses;			/* FactTable.merged */
 } retired_clauses;
+
+/* The clauses of `r` were merged into r->segment.  Those that represent a
+   row of the table remain.  Undo finishMergeFacts() for these. */
+
+static void
+freeMergedClauses(retired_clauses *r)
+{ PL_LOCK(L_FACTS);
+  forgetMergedClauses(segmentTable(r->segment));
+  PL_UNLOCK(L_FACTS);
+
+  for(ClauseRef cref=r->first, next; cref; cref = next)
+  { Clause clause = cref->value.clause;
+
+    next = cref == r->last ? NULL : cref->next;
+    if ( ison(clause, CL_SEGMENT) )
+    { set(clause, CL_ERASED);
+    } else if ( ison(clause, CL_MERGED) )
+    { clear(clause, CL_MERGED);
+    } else
+    { ATOMIC_SUB(&GD->clauses.erased_size, clauseMemory(clause));
+      ATOMIC_DEC(&GD->clauses.erased);
+    }
+    freeClauseRef(cref);
+  }
+  free(r->clauses);
+  release_clause(r->segment);
+}
 
 static void
 freeRetiredClauses(void *ptr)
@@ -3372,21 +3606,25 @@ freeRetiredClauses(void *ptr)
   }
   UNLOCKDEF(r->def);
 
-  for(ClauseRef cref=r->first, next; cref; cref = next)
-  { next = cref == r->last ? NULL : cref->next;
-    set(cref->value.clause, CL_ERASED);
-    freeClauseRef(cref);
+  if ( r->segment )
+  { freeMergedClauses(r);
+  } else
+  { set(r->first->value.clause, CL_ERASED);
+    freeClauseRef(r->first);
   }
   freeHeap(r, sizeof(*r));
 }
 
 static void
-retireClauses(Definition def, ClauseRef first, ClauseRef last)
+retireClauses(Definition def, ClauseRef first, ClauseRef last,
+	      Clause segment, Clause *clauses)
 { retired_clauses *r = allocHeapOrHalt(sizeof(*r));
 
   r->def       = def;
   r->first     = first;
   r->last      = last;
+  r->segment   = segment;
+  r->clauses   = clauses;
   r->next      = def->retired;
   def->retired = r;
   linger_always(&def->lingering, freeRetiredClauses, r);
@@ -3407,7 +3645,343 @@ void
 linger_segment(Definition def, ClauseRef cref)
 { if ( isoff(cref->value.clause, CL_ERASED) )
     accountErasedRow(cref->value.clause);
-  retireClauses(def, cref, cref);
+  retireClauses(def, cref, cref, NULL, NULL);
+}
+
+
+		 /*******************************
+		 *	      MERGE		*
+		 *******************************/
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+Merging clauses
+
+Clause GC replaces runs of clauses by a segment, see mergeClauses() in
+pl-proc.c.  This is not an update.  Goals that started before may still use
+the old clauses and, e.g., retract them.  Such a change must also apply to
+the row of the table.  Therefore the old clauses have CL_MERGED and
+`merged_row`.  Anyone that erases or references such a clause first makes
+it the clause that represents the row, see addMergedRow().
+
+This must also work for a thread that is erasing a clause while we are
+merging, i.e., one that finds that the clause does not have CL_MERGED.
+
+  - startMergeFacts() sets CL_MERGED and then adds the clauses that have
+    been erased or are referenced as rows.
+  - retract_clause() sets generation.erased and checks CL_MERGED holding
+    L_GENERATION.  We acquire this lock in between.
+  - transaction_retract_clause() increments `tr_erased_no` before checking
+    CL_MERGED.  Likewise, lookup_clref() first sets DBREF_CLAUSE.
+
+Until finishMergeFacts(), which is called holding the lock on the
+definition, the state is FTS_MERGING and the clauses are accounted for as
+members of the clause list.
+
+A run may include segments.  The clauses for the rows of such a segment are
+moved to the new table.  Goals that use the old segment have the old row.
+If they need the clause, movedRow() finds the new table and row.
+
+If no goal can use the old clauses, freeRetiredClauses() discards them.
+- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+
+/* Add the rows of a segment to a builder that uses handles.  Dead rows are not added, which sets
+   moved_rows.  Returns false if the rows do not fit.  In that case some rows
+   may have been added. */
+
+bool
+addSegmentRows(FactBuilder fb, Clause segment)
+{ FactTable ft = segmentTable(segment);
+  const uint32_t *touched = ft->touched;
+  int64_t *texts = NULL;
+  uint32_t *moved_rows = NULL;
+  bool rc = false;
+
+  assert(fb->handles);
+  if ( (ft->texts && !(texts=malloc(ft->texts*sizeof(*texts)))) ||
+       (ft->dead_rows && !(moved_rows=calloc(ft->rows, sizeof(*moved_rows)))) )
+    goto out;
+  for(size_t i=0; i<ft->texts; i++)
+    texts[i] = -1;
+
+  ft->moved_base = fb->rows;
+  for(size_t row=0; row<ft->rows; row++)
+  { fact_value values[FACTS_MAX_ARITY];
+
+    if ( moved_rows )
+    { if ( isTouched(touched, row) && isDeadRow(ft, row) )
+	continue;
+      moved_rows[row] = (uint32_t)fb->rows;
+    }
+    for(size_t i=0; i<ft->arity; i++)
+    { const fact_column *c = &ft->columns[i];
+      fact_value *v = &values[i];
+
+      if ( !isNullCell(c, row) )
+      { v->type  = c->type;
+	v->value = getCell(c->data, c->width, row);
+      } else if ( c->null == FN_CONST )
+      { *v = c->constant;
+      } else
+      { v->type  = FV_NONE;
+	v->value = 0;
+      }
+      if ( v->type == FV_ATOM )
+      { if ( !ft->handles )
+	{ atom_t a = factAtom(ft, v->value);
+
+	  if ( !a )
+	    goto out;
+	  v->value = (int64_t)indexAtom(a);
+	}
+      } else if ( v->type == FV_STRING )
+      { int64_t *t = &texts[v->value];
+
+	if ( *t < 0 )
+	{ uint32_t o = ft->offsets[v->value];
+
+	  *t = builderText(fb, ft->text+o, ft->offsets[v->value+1]-o);
+	  if ( *t < 0 )
+	    goto out;
+	}
+	v->value = *t;
+      }
+    }
+    if ( !addRowValues(fb, values, factTableLine(ft, row)) )
+      goto out;
+  }
+  free(ft->moved_rows);
+  ft->moved_rows = moved_rows;
+  moved_rows = NULL;
+  rc = true;
+
+out:
+  free(texts);
+  free(moved_rows);
+
+  return rc;
+}
+
+size_t
+factTableDeadRows(const FactTable ft)
+{ return ft->dead_rows;
+}
+
+/* Create a segment for the clauses and segments that have been added to
+   `fb`.  The clauses have set `merged_row`.  Returns NULL if there is not
+   enough memory. */
+
+Clause
+startMergeFacts(Definition def, FactBuilder fb, Clause *clauses, size_t count,
+		gen_t created)
+{ tmp_buffer image;
+  size_t size;
+  char *data;
+  FactTable ft;
+  Clause segment;
+  Clause *merged;
+
+  initBuffer(&image);
+  factImage(fb, (Buffer)&image);
+  size = entriesBuffer(&image, char);
+  if ( (data = malloc(size)) )
+    memcpy(data, baseBuffer(&image, char), size);
+  discardBuffer(&image);
+  if ( !data || !(merged = calloc(factBuilderRows(fb), sizeof(*merged))) )
+  { free(data);
+    return NULL;
+  }
+  if ( !(ft=openFactTable(def, data, size, fb->handles, free, data)) )
+  { free(merged);
+    free(data);
+    return NULL;
+  }
+  if ( ft->handles )
+    registerCellAtoms(ft);		/* the old clauses are still there */
+  setFactTableSource(ft, created, clauses[0]->owner_no, clauses[0]->source_no);
+  segment = newSegmentClause(ft);
+  segment->generation.created = created;
+  segment->generation.erased  = GEN_MAX;
+  ft->state = FTS_MERGING;
+  for(size_t i=0; i<count; i++)
+  { if ( isoff(clauses[i], CL_SEGMENT) )
+      merged[clauses[i]->merged_row] = clauses[i];
+  }
+
+  PL_LOCK(L_FACTS);
+  ft->merged = merged;
+  ft->next_merged = GD->facts.merged;
+  GD->facts.merged = ft;
+  PL_UNLOCK(L_FACTS);
+
+  for(size_t i=0; i<count; i++)
+  { if ( isoff(clauses[i], CL_SEGMENT) )
+      set(clauses[i], CL_MERGED);
+  }
+  PL_LOCK(L_GENERATION);		/* see above */
+  PL_UNLOCK(L_GENERATION);
+  MEMORY_BARRIER();
+
+  for(size_t i=0; i<count; i++)
+  { Clause clause = clauses[i];
+
+    if ( ison(clause, CL_SEGMENT) )
+      continue;
+    if ( clause->generation.erased != GEN_MAX || clause->tr_erased_no > 0 )
+    { touchFactRow(clause);
+    } else if ( ison(clause, DBREF_CLAUSE) )
+    { referenceFactRow(clause);
+    }
+  }
+
+  return segment;
+}
+
+/* A reference is created for a clause that has CL_MERGED */
+
+void
+referenceFactRow(Clause clause)
+{ PL_LOCK(L_FACTS);
+  addMergedRow(clause);
+  PL_UNLOCK(L_FACTS);
+}
+
+/* No goal uses the clauses from which the table was created or they are
+   used to represent the rows.  The caller holds L_FACTS. */
+
+static void
+forgetMergedClauses(FactTable ft)
+{ if ( ft->merged )
+  { ft->merged = NULL;
+    for(FactTable *p = &GD->facts.merged; *p; p = &(*p)->next_merged)
+    { if ( *p == ft )
+      { *p = ft->next_merged;
+	break;
+      }
+    }
+  }
+}
+
+/* Move the clauses for the rows of `from` to `ft`.  Old goals on `from` use
+   its `touched` and `row_clauses` to find what is visible.  They cannot see
+   later updates, which use `ft`.  The caller holds L_FACTS. */
+
+static void
+moveFactRows(FactTable from, FactTable ft)
+{ from->moved = ft;
+  if ( from->row_clauses )
+  { FOR_TABLE(from->row_clauses, n, v)
+    { fact_row *r = val2ptr(v);
+      FactTable to = from;
+      size_t row = r->row;
+
+      movedRow(&to, &row);
+      deleteHTablePP(GD->facts.rows, r->clause);
+      addRow(ft, row, r->clause);
+      if ( from->touched && isTouched(from->touched, r->row) )
+	touchRow(ft, row);
+    }
+  }
+  ft->erased_rows += from->erased_rows;
+  from->erased_rows = 0;
+}
+
+/* Replace `first`..`last` in the clause list of `def` by `cref`, which
+   refers to a segment from startMergeFacts().  Link must replace the clauses
+   and delete the indexes.  As for adoptFactRows(), no thread may erase a row
+   of the old segments in between.  The caller holds the lock on def.
+   `memory` is the size of the old clauses.  Returns the number of clauses
+   that have been erased and sets `erased_memory` to their size. */
+
+size_t
+finishMergeFacts(Definition def, ClauseRef cref,
+		 ClauseRef first, ClauseRef last,
+		 void (*link)(Definition def, ClauseRef cref,
+			      ClauseRef first, ClauseRef last),
+		 size_t memory, size_t *erased_memory)
+{ Clause segment = cref->value.clause;
+  FactTable ft = segmentTable(segment);
+  size_t erased = 0;
+  size_t count = 0;
+
+  *erased_memory = 0;
+  PL_LOCK(L_FACTS);
+  if ( ft->row_clauses )
+  { FOR_TABLE(ft->row_clauses, n, v)
+    { fact_row *r = val2ptr(v);
+
+      if ( ison(r->clause, CL_ERASED) )
+      { erased++;
+	*erased_memory += clauseMemory(r->clause);
+      }
+    }
+  }
+  ft->erased_rows = erased;
+  def->impl.clauses.erased_rows += erased;
+  for(ClauseRef c=first; ; c = c->next)
+  { if ( ison(c->value.clause, CL_SEGMENT) )
+      moveFactRows(segmentTable(c->value.clause), ft);
+    count++;
+    if ( c == last )
+      break;
+  }
+  ft->state = FTS_ACTIVE;
+  (*link)(def, cref, first, last);
+  PL_UNLOCK(L_FACTS);
+
+  ATOMIC_ADD(&GD->clauses.erased_size, memory); /* freeMergedClauses() */
+  ATOMIC_ADD(&GD->clauses.erased, count);
+  acquire_clause(segment);
+  retireClauses(def, first, last, segment, ft->merged);
+
+  return erased;
+}
+
+/* The clauses remain in the clause list.  The caller holds the lock on the
+   definition. */
+
+void
+cancelMergeFacts(Clause segment)
+{ FactTable ft = segmentTable(segment);
+  Clause *merged = ft->merged;
+
+  PL_LOCK(L_FACTS);
+  for(size_t row=0; row<ft->rows; row++)
+  { Clause clause = merged[row];
+    fact_row *r;
+
+    if ( !clause )
+      continue;
+    if ( ison(clause, CL_MERGED) )
+    { clear(clause, CL_MERGED);
+    } else if ( (r=findRow(ft, row)) )
+    { deleteRow(r);
+      clear(clause, CL_ROW);
+      release_clause(clause);
+      freeHeap(r, sizeof(*r));
+    }
+  }
+  forgetMergedClauses(ft);
+  PL_UNLOCK(L_FACTS);
+  free(merged);
+  freeClause(segment);
+}
+
+/* Stop clause GC from merging clauses, for code that needs the real clauses
+   and has called or will call ensureClauses().  A merge that is in progress
+   is cancelled. */
+
+void
+disableMergeFacts(Definition def)
+{ (void)def;				/* global: not used often */
+  ATOMIC_INC(&GD->facts.merge_disabled);
+  ATOMIC_INC(&GD->facts.merge_epoch);
+  LOCKDEF(def);
+  UNLOCKDEF(def);
+}
+
+void
+enableMergeFacts(void)
+{ ATOMIC_DEC(&GD->facts.merge_disabled);
 }
 
 Code

@@ -286,10 +286,16 @@ test(count_margin_collects,
 %  place that never tested it: considerAGC() was only called when a new atom
 %  was created.  Retracting the clauses that hold the only reference to each
 %  atom reclaimed nothing until something else allocated.
+%
+%  Do not merge the facts into a table as this drops the references as well.
 
 test(dropping_references_collects,
-     [ setup(setup_agc(S)),
-       cleanup(( cleanup_agc(S), retractall(fact(_)) )) ]) :-
+     [ setup(( setup_agc(S),
+               current_prolog_flag(fact_table_merge_threshold, Merge),
+               set_prolog_flag(fact_table_merge_threshold, 1 000 000 000) )),
+       cleanup(( cleanup_agc(S),
+                 set_prolog_flag(fact_table_merge_threshold, Merge),
+                 retractall(fact(_)) )) ]) :-
     forall(between(1, 30 000, I),
            ( atom_concat(agc_bulk_, I, A),
              assertz(fact(A)) )),
