@@ -176,8 +176,8 @@ function(pkg_doc pkg)
   # custom command.  The pldoc/doc2tex/txt2tex calls in the loop above
   # do not see `depends' (it is only fully known after the foreach
   # completes), so .tex generation could otherwise race with the
-  # swipl_plugin targets it needs in the build home (e.g. cqldoc.tex
-  # loads library(cql/cql), which in turn loads library(chr/...)).
+  # swipl_plugin targets it needs in the build home (the
+  # library that is documented and the libraries this depends on).
   foreach(tex ${texfiles})
     add_custom_command(OUTPUT ${tex} APPEND DEPENDS ${depends})
   endforeach()

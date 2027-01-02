@@ -78,7 +78,6 @@ user:file_search_path(noautoload, library(.)).
 user:file_search_path(noautoload, library(semweb)).
 user:file_search_path(noautoload, library(lynx)).
 user:file_search_path(noautoload, library(tipc)).
-user:file_search_path(noautoload, library(cql)).
 user:file_search_path(noautoload, library(http)).
 user:file_search_path(noautoload, library(dcg)).
 user:file_search_path(noautoload, library(unicode)).

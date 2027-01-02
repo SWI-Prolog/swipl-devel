@@ -108,7 +108,7 @@ and libraries that are built.
   | `-DSWIPL_CXX=<string>`        | Default for `c_cxx` flag               |
   | `-DSWIPL_PACKAGES=OFF`        | Only build the core system             |
   | `-DSWIPL_PACKAGES_BASIC=OFF`  | Drop all basic packages                |
-  | `-DSWIPL_PACKAGES_ODBC=OFF`   | Drop ODBC and CQL packages             |
+  | `-DSWIPL_PACKAGES_ODBC=OFF`   | Drop the ODBC package                  |
   | `-DSWIPL_PACKAGES_JAVA=OFF`   | Drop JPL Java interface                |
   | `-DSWIPL_PACKAGES_GUI=OFF`    | Drop graphics (xpce)                   |
   | `-DSWIPL_PACKAGE_LIST=List`   | ;-separated list of packages           |

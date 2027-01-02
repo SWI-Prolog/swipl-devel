@@ -81,8 +81,7 @@ set(SWIPL_PACKAGE_LIST_TERM
     libedit)
 
 set(SWIPL_PACKAGE_LIST_ODBC
-    odbc
-    cql)
+    odbc)
 
 set(SWIPL_PACKAGE_LIST_BDB
     bdb)
