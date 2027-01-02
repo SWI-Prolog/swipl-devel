@@ -2660,7 +2660,8 @@ dropPendingClauses(Definition def)
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 Fact tables.  takeFactTable() gets the table from its block.  The table uses
-the data of the block.  Returns NULL on errors.
+the data of the block, unless it is mapped and we must change the byte
+order.  Returns NULL on errors.
 - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 static FactTable
@@ -2673,6 +2674,7 @@ takeFactTable(wic_state *state, wic_state *reader, Definition def,
   void (*release)(void*);
   void *closure;
   size_t size = (size_t)body->size;
+  bool swapped;
 
   if ( !openBody(state, reader, body) )
     return NULL;
@@ -2680,7 +2682,8 @@ takeFactTable(wic_state *state, wic_state *reader, Definition def,
   lockLoadState(state);
   b = &fetchBuffer(&state->blocks, body->block, qlf_block);
   data = b->content.data+body->offset;
-  if ( b->content.mapped && (uintptr_t)data%sizeof(int64_t) == 0 )
+  swapped = isSwappedFactImage(data, size);
+  if ( b->content.mapped && (uintptr_t)data%sizeof(int64_t) == 0 && !swapped )
   { ATOMIC_INC(&state->map->references);
     release = releaseMap;
     closure = state->map;
@@ -2701,8 +2704,10 @@ takeFactTable(wic_state *state, wic_state *reader, Definition def,
     closure = data;
   }
   unlockLoadState(state);
-  if ( !(ft=openFactTable(def, data, size, false, release, closure)) )
+  if ( (swapped && !swapFactImage(data, size)) ||
+       !(ft=openFactTable(def, data, size, false, release, closure)) )
   { (*release)(closure);
+    ft = NULL;
   } else if ( factTableRows(ft) != body->count )
   { freeFactTable(ft);
     ft = NULL;

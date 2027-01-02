@@ -66,8 +66,10 @@ is when loading the file (openFactTable()).  The image is
 	columns		FC_* fields, 8 bytes each, for each column
 	data		arrays, aligned at 64 bytes
 
-Numbers are little endian.  All offsets are relative to the start of the
-image.  The arrays are:
+Numbers use the byte order of the machine that created the image.  If this
+is not ours, FH_MAGIC is swapped and the image must be converted before we
+can use it: see swapFactImage().  All offsets are relative to the start of
+the image.  The arrays are:
 
   - For each column the cells, signed integers of 1, 2, 4 or 8 bytes or
     doubles.  Atoms and strings are an index in the dictionary.
@@ -266,9 +268,6 @@ FactBuilder
 newFactBuilder(size_t arity, bool handles)
 { FactBuilder fb;
 
-#ifdef WORDS_BIGENDIAN
-  return NULL;				/* an image is little endian */
-#endif
   if ( arity == 0 || arity > FACTS_MAX_ARITY ||
        !(fb = calloc(1, sizeof(*fb)+arity*sizeof(build_column))) )
     return NULL;
@@ -629,8 +628,14 @@ static size_t
 addCells(Buffer b, const int64_t *v, size_t count, int width)
 { size_t offset = alignImage(b);
 
-  for(size_t i=0; i<count; i++)		/* little endian */
-    addMultipleBuffer(b, (const char*)&v[i], width, char);
+  for(size_t i=0; i<count; i++)
+  { const char *cell = (const char*)&v[i];
+
+#ifdef WORDS_BIGENDIAN
+    cell += sizeof(v[i])-width;		/* the low bytes */
+#endif
+    addMultipleBuffer(b, cell, width, char);
+  }
 
   return offset;
 }
@@ -643,10 +648,9 @@ factImage(FactBuilder fb, Buffer b)
   uint64_t columns[FACTS_MAX_ARITY][FC_SIZE] = {0};
   const int64_t *lines = baseBuffer(&fb->lines, int64_t);
   int64_t step = fb->rows > 1 ? lines[1]-lines[0] : 1;
-  size_t start = entriesBuffer(b, char);
   uint32_t end = (uint32_t)entriesBuffer(&fb->text, char);
 
-  assert(start == 0);
+  assert(entriesBuffer(b, char) == 0);
   for(size_t i=0; i < sizeof(header)+fb->arity*sizeof(columns[0]); i++)
     addBuffer(b, 0, char);		/* set below */
 
@@ -839,6 +843,16 @@ isNullCell(const fact_column *c, size_t row)
 { return c->valid && !(c->valid[row/8] & (1<<(row%8)));
 }
 
+static inline uint32_t
+swap32(uint32_t v)
+{ return ( v>>24 | (v>>8 & 0xff00) | (v<<8 & 0xff0000) | v<<24 );
+}
+
+static inline uint64_t
+swap64(uint64_t v)
+{ return (uint64_t)swap32((uint32_t)v)<<32 | swap32((uint32_t)(v>>32));
+}
+
 /* True if the image has `count` items of `width` bytes at `offset` */
 
 static bool
@@ -899,6 +913,104 @@ openFactIndexes(FactTable ft, char *data, size_t size)
     ix->stored	     = true;
     ix->older	     = ft->indexes;
     ft->indexes	     = ix;
+  }
+
+  return true;
+}
+
+/* Images from a machine with the other byte order */
+
+bool
+isSwappedFactImage(const char *data, size_t size)
+{ uint64_t magic;
+
+  if ( size < sizeof(magic) )
+    return false;
+  memcpy(&magic, data, sizeof(magic));
+
+  return magic == swap64(FACTS_MAGIC);
+}
+
+/* Swap the bytes of an array.  Returns false if it is not in the image. */
+
+static bool
+swapArray(char *data, size_t size, uint64_t offset, uint64_t count,
+	  uint64_t width)
+{ if ( !inImage(size, offset, count, width) )
+    return false;
+
+  switch(width)
+  { case 0:
+    case 1:
+      return true;
+    case 2:
+    { uint16_t *p = (uint16_t*)(data+offset);
+      for(uint64_t i=0; i<count; i++)
+	p[i] = (uint16_t)((p[i]<<8)|(p[i]>>8));
+      return true;
+    }
+    case 4:
+    { uint32_t *p = (uint32_t*)(data+offset);
+      for(uint64_t i=0; i<count; i++)
+	p[i] = swap32(p[i]);
+      return true;
+    }
+    case 8:
+    { uint64_t *p = (uint64_t*)(data+offset);
+      for(uint64_t i=0; i<count; i++)
+	p[i] = swap64(p[i]);
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+
+/* Convert an image for which isSwappedFactImage() is true.  `data` must be
+   aligned and is modified.  Returns false if the image is invalid.  This
+   only verifies what we need to do our work: openFactTable() must verify
+   the result. */
+
+bool
+swapFactImage(char *data, size_t size)
+{ uint64_t h[FH_SIZE];
+  uint64_t columns;
+
+  if ( size < sizeof(h) )
+    return false;
+  swapArray(data, size, 0, FH_SIZE, sizeof(uint64_t));
+  memcpy(h, data, sizeof(h));
+  columns = h[FH_COLUMNS];
+  if ( columns > FACTS_MAX_ARITY || h[FH_ROWS] > FACTS_MAX_ROWS ||
+       h[FH_DICT_COUNT] > INT32_MAX ||
+       size < (FH_SIZE+columns*FC_SIZE)*sizeof(uint64_t) )
+    return false;
+
+  for(uint64_t i=0; i<columns; i++)
+  { uint64_t *f = (uint64_t*)data + FH_SIZE + i*FC_SIZE;
+    uint64_t d[FC_SIZE];
+
+    for(int j=0; j<FC_SIZE; j++)
+      d[j] = f[j] = swap64(f[j]);
+    if ( !swapArray(data, size, d[FC_DATA], h[FH_ROWS], d[FC_WIDTH]) )
+      return false;
+  }
+  if ( !swapArray(data, size, h[FH_LINES], h[FH_ROWS], h[FH_LINE_WIDTH]) ||
+       !swapArray(data, size, h[FH_DICT_OFFSETS], h[FH_DICT_COUNT]+1,
+		  sizeof(uint32_t)) ||
+       !inImage(size, h[FH_INDEXES], h[FH_INDEX_COUNT],
+		FI_SIZE*sizeof(uint64_t)) )
+    return false;
+  for(uint64_t i=0; i<h[FH_INDEX_COUNT]; i++)
+  { uint64_t *f = (uint64_t*)(data+h[FH_INDEXES]) + i*FI_SIZE;
+    uint64_t d[FI_SIZE];
+
+    for(int j=0; j<FI_SIZE; j++)
+      d[j] = f[j] = swap64(f[j]);
+    if ( !swapArray(data, size, d[FI_HEADS], d[FI_BUCKETS],
+		    sizeof(uint32_t)) ||
+	 !swapArray(data, size, d[FI_NEXT], h[FH_ROWS], sizeof(uint32_t)) )
+      return false;
   }
 
   return true;

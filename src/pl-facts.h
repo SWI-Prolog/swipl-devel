@@ -48,6 +48,8 @@ size_t		factBuilderRows(const FactBuilder fb);
 void		factImage(FactBuilder fb, Buffer b);
 void		addFactIndex(Definition def, Buffer b);
 
+bool		isSwappedFactImage(const char *data, size_t size);
+bool		swapFactImage(char *data, size_t size);
 FactTable	openFactTable(Definition def, char *data, size_t size,
 			      bool handles,
 			      void (*release)(void*), void *closure);
